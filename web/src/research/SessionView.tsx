@@ -8,7 +8,7 @@ import {
   type SendMeta,
   type SessionSummary,
 } from '../lib/researchApi'
-import { EMPTY_CHAT, type AgentEvent, type ChatState } from '../lib/researchTypes'
+import { EMPTY_CHAT, type AgentEvent, type ChatState, type OpenFileTarget } from '../lib/researchTypes'
 import {
   addLocalMessage,
   applyEvent,
@@ -22,6 +22,7 @@ import { ApprovalPanel } from './ApprovalPanel'
 import { Composer } from './Composer'
 import { splitLeadHeading } from './leadHeading'
 import { SubagentPanel } from './SubagentPanel'
+import type { SubagentAddressView } from './SubagentSessionView'
 import { Transcript } from './Transcript'
 import {
   readSessionCache,
@@ -57,6 +58,10 @@ interface Props {
   workspaceName?: string
   onPickWorkspace?: () => void
   kind: ProjectKind
+  /** 点击正文文件引用 / 产物 chip 时打开右侧预览。 */
+  onOpenFile?: (target: OpenFileTarget) => void
+  /** 选中子代理：由上层在主区域打开它的完整会话视图。 */
+  onOpenSubagent?: (address: SubagentAddressView) => void
 }
 
 const FLUSH_MS = 40
@@ -82,6 +87,8 @@ export function SessionView({
   workspaceName,
   onPickWorkspace,
   kind,
+  onOpenFile,
+  onOpenSubagent,
 }: Props) {
   /** 上次离开时的快照：命中就先渲染，再从该 seq 增量补齐。 */
   const snapshot = useRef<SessionSnapshot | null>(
@@ -95,6 +102,8 @@ export function SessionView({
   const [now, setNow] = useState(() => Date.now())
   const [historyLoading, setHistoryLoading] = useState(!snapshot)
   const [subagentsOpen, setSubagentsOpen] = useState(false)
+  /** 每次发送递增：让刚发出的消息滚到正文顶部，思考流在下方展开。 */
+  const [anchorRequest, setAnchorRequest] = useState(0)
 
   const cursor = useRef(snapshot?.cursor ?? 0)
   const pending = useRef<AgentEvent[]>([])
@@ -272,6 +281,7 @@ export function SessionView({
         return
       }
       setChat((prev) => addLocalMessage(prev, value, meta))
+      setAnchorRequest((prev) => prev + 1)
       try {
         await researchApi.sendMessage(session.id, value, meta)
         if (streamState === 'offline' || streamState === 'error') {
@@ -356,6 +366,7 @@ export function SessionView({
         parentSessionId={session.id}
         open={subagentsOpen}
         onClose={() => setSubagentsOpen(false)}
+        onOpenSubagent={onOpenSubagent}
       />
       {chat.goal && (
         <p className="session-banner" data-level="info">
@@ -408,7 +419,13 @@ export function SessionView({
         title="这段会话渲染失败"
         hint="历史消息仍保存在本地。可以重试，或切换到其他会话后再回来。"
       >
-        <Transcript chat={chat} now={now} loading={historyLoading} />
+        <Transcript
+          chat={chat}
+          now={now}
+          loading={historyLoading}
+          anchorRequest={anchorRequest}
+          onOpenFile={onOpenFile}
+        />
       </ErrorBoundary>
 
       {approval ? (

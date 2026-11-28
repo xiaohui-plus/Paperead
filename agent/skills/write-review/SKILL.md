@@ -27,17 +27,17 @@ whenToUse: 需要产出综述、研究论文草稿、相关工作或研究背景
    - **论文格式也要学**：`reviewTemplateGuide.format` 给出页面与栏数、正文字号、页边距、一级标题编号体系（罗马/阿拉伯/字母/中文/不编号）、图表题分隔符、是否有摘要与关键词、参考文献节标题。Markdown 稿按标题编号与图表题格式写；导出 LaTeX 时按 `columns` 与 `marginsMm` 设置版式，标题层级与模板一致。
 3. 列大纲：4-7 个一级章节，每节写清“要回答的问题 + 所需证据类型 + 预期图表 + 对应模板约束”。项目文件里有 `review-template.md`（或 `综述模板.md`）时，**按模板的二级标题当骨架**，缺哪节补哪节；没有模板时按 `default` 的「摘要 / 引言 / 方法 / 主题章节 / 讨论 / 结论」组织。每个章节都要对照 `reviewTemplateOutline` 里的 `points` 与 `checks`，不要只写标题。模板带 `reviewTemplateGuide` 时，把它的图表分布直接写进各节的“预期图表”。
 4. **先建证据卡，再写正文**：
-   - 每节用 2-3 组不同英文关键词调用 `library_search`，优先选 `coverage` 高、`missing` 少、`pages` 非空的结果；
+   - 每节用 3-4 组不同英文关键词调用 `library_search`，优先选 `coverage` 高、`missing` 少、`pages` 非空的结果；
    - 按结果里的 `pages`（最多 3 个候选页）调用 `paper_read(paperId, page=...)`，摘录不超过 40 词的原文；
-   - 每节整理 2-4 张卡：`{paperId, page, quote, 支持什么论点}`，用 `write` 存成 `evidence-notes.md`（`file_path` + `content`）；
-   - 本地全文不足时再用 `academic_search` 补摘要级证据，最多 4 次，每次 20-30 条。
+   - 每节整理 3-6 张卡：`{paperId, page, quote, 支持什么论点}`，用 `write` 存成 `evidence-notes.md`（`file_path` + `content`）；
+   - 本地全文不足时再用 `academic_search` 补摘要级证据，最多 6 次，每次 40-60 条。
 5. 逐节起草：**只从证据卡扩写**，不要凭记忆补内容，按下面的「文风与体例」写成连续段落——先判断、再证据、再比较、再评价，每个论点一段。证据卡只用来支撑句子，**不要把卡片或检索结果直接搬成表格**。本地引用写 `（作者 年份, paperId, p页码）`；外部摘要来源写 `（作者 年份, DOI）` 并注明“依据摘要”，**不得给它编页码**。LaTeX 交付时改用 `\citep{key}`，key 必须与 `references.bib` 一致。
 6. **差距自检 → 回补 → 复查（最多 3 轮；论文模板下只做引用审计，不套综述五段式门槛）**：
    - 调用 `citation_check(source="review-draft.md")`，先读 `standard.score`、`standard.gaps`、`standard.actions`，再看 `issues`；
    - `standard.passed=false` 时按 `actions` 逐条回补，不要只改措辞：
      - 缺章节 → 补写该节（先结论，再证据）；
      - 某主题小节来源 < 2 → 换 2-3 组英文关键词 `library_search`，按 `pages` 调 `paper_read` 摘原文，先补证据卡再改正文；
-     - 本地全文 < 5 篇 → `academic_search` 取 20-30 条，挑最相关的 `paper_import`，导入后 `paper_read`；
+     - 本地全文 < 10 篇 → `academic_search` 取 40-60 条，挑最相关的 4-6 篇 `paper_import`，导入后 `paper_read`；
      - 页码级引用率 < 60% → 对关键论断补 `paper_read(page)` 并标页码；
      - 未解析引用 / 无引用论断 → 删除、替换，或降级为【待补证据】；
      - 表格过大 / 正文出现审计字段 → 按「文风与体例」把表改写成段落，把 `paperId`、证据状态移回 `evidence-notes.md`；
@@ -130,7 +130,7 @@ whenToUse: 需要产出综述、研究论文草稿、相关工作或研究背景
 
 - **绝不编造参考文献、页码或数据**。没有证据就写【待补证据】。
 - 只有对同一个 `paperId` 调用过 `paper_read(page)`，才能写该页页码；`library_search` 的 `pages` 只是候选。
-- 本地全文来源少于 5 篇时，明确告诉用户“证据面偏窄，建议先导入并精读 N 篇”，不要用摘要撑篇幅。
+- 本地全文来源少于 10 篇时，明确告诉用户“证据面偏窄，建议先导入并精读 4-6 篇”，不要用摘要撑篇幅。
 - 不要大段转述单篇论文；按主题组织，多篇互证。
 - 区分「一致结论」「存在争议」「证据不足」三种状态。
 - **正文是给人读的论证，不是审计报告**：审计字段（`paperId`、页码列、证据状态、已核对、来源级别）只留在 `evidence-notes.md` 与 `citation-report.md`；正文里 `paperId` 只出现在引用括号内。

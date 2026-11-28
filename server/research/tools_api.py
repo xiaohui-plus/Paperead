@@ -1000,7 +1000,7 @@ def build_router(
         source: str = Query(default="openalex"),
         year_from: int | None = Query(default=None, alias="yearFrom"),
         year_to: int | None = Query(default=None, alias="yearTo"),
-        limit: int = Query(default=10, ge=1, le=30),
+        limit: int = Query(default=30, ge=1, le=100),
         abstract_only: bool = Query(default=True, alias="abstractOnly"),
         abstract_chars: int = Query(default=700, ge=200, le=2000, alias="abstractMaxChars"),
         x_internal_token: str | None = Header(default=None, alias="x-internal-token"),
@@ -1010,7 +1010,7 @@ def build_router(
             return {"papers": [], "total": 0, "error": "query is empty"}
         chosen = source if source in SOURCES else "openalex"
         # 默认只返回带摘要的记录，并多取一批以便筛掉无摘要题录后仍有足够候选。
-        fetch_limit = min(limit * 2, 30) if abstract_only else limit
+        fetch_limit = min(limit * 2, 100) if abstract_only else limit
         try:
             result, used_query, translated = await scholar_search.search(
                 SearchInput(

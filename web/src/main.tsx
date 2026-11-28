@@ -1,6 +1,7 @@
 import React, { lazy, Suspense } from 'react'
 import { createRoot } from 'react-dom/client'
 import App from './App'
+import { DependencyGate } from './components/DependencyGate'
 import { ErrorBoundary } from './components/ErrorBoundary'
 import { StorageRelocationWatcher } from './components/StorageRelocationWatcher'
 import 'katex/dist/katex.min.css'
@@ -78,18 +79,21 @@ async function boot() {
   createRoot(document.getElementById('root')!).render(
     <React.StrictMode>
       <ErrorBoundary title="应用渲染失败" hint="刷新页面可以恢复；如果反复出现，请把这段错误信息反馈给我们。">
-        <App />
-        <StorageRelocationWatcher />
-        {isDesktopApp() && (
-          <Suspense fallback={null}>
-            <TourRoot />
-          </Suspense>
-        )}
-        {isDesktopApp() && (
-          <Suspense fallback={null}>
-            <ExtensionOnboarding />
-          </Suspense>
-        )}
+        {/* 首次启动先补齐运行依赖，四项就绪后才挂载主界面；之后有安装记录直接进入。 */}
+        <DependencyGate enabled={!mobile}>
+          <App />
+          <StorageRelocationWatcher />
+          {isDesktopApp() && (
+            <Suspense fallback={null}>
+              <TourRoot />
+            </Suspense>
+          )}
+          {isDesktopApp() && (
+            <Suspense fallback={null}>
+              <ExtensionOnboarding />
+            </Suspense>
+          )}
+        </DependencyGate>
       </ErrorBoundary>
     </React.StrictMode>,
   )

@@ -119,7 +119,7 @@ class SearchInput:
         """把外部传入的参数夹到安全范围，非法值退回默认。"""
         q = (self.q or "").strip()[:300]
         page = max(0, min(int(self.page or 0), 50))
-        per_page = max(10, min(int(self.per_page or 20), 50))
+        per_page = max(10, min(int(self.per_page or 20), 100))
         source = self.source if self.source in SOURCE_KEYS else "arxiv"
         sort = self.sort if self.sort in SORT_KEYS else "rel"
         field = self.field if self.field in FIELD_KEYS else "all"

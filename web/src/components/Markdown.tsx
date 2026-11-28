@@ -122,7 +122,29 @@ function mermaidChartOf(children: ReactNode): string | null {
  * `breaks` 设为 false 时按标准 Markdown 解析，用于外部笔记：remark-breaks
  * 会把表格行之间的换行变成 <br>，导致 GFM 表格退化成纯文本。
  */
-export function Markdown({ text, breaks = true }: { text: string; breaks?: boolean }) {
+/** 正文行内代码命中文件时的目标（与 OpenFileTarget 同形）。 */
+export interface FileMentionTarget {
+  path: string
+  kind?: 'file' | 'artifact'
+  artifactId?: string
+  title?: string
+}
+
+/** 行内代码文件引用解析器；命中项渲染成可点击引用。 */
+export interface FileMentionController {
+  resolve: (token: string) => FileMentionTarget | null
+  open: (target: FileMentionTarget) => void
+}
+
+export function Markdown({
+  text,
+  breaks = true,
+  fileMention,
+}: {
+  text: string
+  breaks?: boolean
+  fileMention?: FileMentionController
+}) {
   const remarkPlugins = breaks
     ? [remarkGfm, remarkMath, remarkBreaks]
     : [remarkGfm, remarkMath]
@@ -132,6 +154,33 @@ export function Markdown({ text, breaks = true }: { text: string; breaks?: boole
         remarkPlugins={remarkPlugins}
         rehypePlugins={[[rehypeKatex, { throwOnError: false, strict: false }], rehypeDropKaTeXErrors]}
         components={{
+          code: ({ node, className, children, ...props }) => {
+            void node
+            const raw = String(children ?? '')
+            const isBlock =
+              (typeof className === 'string' && className.startsWith('language-')) ||
+              raw.includes('\n')
+            if (!isBlock && fileMention) {
+              const target = fileMention.resolve(raw)
+              if (target) {
+                return (
+                  <button
+                    type="button"
+                    className="md-fileref"
+                    title={target.title ?? target.path}
+                    onClick={() => fileMention.open(target)}
+                  >
+                    {children}
+                  </button>
+                )
+              }
+            }
+            return (
+              <code className={className} {...props}>
+                {children}
+              </code>
+            )
+          },
           a: ({ node, ...props }) => {
             void node
             return <a {...props} target="_blank" rel="noreferrer" />

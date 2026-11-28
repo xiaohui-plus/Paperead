@@ -94,6 +94,11 @@ export type ProcessBlock =
       at: number
     }
 
+/** 会话里可点击预览的目标：工作区文件按路径取，产物按 artifactId 取。 */
+export type OpenFileTarget =
+  | { kind: 'file'; path: string }
+  | { kind: 'artifact'; artifactId: string; path: string; title?: string }
+
 export interface ToolCall {
   key: string
   callId: string
@@ -254,6 +259,13 @@ const TOOL_TITLES: Record<string, string> = {
   grep: '搜索内容',
   pwsh: 'PowerShell',
   bash: '终端',
+  ssh_exec: 'SSH 执行',
+  ssh_open: 'SSH 终端',
+  ssh_send: 'SSH 输入',
+  ssh_read: 'SSH 输出',
+  ssh_close: '关闭 SSH',
+  ssh_list: 'SSH 会话',
+  ssh_transfer: 'SSH 传输',
   job_output: '后台输出',
   job_list: '后台任务',
   job_kill: '停止任务',
@@ -275,6 +287,20 @@ export function toolSubtitle(tool: ToolCall): string {
   const input = tool.input
   if (input && typeof input === 'object') {
     const record = input as Record<string, unknown>
+    if (tool.name.startsWith('ssh_')) {
+      const host = typeof record.host === 'string' ? record.host.trim() : ''
+      const sessionId = typeof record.sessionId === 'string' ? record.sessionId.trim() : ''
+      const command =
+        typeof record.command === 'string' && record.command.trim()
+          ? record.command.trim()
+          : typeof record.input === 'string'
+            ? record.input.trim()
+            : ''
+      const head = host || sessionId
+      if (head && command) return `${head} · ${command}`.slice(0, 140)
+      if (head) return head
+      if (command) return command.slice(0, 140)
+    }
     for (const key of [
       'query',
       'paperId',

@@ -8,7 +8,8 @@
     ".": "./lib/index.js",
     "./tools": "./lib/tools.js",
     "./web-fetch": "./lib/web-fetch.js",
-    "./web-search": "./lib/web-search.js"
+    "./web-search": "./lib/web-search.js",
+    "./ssh": "./lib/ssh.js"
   },
   "dsh": {
     "bundle": {

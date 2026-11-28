@@ -4,8 +4,12 @@ import { Markdown } from '../components/Markdown'
 import {
   formatDuration,
   type ChatTurn,
+  type OpenFileTarget,
   type ProcessBlock,
 } from '../lib/researchTypes'
+import type { FileMentionController } from '../components/Markdown'
+import { ProducedFiles } from './ProducedFiles'
+import { producedFiles, resolveMention } from './turnDeliverables'
 import { splitLeadHeading } from './leadHeading'
 import { PlanList } from './PlanList'
 import { ReasoningPanel } from './ReasoningPanel'
@@ -64,7 +68,15 @@ function processBlocks(turn: ChatTurn): ProcessBlock[] {
   return fallback
 }
 
-export function TurnBlock({ turn, now }: { turn: ChatTurn; now: number }) {
+export function TurnBlock({
+  turn,
+  now,
+  onOpenFile,
+}: {
+  turn: ChatTurn
+  now: number
+  onOpenFile?: (target: OpenFileTarget) => void
+}) {
   const running = !turn.endedAt
   const duration = formatDuration((turn.endedAt ?? now) - turn.startedAt)
   const cancelled = turn.reason === 'cancelled' || turn.reason === 'aborted'
@@ -78,6 +90,25 @@ export function TurnBlock({ turn, now }: { turn: ChatTurn; now: number }) {
   const lead = splitLeadHeading(turn.text)
   const body = lead ? lead.body : turn.text
   const blocks = processBlocks(turn)
+  const produced = producedFiles(turn)
+  const mention: FileMentionController | undefined =
+    onOpenFile && produced.length > 0
+      ? {
+          resolve: (token) => resolveMention(produced, token),
+          open: (target) => {
+            if (target.kind === 'artifact' && target.artifactId) {
+              onOpenFile({
+                kind: 'artifact',
+                artifactId: target.artifactId,
+                path: target.path,
+                title: target.title,
+              })
+            } else {
+              onOpenFile({ kind: 'file', path: target.path })
+            }
+          },
+        }
+      : undefined
   // 计划是任务进度，不随「过程」一起折叠，始终可见。
   const planBlock = blocks.find((block) => block.kind === 'plan')
   const processOnly = blocks.filter((block) => block.kind !== 'plan')
@@ -150,7 +181,7 @@ export function TurnBlock({ turn, now }: { turn: ChatTurn; now: number }) {
                 const tool = turn.tools.find(
                   (item) => (item.callId || item.key) === block.callId,
                 )
-                return tool ? <ToolCard key={block.id} tool={tool} /> : null
+                return tool ? <ToolCard key={block.id} tool={tool} onOpenFile={onOpenFile} /> : null
               })}
             </div>
           )}
@@ -158,8 +189,11 @@ export function TurnBlock({ turn, now }: { turn: ChatTurn; now: number }) {
       )}
       {body.trim() && (
         <div className="turn-text">
-          <Markdown text={body} />
+          <Markdown text={body} fileMention={mention} />
         </div>
+      )}
+      {!running && produced.length > 0 && onOpenFile && (
+        <ProducedFiles files={produced} onOpen={onOpenFile} />
       )}
       {running && empty && <p className="turn-pending">正在准备下一步…</p>}
       {(failed || interrupted) && turn.errorText && (

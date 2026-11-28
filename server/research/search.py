@@ -493,7 +493,7 @@ class LibrarySearch:
     def search_page(
         self,
         query: str,
-        limit: int = 12,
+        limit: int = 20,
         project_id: str | None = None,
         mode: str = "topic",
         min_coverage: float | None = None,
@@ -506,7 +506,7 @@ class LibrarySearch:
                 "stats": {"candidates": 0, "kept": 0, "medianCoverage": 0.0},
                 "notice": "查询为空。",
             }
-        limit = max(1, min(int(limit), 30))
+        limit = max(1, min(int(limit), 50))
         mode = "title" if mode == "title" else "topic"
         concepts = _concepts(text)
         if min_coverage is None:

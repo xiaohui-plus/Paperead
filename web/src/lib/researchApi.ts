@@ -600,6 +600,26 @@ export const researchApi = {
     )
   },
 
+  /** 停止一个子代理的当前轮次（子代理不落产品库，直接透传 agent）。 */
+  async cancelSubagent(subagentId: string): Promise<void> {
+    await jsonFetch<{ ok: boolean }>(
+      `/api/research/subagents/${encodeURIComponent(subagentId)}/cancel`,
+      { method: 'POST' },
+    )
+  },
+
+  /** 把用户对子代理一次权限申请的答复送回 agent。 */
+  async respondSubagentApproval(
+    subagentId: string,
+    requestId: string,
+    outcome: 'allowed-once' | 'rejected',
+  ): Promise<void> {
+    await jsonFetch<{ ok: boolean }>(
+      `/api/research/subagents/${encodeURIComponent(subagentId)}/approvals/${encodeURIComponent(requestId)}`,
+      json('POST', { outcome }),
+    )
+  },
+
   getReviewTemplate(): Promise<ReviewTemplateState> {
     return jsonFetch<ReviewTemplateState>('/api/research/review-templates')
   },

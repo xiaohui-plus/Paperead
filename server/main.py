@@ -268,29 +268,12 @@ async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
 app = FastAPI(title="Paperead", version=__version__, lifespan=_lifespan)
 
 # 安装包不带 pandoc / 翻译引擎 / node / TeX：桌面版首次启动在后台补齐。
-# 只并行「pandoc + 翻译引擎」两路：pandoc 小且写作导出马上要用，翻译引擎最大、
-# 是首装最容易被其它下载拖慢的一项；node 等 pandoc 结束再下（通常几秒），
-# TeX 由 tex_setup 自己延迟启动，避免四路同时抢带宽导致大文件反复超时。
+# 统一交给 deps_install 的串行队列（pandoc → node → BabelDOC → TeX）：
+# 四路同时下载会互抢带宽，大文件（引擎分卷 / MiKTeX 宏包）容易反复超时。
 def _bootstrap_dependencies() -> None:
-    from server import babeldoc_setup, node_setup, tex_setup
-    from server.research import pandoc_setup
+    from server import deps_install
 
-    def run() -> None:
-        if env("PAPEREAD_PANDOC_AUTODOWNLOAD", "1") != "0":
-            pandoc_setup.start_if_missing()
-        if env("PAPEREAD_BABELDOC_AUTODOWNLOAD", "1") != "0":
-            babeldoc_setup.start_if_missing()
-        if env("PAPEREAD_TEX_AUTODOWNLOAD", "1") != "0":
-            tex_setup.start_if_missing()
-        if env("PAPEREAD_NODE_AUTODOWNLOAD", "1") != "0":
-            deadline = time.time() + 120
-            while time.time() < deadline:
-                if pandoc_setup.status().get("status") != "running":
-                    break
-                time.sleep(2)
-            node_setup.start_if_missing()
-
-    threading.Thread(target=run, daemon=True, name="deps-bootstrap").start()
+    deps_install.start_install()
 
 
 if is_frozen():

@@ -34,7 +34,7 @@ def build_router(search: LibrarySearch, research: Any | None = None) -> APIRoute
     @router.get("/search/library")
     def search_library(
         q: str = Query(default=""),
-        limit: int = Query(default=12, ge=1, le=30),
+        limit: int = Query(default=20, ge=1, le=50),
         mode: str = Query(default="topic", pattern="^(topic|title)$"),
         min_coverage: float | None = Query(default=None, alias="minCoverage", ge=0.0, le=1.0),
         session_id: str | None = Query(default=None, alias="sessionId"),

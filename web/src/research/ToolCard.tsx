@@ -17,6 +17,7 @@ import {
   formatDuration,
   toolSubtitle,
   toolTitle,
+  type OpenFileTarget,
   type ToolCall,
 } from '../lib/researchTypes'
 
@@ -43,7 +44,14 @@ export function toolIcon(name: string) {
     return <IconFileSearch />
   }
   if (name === 'write' || name === 'edit' || name.includes('write')) return <IconEdit />
-  if (name === 'pwsh' || name === 'bash' || name.startsWith('job_')) return <IconCode />
+  if (
+    name === 'pwsh' ||
+    name === 'bash' ||
+    name.startsWith('ssh_') ||
+    name.startsWith('job_')
+  ) {
+    return <IconCode />
+  }
   if (name === 'web_fetch') return <IconExternalLink />
   if (name.startsWith('subagent') || name === 'send_message' || name === 'list_agents') {
     return <IconBot />
@@ -73,10 +81,52 @@ function metaRecord(tool: ToolCall): Record<string, unknown> | null {
     : null
 }
 
-const TERMINAL_TOOLS = new Set(['pwsh', 'bash', 'run_command'])
+const TERMINAL_TOOLS = new Set(['pwsh', 'bash', 'run_command', 'ssh_exec'])
 
 function isTerminalTool(name: string): boolean {
   return TERMINAL_TOOLS.has(name)
+}
+
+function isSshTool(name: string): boolean {
+  return name.startsWith('ssh_')
+}
+
+function sshTargetOf(tool: ToolCall): { target: string; sessionId: string } {
+  const meta = metaRecord(tool)
+  const input =
+    tool.input && typeof tool.input === 'object'
+      ? (tool.input as Record<string, unknown>)
+      : {}
+  return {
+    target:
+      typeof meta?.target === 'string'
+        ? meta.target
+        : typeof input.host === 'string'
+          ? input.host
+          : '',
+    sessionId:
+      typeof meta?.sessionId === 'string'
+        ? meta.sessionId
+        : typeof input.sessionId === 'string'
+          ? input.sessionId
+          : '',
+  }
+}
+
+function sshInputOf(tool: ToolCall): string {
+  if (!tool.input || typeof tool.input !== 'object') return ''
+  const record = tool.input as Record<string, unknown>
+  for (const key of ['command', 'input', 'signal']) {
+    const value = record[key]
+    if (typeof value === 'string' && value.trim()) return value.trim()
+  }
+  return ''
+}
+
+function sshOutputOf(tool: ToolCall): string {
+  const lines = asText(tool.result).split('\n')
+  if (lines.length && /^\[[^\]]*(exit code|session)/i.test(lines[0])) lines.shift()
+  return lines.join('\n').trim()
 }
 
 function terminalCommand(tool: ToolCall): string {
@@ -130,6 +180,31 @@ function TerminalBlock({ tool }: { tool: ToolCall }) {
             $
           </span>
           <pre>{command}</pre>
+        </div>
+      )}
+      <pre className="tool-terminal-output">{output || '（无输出）'}</pre>
+    </div>
+  )
+}
+
+function SshBlock({ tool }: { tool: ToolCall }) {
+  const { target, sessionId } = sshTargetOf(tool)
+  const input = sshInputOf(tool)
+  const output = sshOutputOf(tool)
+  return (
+    <div className="tool-terminal">
+      {(target || sessionId) && (
+        <div className="tool-terminal-head">
+          {target && <span>{target}</span>}
+          {sessionId && <em>{sessionId}</em>}
+        </div>
+      )}
+      {input && (
+        <div className="tool-terminal-cmd">
+          <span className="tool-terminal-prompt" aria-hidden="true">
+            $
+          </span>
+          <pre>{input}</pre>
         </div>
       )}
       <pre className="tool-terminal-output">{output || '（无输出）'}</pre>
@@ -308,13 +383,24 @@ function lineDiff(oldText: string | null, newText: string): DiffRow[] {
 const DIFF_PREVIEW_ROWS = 240
 const READ_PREVIEW_ROWS = 400
 
-function DiffBlock({ entry }: { entry: DiffEntry }) {
+function DiffBlock({ entry, onOpen }: { entry: DiffEntry; onOpen?: (path: string) => void }) {
   const rows = lineDiff(entry.oldText, entry.newText)
   const hidden = Math.max(0, rows.length - DIFF_PREVIEW_ROWS)
   return (
     <div className="tool-diff">
       <div className="tool-diff-head">
-        <span>{entry.path}</span>
+        {onOpen ? (
+          <button
+            type="button"
+            className="tool-path"
+            title={entry.path}
+            onClick={() => onOpen(entry.path)}
+          >
+            {entry.path}
+          </button>
+        ) : (
+          <span>{entry.path}</span>
+        )}
         {entry.oldText === null && <em>新建</em>}
       </div>
       <pre className="tool-diff-body">
@@ -334,12 +420,23 @@ function DiffBlock({ entry }: { entry: DiffEntry }) {
   )
 }
 
-function ReadBlock({ meta }: { meta: ReadMeta }) {
+function ReadBlock({ meta, onOpen }: { meta: ReadMeta; onOpen?: (path: string) => void }) {
   const hidden = Math.max(0, meta.lines.length - READ_PREVIEW_ROWS)
   return (
     <div className="tool-read">
       <div className="tool-read-head">
-        <span>{meta.path}</span>
+        {onOpen ? (
+          <button
+            type="button"
+            className="tool-path"
+            title={meta.path}
+            onClick={() => onOpen(meta.path)}
+          >
+            {meta.path}
+          </button>
+        ) : (
+          <span>{meta.path}</span>
+        )}
         {meta.offset ? <em>从第 {meta.offset} 行继续</em> : null}
       </div>
       <pre className="tool-read-body">
@@ -382,7 +479,18 @@ function detailText(tool: ToolCall): string {
   return tool.argumentsText || '（参数尚未到达）'
 }
 
-export function ToolCard({ tool, dense = false }: { tool: ToolCall; dense?: boolean }) {
+export function ToolCard({
+  tool,
+  dense = false,
+  onOpenFile,
+}: {
+  tool: ToolCall
+  dense?: boolean
+  onOpenFile?: (target: OpenFileTarget) => void
+}) {
+  const openFile = onOpenFile
+    ? (path: string) => onOpenFile({ kind: 'file', path })
+    : undefined
   const [open, setOpen] = useState(false)
   const failed = tool.status === 'error'
   const error = asText(tool.error)
@@ -390,8 +498,9 @@ export function ToolCard({ tool, dense = false }: { tool: ToolCall; dense?: bool
   const diffs = failed ? null : diffEntries(tool)
   const read = failed ? null : readMeta(tool)
   const terminal = isTerminalTool(tool.name)
+  const ssh = !failed && isSshTool(tool.name)
   const web = !failed && isWebTool(tool.name)
-  const specialized = Boolean(diffs || read || terminal || web)
+  const specialized = Boolean(diffs || read || terminal || web || ssh)
   return (
     <div className="tool-row" data-status={tool.status} data-dense={dense} data-open={open}>
       <button
@@ -419,10 +528,11 @@ export function ToolCard({ tool, dense = false }: { tool: ToolCall; dense?: bool
       {open && (
         <div className="tool-body">
           {diffs?.map((entry, index) => (
-            <DiffBlock key={`${entry.path}-${index}`} entry={entry} />
+            <DiffBlock key={`${entry.path}-${index}`} entry={entry} onOpen={openFile} />
           ))}
-          {read && <ReadBlock meta={read} />}
-          {terminal && <TerminalBlock tool={tool} />}
+          {read && <ReadBlock meta={read} onOpen={openFile} />}
+          {terminal && !ssh && <TerminalBlock tool={tool} />}
+          {ssh && <SshBlock tool={tool} />}
           {web && <WebBlock tool={tool} />}
           {!specialized && (
             <div className="tool-io">

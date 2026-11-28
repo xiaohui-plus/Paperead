@@ -25,7 +25,7 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query
 
-from server import babeldoc_setup, node_setup, tex_setup
+from server import babeldoc_setup, deps_install, node_setup, tex_setup
 from server.research import pandoc_setup
 from server.research.latex import find_engines, find_winget, toolchain_status
 from server.winproc import popen_hidden
@@ -377,6 +377,25 @@ def status(refresh: bool = Query(False)) -> dict[str, Any]:
         "engineDownload": engine,
         "texDownload": tex,
     }
+
+
+@router.get("/bootstrap")
+def bootstrap() -> dict[str, Any]:
+    """首次启动的依赖安装门控。
+
+    返回 pandoc / node / BabelDOC / TeX 四项的统一进度；未就绪时顺手拉起
+    串行安装队列。前端加载页据此逐行展示进度，全部就绪后才进入主界面。
+    """
+    return deps_install.snapshot()
+
+
+@router.post("/bootstrap/retry")
+def bootstrap_retry(key: str = Query(...)) -> dict[str, Any]:
+    """重试某一项失败的依赖安装。"""
+    try:
+        return deps_install.retry(key)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=f"未知依赖：{key}") from exc
 
 
 @router.get("/engine")

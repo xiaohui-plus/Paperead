@@ -1199,6 +1199,28 @@ def build_router(
             raise HTTPException(status_code=503, detail="AGENT_UNAVAILABLE") from error
         return {"ok": True, "requestId": request_id, "outcome": body.outcome}
 
+    @router.post("/subagents/{subagent_id}/cancel", status_code=202)
+    async def cancel_subagent(subagent_id: str) -> dict[str, Any]:
+        """停止一个子代理的当前轮次；子代理不落产品库，直接透传 agent。"""
+        try:
+            await agent_client.cancel(subagent_id)
+        except agent_client.AgentUnavailable as error:
+            raise HTTPException(status_code=503, detail="AGENT_UNAVAILABLE") from error
+        return {"ok": True}
+
+    @router.post("/subagents/{subagent_id}/approvals/{request_id}")
+    async def respond_subagent_approval(
+        subagent_id: str, request_id: str, body: ApprovalIn
+    ) -> dict[str, Any]:
+        """把用户对子代理一次权限申请的答复送回 agent。"""
+        if body.outcome not in {"allowed-once", "rejected"}:
+            raise HTTPException(status_code=400, detail="无效的审批结果")
+        try:
+            await agent_client.respond_approval(subagent_id, request_id, body.outcome)
+        except agent_client.AgentUnavailable as error:
+            raise HTTPException(status_code=503, detail="AGENT_UNAVAILABLE") from error
+        return {"ok": True, "requestId": request_id, "outcome": body.outcome}
+
     @router.post("/sessions/{session_id}/messages", status_code=202)
     async def post_message(session_id: str, body: MessageIn) -> dict[str, Any]:
         session = _session_or_404(session_id)

@@ -14,8 +14,13 @@ import {
   IconCopy,
   IconDownload,
   IconEdit,
+  IconFileText,
   IconFolder,
+  IconLightbulb,
+  IconList,
   IconPlus,
+  IconSearch,
+  IconTarget,
   IconTrash,
 } from '../components/icons'
 import { open as openDialog } from '@tauri-apps/plugin-dialog'
@@ -32,13 +37,16 @@ import {
   type ProjectSummary,
   type SessionSummary,
 } from '../lib/researchApi'
+import type { OpenFileTarget } from '../lib/researchTypes'
 import { isDesktopApp } from '../lib/update'
 import { Composer } from './Composer'
+import { REVIEW_EXAMPLES, RESEARCH_EXAMPLES } from './examples'
 import { LocalFolderBrowser } from './LocalFolderBrowser'
 import { ProjectExplorer } from './ProjectExplorer'
 import { ProjectFileTree } from './ProjectFileTree'
 import { FilePreview, LocalFilePreview } from './preview/FilePreview'
 import { SessionView } from './SessionView'
+import { SubagentSessionView, type SubagentAddressView } from './SubagentSessionView'
 import {
   dropProjectCache,
   readProjectCache,
@@ -78,6 +86,25 @@ function initialRailWidth(): number {
   return RAIL_DEFAULT
 }
 
+const PANE_MIN = 320
+const PANE_MAX = 760
+const PANE_DEFAULT = 430
+const PANE_STORAGE_KEY = 'paperead:session-pane-width'
+
+function clampPane(width: number): number {
+  return Math.min(PANE_MAX, Math.max(PANE_MIN, Math.round(width)))
+}
+
+function initialPaneWidth(): number {
+  try {
+    const saved = Number(localStorage.getItem(PANE_STORAGE_KEY))
+    if (Number.isFinite(saved) && saved > 0) return clampPane(saved)
+  } catch {
+    /* localStorage 不可用时用默认宽度 */
+  }
+  return PANE_DEFAULT
+}
+
 /** 产物在资源管理器里挂在虚拟「产物」文件夹下，与普通文件共用同一棵树。 */
 const ARTIFACT_FOLDER_ID = 'artifact-root'
 const artifactNodeId = (artifactId: string) => `artifact:${artifactId}`
@@ -104,6 +131,20 @@ function withSuffix(item: ProjectFile): ProjectFile {
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : '操作失败，请重试'
 }
+
+/** 首屏空状态下的紧凑快捷入口，参考 TRAE 底部那排图标胶囊。 */
+const EMPTY_SHORTCUTS = {
+  research: [
+    { label: 'Find Literature', icon: IconSearch, prompt: RESEARCH_EXAMPLES[0].text },
+    { label: 'Frame a Question', icon: IconLightbulb, prompt: RESEARCH_EXAMPLES[1].text },
+    { label: 'Design a Study', icon: IconTarget, prompt: RESEARCH_EXAMPLES[2].text },
+  ],
+  review: [
+    { label: 'Outline', icon: IconList, prompt: REVIEW_EXAMPLES[0].text },
+    { label: 'Gather Evidence', icon: IconFileText, prompt: REVIEW_EXAMPLES[1].text },
+    { label: 'First Draft', icon: IconEdit, prompt: REVIEW_EXAMPLES[2].text },
+  ],
+} as const
 
 /** 项目页：全局侧栏在此隐藏，左栏为文件 / 会话。 */
 export function ProjectPage({
@@ -142,6 +183,12 @@ export function ProjectPage({
   const resizeStart = useRef<{ x: number; width: number } | null>(null)
   const [preview, setPreview] = useState<ProjectFile | null>(null)
   const [previewArtifact, setPreviewArtifact] = useState<ArtifactSummary | null>(null)
+  /** 会话内文件引用 / 产物 chip 的右侧并排预览目标；与左栏整页文件预览并存。 */
+  const [previewPane, setPreviewPane] = useState<OpenFileTarget | null>(null)
+  /** 当前在主区域打开的子代理会话；为空时显示父会话。 */
+  const [subagentView, setSubagentView] = useState<SubagentAddressView | null>(null)
+  const [paneWidth, setPaneWidth] = useState(initialPaneWidth)
+  const paneResizeStart = useRef<{ x: number; width: number } | null>(null)
   const [localPreview, setLocalPreview] = useState<{
     entry: FsEntry
     url: string
@@ -168,6 +215,7 @@ export function ProjectPage({
     initialText ?? null,
   )
   const [sending, setSending] = useState(false)
+  const [draftSeed, setDraftSeed] = useState<{ key: number; text: string } | null>(null)
 
   const renameRef = useRef<HTMLInputElement>(null)
   const uploadRef = useRef<HTMLInputElement>(null)
@@ -391,6 +439,8 @@ export function ProjectPage({
     setPreview(null)
     setPreviewArtifact(null)
     setLocalPreview(null)
+    setPreviewPane(null)
+    setSubagentView(null)
     onSelectSession(null)
     setTab('sessions')
     setRailOpen(false)
@@ -430,6 +480,8 @@ export function ProjectPage({
   const openLocalFile = (entry: FsEntry) => {
     setPreview(null)
     setPreviewArtifact(null)
+    setPreviewPane(null)
+    setSubagentView(null)
     setRailOpen(false)
     setLocalPreview({
       entry,
@@ -694,6 +746,8 @@ export function ProjectPage({
   const openSession = (session: SessionSummary) => {
     setPreview(null)
     setLocalPreview(null)
+    setPreviewPane(null)
+    setSubagentView(null)
     setRailOpen(false)
     onSelectSession(session.id)
   }
@@ -794,6 +848,47 @@ export function ProjectPage({
       setRailWidth(RAIL_DEFAULT)
     }
   }
+
+  // 右侧预览栏宽度持久化 + 拖拽（右栏在会话右侧，向左拖变宽）。
+  useEffect(() => {
+    try {
+      localStorage.setItem(PANE_STORAGE_KEY, String(paneWidth))
+    } catch {
+      /* localStorage 不可用时忽略 */
+    }
+  }, [paneWidth])
+
+  const beginPaneResize = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0) return
+    event.preventDefault()
+    paneResizeStart.current = { x: event.clientX, width: paneWidth }
+    try {
+      event.currentTarget.setPointerCapture(event.pointerId)
+    } catch {
+      /* 合成事件时靠 pointermove 更新 */
+    }
+    document.body.classList.add('is-resizing-rail')
+  }
+
+  const movePaneResize = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const start = paneResizeStart.current
+    if (!start) return
+    setPaneWidth(clampPane(start.width - (event.clientX - start.x)))
+  }
+
+  const endPaneResize = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (!paneResizeStart.current) return
+    paneResizeStart.current = null
+    document.body.classList.remove('is-resizing-rail')
+    try {
+      event.currentTarget.releasePointerCapture(event.pointerId)
+    } catch {
+      /* 指针已释放 */
+    }
+  }
+
+  const emptyKind: ProjectKind = project?.kind ?? 'research'
+  const emptyShortcuts = EMPTY_SHORTCUTS[emptyKind]
 
   return (
     <div
@@ -1218,40 +1313,105 @@ export function ProjectPage({
               onClose={() => setLocalPreview(null)}
             />
           ) : selectedSession ? (
-            <SessionView
-              key={selectedSession.id}
-              session={selectedSession}
-              initialText={pendingText}
-              onInitialTextConsumed={() => {
-                setPendingText(null)
-                onInitialTextConsumed?.()
-              }}
-              onMeta={updateSessionMeta}
-              onTitle={setSessionTitle}
-              kind={project?.kind ?? 'research'}
-              onOpenSettings={() => setSettingsOpen(true)}
-              workspaceName={workspaceLabel || undefined}
-              onPickWorkspace={() => void pickWorkspaceFolder()}
-              onFilesUploaded={(uploaded) =>
-                setFiles((prev) => [...prev, ...uploaded])
-              }
-            />
+            <div className="project-split" data-pane={previewPane ? 'on' : undefined}>
+              <div className="project-split-main">
+                {subagentView ? (
+                  <SubagentSessionView
+                    key={`sub:${subagentView.childSessionId}`}
+                    address={subagentView}
+                    onBack={() => setSubagentView(null)}
+                    onOpenFile={setPreviewPane}
+                  />
+                ) : (
+                  <SessionView
+                    key={selectedSession.id}
+                    session={selectedSession}
+                    initialText={pendingText}
+                    onInitialTextConsumed={() => {
+                      setPendingText(null)
+                      onInitialTextConsumed?.()
+                    }}
+                    onMeta={updateSessionMeta}
+                    onTitle={setSessionTitle}
+                    kind={project?.kind ?? 'research'}
+                    onOpenSettings={() => setSettingsOpen(true)}
+                    workspaceName={workspaceLabel || undefined}
+                    onPickWorkspace={() => void pickWorkspaceFolder()}
+                    onFilesUploaded={(uploaded) =>
+                      setFiles((prev) => [...prev, ...uploaded])
+                    }
+                    onOpenFile={setPreviewPane}
+                    onOpenSubagent={(address) => {
+                      setSubagentView(address)
+                      setPreviewPane(null)
+                    }}
+                  />
+                )}
+              </div>
+              {previewPane && (
+                <>
+                  <div
+                    className="project-pane-resizer"
+                    role="separator"
+                    aria-orientation="vertical"
+                    aria-label="调整预览栏宽度"
+                    title="拖动调整宽度，双击复位"
+                    aria-valuemin={PANE_MIN}
+                    aria-valuemax={PANE_MAX}
+                    aria-valuenow={paneWidth}
+                    tabIndex={0}
+                    onPointerDown={beginPaneResize}
+                    onPointerMove={movePaneResize}
+                    onPointerUp={endPaneResize}
+                    onPointerCancel={endPaneResize}
+                    onDoubleClick={() => setPaneWidth(PANE_DEFAULT)}
+                  />
+                  <aside className="project-pane" style={{ width: paneWidth }}>
+                    {previewPane.kind === 'artifact' ? (
+                      <PaneArtifact
+                        projectId={projectId}
+                        artifactId={previewPane.artifactId}
+                        title={previewPane.title || previewPane.path}
+                        path={previewPane.path}
+                        onClose={() => setPreviewPane(null)}
+                      />
+                    ) : (
+                      <LocalFilePreview
+                        url={researchApi.projectExplorerFileUrl(projectId, previewPane.path)}
+                        file={{
+                          name: previewPane.path.split(/[\\/]/).pop() || previewPane.path,
+                          path: previewPane.path,
+                          size: 0,
+                        }}
+                        onClose={() => setPreviewPane(null)}
+                      />
+                    )}
+                  </aside>
+                </>
+              )}
+            </div>
           ) : (
             <div className="project-empty">
-              <IconChat />
-              <h2>在项目中发起会话</h2>
-              <p>
-                {project?.kind === 'review'
-                  ? '从综述主题、文献或大纲开始。'
-                  : '描述研究问题，或先在左侧上传一份文献。'}
-              </p>
+              <header className="project-empty-hero">
+                <h1 className="project-empty-title">
+                  {emptyKind === 'review' ? 'Review' : 'Research'}
+                  <span className="project-empty-title-tail"> with </span>
+                  <span className="project-empty-brand">Paperead</span>
+                </h1>
+                <p className="project-empty-sub">
+                  {emptyKind === 'review'
+                    ? '从综述主题、文献或大纲开始。'
+                    : '描述研究问题，或先在左侧上传一份文献。'}
+                </p>
+              </header>
               <Composer
                 autoFocus
                 running={false}
-                kind={project?.kind ?? 'research'}
+                kind={emptyKind}
                 projectId={projectId}
+                seed={draftSeed ?? undefined}
                 placeholder="Enter 发送 · Shift+Enter 换行"
-                hint={sending ? '正在创建会话…' : '会话将在发送后创建'}
+                hint={sending ? '正在创建会话…' : undefined}
                 onUploaded={(file) => setFiles((prev) => [...prev, file])}
                 onSend={(text) => void send(text)}
                 onStop={() => undefined}
@@ -1259,6 +1419,24 @@ export function ProjectPage({
                 workspaceName={workspaceLabel || undefined}
                 onPickWorkspace={() => void pickWorkspaceFolder()}
               />
+              <div className="project-empty-chips">
+                {emptyShortcuts.map((shortcut) => {
+                  const Icon = shortcut.icon
+                  return (
+                    <button
+                      key={shortcut.label}
+                      type="button"
+                      className="project-empty-chip"
+                      onClick={() =>
+                        setDraftSeed({ key: Date.now(), text: shortcut.prompt })
+                      }
+                    >
+                      <Icon />
+                      <span>{shortcut.label}</span>
+                    </button>
+                  )
+                })}
+              </div>
             </div>
           )}
         </section>
@@ -1331,6 +1509,75 @@ function ArtifactPreview({
             download={artifact.path || artifact.title}
             title="下载"
           >
+            <IconDownload />
+          </a>
+          <button className="icon-btn" title="关闭预览" onClick={onClose}>
+            <IconClose />
+          </button>
+        </div>
+      </header>
+      <div className="project-preview-body">
+        {failed ? (
+          <p className="project-preview-note">产物文件已不存在，可能被移动或删除。</p>
+        ) : (
+          <div className="project-preview-markdown">
+            <Markdown text={text} />
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}
+/** 会话右栏的产物预览：按 artifactId 取内容，复用文件预览的外观。 */
+function PaneArtifact({
+  projectId,
+  artifactId,
+  title,
+  path,
+  onClose,
+}: {
+  projectId: string
+  artifactId: string
+  title: string
+  path: string
+  onClose: () => void
+}) {
+  const url = researchApi.artifactContentUrl(projectId, artifactId)
+  const [text, setText] = useState('')
+  const [failed, setFailed] = useState(false)
+
+  useEffect(() => {
+    let alive = true
+    setFailed(false)
+    setText('')
+    fetch(url)
+      .then((response) => {
+        if (!response.ok) throw new Error(`读取失败（HTTP ${response.status}）`)
+        return response.text()
+      })
+      .then((value) => {
+        if (alive) setText(value)
+      })
+      .catch(() => {
+        if (alive) setFailed(true)
+      })
+    return () => {
+      alive = false
+    }
+  }, [url])
+
+  return (
+    <div className="project-preview">
+      <header className="project-preview-head">
+        <div className="project-preview-heading">
+          <FileTypeIcon name={nameWithSuffix(title, path)} />
+          <div>
+            <h2>{nameWithSuffix(title, path)}</h2>
+            <span>{path}</span>
+          </div>
+        </div>
+        <div className="project-preview-actions">
+          <a className="icon-btn" href={url} download={path || title} title="下载">
             <IconDownload />
           </a>
           <button className="icon-btn" title="关闭预览" onClick={onClose}>

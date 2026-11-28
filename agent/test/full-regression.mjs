@@ -291,6 +291,13 @@ try {
     'get_goal',
     'create_goal',
     'update_goal',
+    'ssh_exec',
+    'ssh_open',
+    'ssh_send',
+    'ssh_read',
+    'ssh_close',
+    'ssh_list',
+    'ssh_transfer',
   ]
   const missing = required.filter((name) => !inventory.includes(name))
   check(missing.length === 0, 'full tool inventory reaches the model', missing.join(','))

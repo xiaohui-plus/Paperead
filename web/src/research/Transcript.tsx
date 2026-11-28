@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ChatNav } from '../components/ChatNav'
 import { IconChat } from '../components/icons'
-import type { ChatState } from '../lib/researchTypes'
+import type { ChatState, OpenFileTarget } from '../lib/researchTypes'
 import { TurnBlock } from './TurnBlock'
 
 /** 超过约 10 行就折起，避免用户粘贴长提示时把会话流撑得很长。 */
@@ -69,6 +69,13 @@ interface Props {
   now: number
   /** 历史快照还在加载：不要把空会话文案误显示成“开始这段会话”。 */
   loading?: boolean
+  /**
+   * 每次发送递增：把刚发出的消息滚到正文顶部，让思考流在下方自上而下展开。
+   * 发送后不再自动吸底，直到用户自己滚回底部。
+   */
+  anchorRequest?: number
+  /** 点击正文文件引用 / 产物 chip 时打开右侧预览。 */
+  onOpenFile?: (target: OpenFileTarget) => void
 }
 
 type Row =
@@ -103,9 +110,20 @@ function buildRows(chat: ChatState): Row[] {
 }
 
 /** 转写：用户消息 → 助手轮次；只有停在底部时才自动跟随。 */
-export function Transcript({ chat, now, loading = false }: Props) {
+export function Transcript({
+  chat,
+  now,
+  loading = false,
+  anchorRequest = 0,
+  onOpenFile,
+}: Props) {
   const scroller = useRef<HTMLDivElement>(null)
   const stick = useRef(true)
+  /** 发送后：先跟随内容增长把消息推到顶部，到达顶部后锁定，思考流在下方展开。 */
+  const holdTop = useRef(false)
+  /** 本次发送要跟踪的消息 id；null 表示不在置顶跟踪中。 */
+  const anchorId = useRef<string | null>(null)
+  const anchorDone = useRef(anchorRequest)
   const rows = useMemo(() => buildRows(chat), [chat])
   // 导航只认用户提问：一轮提问一个圆点，助手回答不参与
   const navItems = useMemo(
@@ -120,16 +138,55 @@ export function Transcript({ chat, now, loading = false }: Props) {
   useEffect(() => {
     const element = scroller.current
     if (!element) return
+    // 已把本轮消息钉在顶部，思考流继续增长时不要再把它顶走。
+    if (holdTop.current) return
+    // 跟踪刚发送的消息：还没到视口顶部就继续吸底，让新内容把它往上推；
+    // 一旦到达（或越过）顶部，就对到顶部并锁定。
+    if (anchorId.current) {
+      const node = element.querySelector<HTMLElement>(
+        `[data-chat-nav-item="${anchorId.current}"]`,
+      )
+      if (!node) {
+        anchorId.current = null
+      } else {
+        const delta =
+          node.getBoundingClientRect().top - element.getBoundingClientRect().top
+        if (delta <= 2) {
+          element.scrollTop += delta - 6
+          holdTop.current = true
+          anchorId.current = null
+          return
+        }
+      }
+      element.scrollTop = element.scrollHeight
+      return
+    }
     if (stick.current) {
       element.scrollTop = element.scrollHeight
     }
   }, [rows])
 
+  useLayoutEffect(() => {
+    if (!anchorRequest || anchorRequest === anchorDone.current) return
+    anchorDone.current = anchorRequest
+    const last = [...chat.messages].reverse().find((message) => message.local)
+    if (!last) return
+    // 标记本轮要置顶的消息，由上面的 effect 在内容增长过程中推进并锁定。
+    anchorId.current = last.id
+    holdTop.current = false
+    stick.current = true
+  }, [anchorRequest, chat.messages])
+
   const onScroll = () => {
     const element = scroller.current
     if (!element) return
-    stick.current =
+    const atBottom =
       element.scrollHeight - element.scrollTop - element.clientHeight < 140
+    stick.current = atBottom
+    // 还在跟踪刚发送的消息时，滚动都是程序化吸底/对齐触发的，不要因此取消锚定。
+    if (anchorId.current !== null) return
+    // 锁定之后用户自己滚回底部，才恢复吸底、继续跟随最新思考。
+    if (atBottom) holdTop.current = false
   }
 
   if (loading && rows.length === 0 && chat.notices.length === 0) {
@@ -173,7 +230,7 @@ export function Transcript({ chat, now, loading = false }: Props) {
                 <MessageBubble text={row.text} />
               </div>
             ) : (
-              <TurnBlock key={row.id} turn={row.turn} now={now} />
+              <TurnBlock key={row.id} turn={row.turn} now={now} onOpenFile={onOpenFile} />
             ),
           )}
           {chat.notices.map((notice) => (

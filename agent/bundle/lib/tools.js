@@ -4,7 +4,7 @@ export const name = 'research-tools'
 export const inject = ['tools', 'sandboxPolicy']
 
 const DEFAULT_BASE = 'http://127.0.0.1:8010'
-const MAX_TEXT = 9000
+const MAX_TEXT = 70000
 
 function asText(value) {
   const text = typeof value === 'string' ? value : JSON.stringify(value, null, 2)
@@ -95,7 +95,7 @@ export function apply(ctx, config = {}) {
         },
         limit: {
           type: 'number',
-          description: 'Max results, default 10, at most 30.',
+          description: 'Max results, default 20, at most 50. Use 30-50 when surveying a topic broadly.',
         },
         mode: {
           type: 'string',
@@ -301,7 +301,7 @@ export function apply(ctx, config = {}) {
     defineTool({
       name: 'academic_search',
       description:
-        'Search external scholarly databases (arXiv, PubMed, OpenAlex, Europe PMC, preprints, Semantic Scholar, CORE) and return a batch of results WITH ABSTRACTS for screening. Defaults to abstractOnly=true, so records without abstracts are filtered out. Use 20-30 results per batch, judge relevance from the abstracts, and only use paper_import when the user explicitly asks to read full text.',
+        'Search external scholarly databases (arXiv, PubMed, OpenAlex, Europe PMC, preprints, Semantic Scholar, CORE) and return a batch of results WITH ABSTRACTS for screening. Defaults to abstractOnly=true, so records without abstracts are filtered out. Use 40-60 results per batch, and run several batches with different keywords to cover a topic broadly; only use paper_import when the user explicitly asks to read full text.',
       parameters: {
         query: {
           type: 'string',
@@ -315,7 +315,7 @@ export function apply(ctx, config = {}) {
         },
         yearFrom: { type: 'number', description: 'Earliest publication year.' },
         yearTo: { type: 'number', description: 'Latest publication year.' },
-        limit: { type: 'number', description: 'Max results, default 10, at most 30. Use 20-30 for batch screening.' },
+        limit: { type: 'number', description: 'Max results, default 30, at most 100. Use 40-60 for batch screening.' },
         abstractOnly: {
           type: 'boolean',
           description: 'Default true: only return records that have an abstract. Set false only if nothing comes back.',
@@ -537,6 +537,8 @@ export function apply(ctx, config = {}) {
           kind: 'artifact_write',
           title: value?.artifact?.title ?? null,
           version: value?.artifact?.version ?? null,
+          path: value?.artifact?.path ?? null,
+          artifactId: value?.artifact?.id ?? null,
         }),
       },
       async execute(args, exec) {
