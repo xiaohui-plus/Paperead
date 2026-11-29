@@ -72,22 +72,37 @@ def _skipped(key: str) -> bool:
 
 
 def _module_status(key: str) -> dict[str, Any]:
-    if key == "pandoc":
-        from server.research import pandoc_setup
+    """读取单项依赖状态。
 
-        return pandoc_setup.status()
-    if key == "node":
-        from server import node_setup
+    任何一项自己探测失败（例如引擎目录权限异常、子进程探测抛错）都只把该项
+    标成 error，不能让整个加载页接口 500——那会让前端停在「正在连接本地服务」
+    无限重试。
+    """
+    try:
+        if key == "pandoc":
+            from server.research import pandoc_setup
 
-        return node_setup.status()
-    if key == "babeldoc":
-        from server import babeldoc_setup
+            return pandoc_setup.status()
+        if key == "node":
+            from server import node_setup
 
-        return babeldoc_setup.status()
-    if key == "tex":
-        from server import tex_setup
+            return node_setup.status()
+        if key == "babeldoc":
+            from server import babeldoc_setup
 
-        return tex_setup.status()
+            return babeldoc_setup.status()
+        if key == "tex":
+            from server import tex_setup
+
+            return tex_setup.status()
+    except Exception as exc:  # noqa: BLE001 - 单项探测失败不能拖垮整个门控
+        log.warning("读取依赖状态失败（%s）：%s", key, exc)
+        return {
+            "status": "error",
+            "phase": "",
+            "percent": 0,
+            "error": f"状态探测失败：{exc}"[:300],
+        }
     return {}
 
 
@@ -114,14 +129,17 @@ def _starter(key: str) -> Callable[..., Any]:
 def _installed(key: str, st: dict[str, Any] | None = None) -> bool:
     st = st if st is not None else _module_status(key)
     if key == "pandoc":
-        return bool(st.get("installed"))
+        # 安装包内置 / 系统 PATH 里已有 pandoc 也算可用，不再重复下载。
+        return bool(st.get("usable") or st.get("installed"))
     if key == "node":
         # 系统 / 安装包内置的 node 也视为可用，不再重复下载。
         return bool(st.get("usable") or st.get("installed"))
     if key == "babeldoc":
         return bool(st.get("ready") or st.get("installed"))
     if key == "tex":
-        return bool(st.get("installed"))
+        # 便携版或系统已装（TeX Live / MiKTeX / CTeX）都算就绪：
+        # 这台机器本来就有 LaTeX 时不能再去下 250MB。
+        return bool(st.get("usable") or st.get("installed"))
     return False
 
 
@@ -255,12 +273,27 @@ def snapshot(ensure: bool = True) -> dict[str, Any]:
         _write_record(items)
 
     record = _read_record()
+    record_done = _record_completed(record)
+
+    # 有完整安装记录就以记录为准直接放行，不再因为某次探测抖动/慢而重新弹加载页。
+    # 记录在但个别文件被删/损坏时，后台队列会自愈，不阻塞启动。
+    if record_done and not ready:
+        if ensure:
+            start_install()
+        return {
+            "ready": True,
+            "firstRun": False,
+            "items": items,
+            "error": "",
+            "updatedAt": int(time.time() * 1000),
+        }
+
     if ensure and not ready:
         start_install()
 
     return {
         "ready": ready,
-        "firstRun": not _record_completed(record),
+        "firstRun": not record_done,
         "items": items,
         "error": _LAST_ERROR,
         "updatedAt": int(time.time() * 1000),

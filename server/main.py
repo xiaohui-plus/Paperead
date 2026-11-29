@@ -44,7 +44,13 @@ from fastapi import (
     UploadFile,
 )
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
+from fastapi.responses import (
+    FileResponse,
+    HTMLResponse,
+    JSONResponse,
+    Response,
+    StreamingResponse,
+)
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.background import BackgroundTask
@@ -133,7 +139,7 @@ from server.store import (
 from server.scholar_api import build_router as build_scholar_router
 from server.scholaread import build_router as build_scholaread_router
 from server.sync_package import build_router as build_sync_router
-from server import zotero_local, zotero_web
+from server import zotero_local, zotero_oauth, zotero_web
 from server import babeldoc_engine
 from server import babeldoc_setup
 from server import storage as storage_migration
@@ -1142,6 +1148,131 @@ async def push_zotero_web(body: ZoteroPushIn) -> dict:
         _zotero_syncing = False
 
 
+def _zotero_oauth_page(ok: bool, message: str) -> str:
+    """OAuth 回调落地的极简结果页（浏览器里直接打开，不依赖前端）。"""
+    from html import escape
+
+    title = "Zotero 授权成功" if ok else "Zotero 授权失败"
+    color = "#1b6b45" if ok else "#b3261e"
+    return (
+        '<!doctype html><html lang="zh-CN"><meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width,initial-scale=1">'
+        f"<title>{title}</title>"
+        "<style>body{margin:0;min-height:100vh;display:flex;align-items:center;"
+        "justify-content:center;font-family:Georgia,'Songti SC','SimSun',serif;"
+        "background:#faf9f7;color:#1f2328}"
+        ".card{max-width:420px;padding:36px 32px;background:#fff;"
+        "border:1px solid #e6e2da;border-radius:10px}"
+        f"h1{{font-size:20px;margin:0 0 12px;color:{color}}}"
+        "p{margin:0;line-height:1.7;color:#4a4f57;font-size:14px}"
+        "</style><div class=\"card\">"
+        f"<h1>{title}</h1><p>{escape(message)}</p></div></html>"
+    )
+
+
+@app.get("/api/zotero/oauth/status")
+async def zotero_oauth_status() -> dict:
+    """登录状态：给同步界面轮询，OAuth 应用未配置时也能正常返回。"""
+    return {
+        "ok": True,
+        "oauth": zotero_oauth.public_config(DATA_DIR),
+        "web": zotero_web.public_config(DATA_DIR),
+    }
+
+
+@app.post("/api/zotero/oauth/start")
+async def zotero_oauth_start() -> dict:
+    """申请临时 token，返回需要在系统浏览器打开的 Zotero 授权地址。"""
+    try:
+        return {"ok": True, **(await zotero_oauth.start(DATA_DIR))}
+    except zotero_oauth.ZoteroOAuthError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+
+
+@app.get("/api/zotero/oauth/callback")
+async def zotero_oauth_callback(
+    oauth_token: str = Query("", max_length=200),
+    oauth_verifier: str = Query("", max_length=200),
+) -> Response:
+    """Zotero 授权完成后跳回本机；用 verifier 换长期 Key 并写入配置。"""
+    try:
+        row = await zotero_oauth.finish(DATA_DIR, oauth_token, oauth_verifier)
+    except zotero_oauth.ZoteroOAuthError as error:
+        return HTMLResponse(_zotero_oauth_page(False, str(error)), status_code=400)
+    except Exception as error:  # noqa: BLE001 - 回调页要始终可读
+        return HTMLResponse(
+            _zotero_oauth_page(False, f"授权失败：{error}"), status_code=500
+        )
+    zotero_web.reset_remote_cache()
+    who = str(row.get("username") or row.get("user_id") or "")
+    return HTMLResponse(
+        _zotero_oauth_page(True, f"已登录 {who}，可以回到 Paperead 继续。")
+    )
+
+
+@app.post("/api/zotero/oauth/disconnect")
+async def zotero_oauth_disconnect() -> dict:
+    """退出 Zotero 登录：只清掉换取来的 Key，保留 OAuth 应用配置。"""
+    zotero_oauth.disconnect(DATA_DIR)
+    zotero_web.reset_remote_cache()
+    return {"ok": True, "web": zotero_web.public_config(DATA_DIR)}
+
+
+class ZoteroPullReq(BaseModel):
+    keys: list[str] = Field(default_factory=list, max_length=100)
+    all: bool = False
+
+
+@app.get("/api/zotero/web/items")
+async def zotero_web_items(
+    q: str = Query("", max_length=200),
+    limit: int = Query(100, ge=1, le=100),
+    start: int = Query(0, ge=0),
+    refresh: bool = Query(False),
+) -> dict:
+    """登录后分页列出 Zotero 云端条目，不要求论文已下载到本机。"""
+    try:
+        return await zotero_web.list_remote_items(
+            DATA_DIR, store, q=q, limit=limit, start=start, refresh=refresh
+        )
+    except zotero_web.ZoteroWebError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+
+
+@app.post("/api/zotero/web/pull")
+async def zotero_web_pull(body: ZoteroPullReq) -> dict:
+    """把勾选的云端条目连同 PDF 拉进文献库；``all`` 表示全部可拉取条目。"""
+    global _zotero_syncing
+    if _zotero_syncing:
+        raise HTTPException(status_code=409, detail="同步正在进行，请稍后再试")
+    _zotero_syncing = True
+    try:
+        return await zotero_web.pull_remote_items(
+            DATA_DIR,
+            store,
+            _schedule_parse,
+            None if body.all else body.keys,
+        )
+    except zotero_web.ZoteroWebError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+    finally:
+        _zotero_syncing = False
+
+
+@app.get("/api/zotero/web/pdf")
+async def zotero_web_pdf(key: str = Query(..., max_length=40)) -> Response:
+    """云端条目的 PDF 原文，供拉取前预览。"""
+    try:
+        blob, _filename = await zotero_web.remote_pdf(DATA_DIR, key)
+    except zotero_web.ZoteroWebError as error:
+        raise HTTPException(status_code=404, detail=str(error)) from error
+    return Response(
+        content=blob,
+        media_type="application/pdf",
+        headers={"Content-Disposition": "inline"},
+    )
+
+
 @app.get("/api/papers")
 async def list_papers() -> dict:
     papers = []
@@ -2038,6 +2169,8 @@ class AnnotationIn(BaseModel):
     # 原版 PDF 标注：page 从 1 起，rects 是页内归一化矩形
     page: int | None = Field(None, ge=1, le=100000)
     rects: list[PdfRectIn] | None = Field(None, max_length=200)
+    # PDF 标注所在侧：source = 原文 PDF，zh = 译文 PDF（为空按原文处理）
+    pdf_side: str | None = Field(None, pattern="^(source|zh)$")
 
 
 class AnnotationPatch(BaseModel):
@@ -2113,6 +2246,7 @@ async def add_annotation(paper_id: str, req: AnnotationIn) -> dict:
                 "pair": None,
                 "page": req.page,
                 "rects": rects,
+                "pdf_side": req.pdf_side or "source",
             },
         )
 

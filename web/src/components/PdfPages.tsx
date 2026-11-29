@@ -64,6 +64,11 @@ interface Props {
   reviewMode?: boolean
   /** 双击标注后聚焦：右侧对应卡片滚动到视野并闪两下 */
   focusAnnotation?: { id: string; at: number } | null
+  /**
+   * PDF 标注所在侧：'source' = 原文 PDF（默认），'zh' = 译文 PDF。
+   * 两侧共用同一批标注数据，靠它把原文/译文标注隔离开，避免画到对面页面上。
+   */
+  pdfSide?: 'source' | 'zh'
 }
 
 interface PdfSelection {
@@ -72,6 +77,12 @@ interface PdfSelection {
   rects: PdfRect[]
   /** 选区在视口里的位置，用于浮出工具条 */
   rect: DOMRect
+}
+
+/** 自定义选区高亮：每页一组按行合并后的连续矩形 */
+interface PageSelectionRects {
+  page: number
+  rects: PdfRect[]
 }
 
 function clamp01(value: number): number {
@@ -98,8 +109,15 @@ const RECT_EPS = 0.0015
  * 互相重叠的小矩形；逐个画半透明色会叠成实色并遮住页面文字，逐个画下划线
  * 则同一行出现两条甚至更多线。先去掉重复框，再把同一行的框横向并成一段，
  * 荧光笔是连续的一条、批注是干净的一条下划线。
+ *
+ * `maxGapRatio` 限制同一行内可合并的最大横向空隙（相对行高）：选区高亮传入
+ * 一个有限值，把单词间的字距抹平又不把跨栏/跳选的两段连成一条；标注沿用默认
+ * 的无限大，保持「一行一段」的旧行为。
  */
-function mergeLineRects(rects: PdfRect[]): PdfRect[] {
+function mergeLineRects(
+  rects: PdfRect[],
+  maxGapRatio = Number.POSITIVE_INFINITY,
+): PdfRect[] {
   if (rects.length <= 1) return rects.map((rect) => ({ ...rect }))
   const unique: PdfRect[] = []
   for (const rect of rects) {
@@ -114,9 +132,11 @@ function mergeLineRects(rects: PdfRect[]): PdfRect[] {
   }
   const lines: PdfRect[] = []
   for (const rect of unique.sort((a, b) => a.y - b.y || a.x - b.x)) {
-    const line = lines.find(
-      (item) => Math.abs(item.y - rect.y) <= Math.max(item.h, rect.h) * 0.45,
-    )
+    const line = lines.find((item) => {
+      if (Math.abs(item.y - rect.y) > Math.max(item.h, rect.h) * 0.45) return false
+      const gap = Math.max(rect.x - (item.x + item.w), item.x - (rect.x + rect.w))
+      return gap <= Math.max(item.h, rect.h) * maxGapRatio
+    })
     if (!line) {
       lines.push({ ...rect })
       continue
@@ -133,15 +153,25 @@ function mergeLineRects(rects: PdfRect[]): PdfRect[] {
   return lines
 }
 
+/** 判断一条标注是否属于当前 PDF 侧（原文/译文）；旧数据无 pdf_side 视为原文侧。 */
+function annotationOnSide(item: Annotation, side: 'source' | 'zh'): boolean {
+  if (side === 'zh') return item.pdf_side === 'zh'
+  return item.pdf_side !== 'zh'
+}
+
 /** 页内标注层：按归一化矩形画荧光笔填色或彩色下划线。 */
 function PdfAnnotationLayer({
   page,
   annotations,
+  pdfSide,
 }: {
   page: number
   annotations: Annotation[]
+  pdfSide: 'source' | 'zh'
 }) {
-  const items = annotations.filter((item) => item.page === page && item.rects?.length)
+  const items = annotations.filter(
+    (item) => item.page === page && item.rects?.length && annotationOnSide(item, pdfSide),
+  )
   if (!items.length) return null
   // 同页同类型同颜色的标注合并成一簇：重复划同一段文字时，两条半透明矩形
   // 完全重合会叠成一条更深的框（肉眼就是「上下两层框」），合并后只画一次。
@@ -202,6 +232,106 @@ function mergeOverlaps(rects: PdfRect[]): PdfRect[] {
   return out
 }
 
+/**
+ * 自定义选区高亮层。
+ *
+ * 浏览器原生 `::selection` 是按 pdf.js 的 span 逐块绘制的：词与词之间有缝、
+ * 相邻 span 重叠处还会叠成更深的色块。标准 PDF 阅读器的选区是「每行一条
+ * 连续矩形」，这里用 `range.getClientRects()`（已按行合并）自己画一层，
+ * 原生高亮在 CSS 里设成透明。
+ */
+function PdfSelectionLayer({ rects }: { rects: PdfRect[] }) {
+  if (!rects.length) return null
+  return (
+    <div className="pdf-selection-layer" aria-hidden>
+      {rects.map((rect, index) => (
+        <span
+          key={index}
+          className="pdf-selection"
+          style={{
+            left: `${rect.x * 100}%`,
+            top: `${rect.y * 100}%`,
+            width: `${rect.w * 100}%`,
+            height: `${rect.h * 100}%`,
+          }}
+        />
+      ))}
+    </div>
+  )
+}
+
+/**
+ * 找页面里离 (x, y) 最近的字符位置。
+ *
+ * pdf.js 的文本层是「每个 span 绝对定位」的，文字之间的空白不属于任何字符；
+ * 浏览器原生选择在空白处按下不会启动，所以用户必须正好点中文字才能划选。
+ * 标准 PDF 阅读器的做法是把空白处的按下点吸附到最近的字符：优先交给
+ * `caretRangeFromPoint`，浏览器不支持或没命中文本层时退回到遍历 span 求最近点。
+ */
+function caretAtPoint(
+  frame: HTMLElement,
+  x: number,
+  y: number,
+): { node: Node; offset: number } | null {
+  const layer = frame.querySelector<HTMLElement>('.textLayer')
+  if (!layer) return null
+  const doc = frame.ownerDocument as Document & {
+    caretRangeFromPoint?: (clientX: number, clientY: number) => Range | null
+  }
+  const native = doc.caretRangeFromPoint?.(x, y) ?? null
+  if (native && layer.contains(native.startContainer)) {
+    return { node: native.startContainer, offset: native.startOffset }
+  }
+  let best: { node: Node; offset: number; distance: number } | null = null
+  for (const span of Array.from(layer.querySelectorAll<HTMLElement>('span'))) {
+    const text = span.firstChild
+    if (!text || text.nodeType !== Node.TEXT_NODE) continue
+    const content = text.textContent ?? ''
+    if (!content) continue
+    for (const rect of span.getClientRects()) {
+      if (rect.width <= 0 || rect.height <= 0) continue
+      const dx = x < rect.left ? rect.left - x : x > rect.right ? x - rect.right : 0
+      const dy = y < rect.top ? rect.top - y : y > rect.bottom ? y - rect.bottom : 0
+      const distance = dx * dx + dy * dy
+      if (best && best.distance <= distance) continue
+      const ratio = Math.min(1, Math.max(0, (x - rect.left) / rect.width))
+      best = {
+        node: text,
+        offset: Math.round(ratio * content.length),
+        distance,
+      }
+    }
+  }
+  return best ? { node: best.node, offset: best.offset } : null
+}
+
+/** 两次选区高亮是否等价（避免 selectionchange 反复触发时的无谓重渲染） */
+function sameSelectionRects(
+  left: PageSelectionRects[],
+  right: PageSelectionRects[],
+): boolean {
+  if (left === right) return true
+  if (left.length !== right.length) return false
+  for (let i = 0; i < left.length; i += 1) {
+    const a = left[i]
+    const b = right[i]
+    if (a.page !== b.page || a.rects.length !== b.rects.length) return false
+    for (let j = 0; j < a.rects.length; j += 1) {
+      const p = a.rects[j]
+      const q = b.rects[j]
+      if (
+        Math.abs(p.x - q.x) > 0.0004 ||
+        Math.abs(p.y - q.y) > 0.0004 ||
+        Math.abs(p.w - q.w) > 0.0004 ||
+        Math.abs(p.h - q.h) > 0.0004
+      ) {
+        return false
+      }
+    }
+  }
+  return true
+}
+
 // 服务端按这个宽度渲染，前端只做等比缩放；再大对公式也没有额外增益。
 const RENDER_WIDTH = 1200
 
@@ -229,6 +359,7 @@ function PdfMarginNotes({
   stacked,
   actions,
   focusAnnotation,
+  pdfSide,
 }: {
   page: number
   annotations: Annotation[]
@@ -236,17 +367,18 @@ function PdfMarginNotes({
   stacked: boolean
   actions?: AnnotationActions
   focusAnnotation?: { id: string; at: number } | null
+  pdfSide: 'source' | 'zh'
 }) {
   const items = useMemo(
     () =>
       annotations
-        .filter((item) => item.page === page && item.rects?.length)
+        .filter((item) => item.page === page && item.rects?.length && annotationOnSide(item, pdfSide))
         .sort(
           (a, b) =>
             (a.rects?.[0]?.y ?? 0) - (b.rects?.[0]?.y ?? 0) ||
             a.created_at - b.created_at,
         ),
-    [annotations, page],
+    [annotations, page, pdfSide],
   )
   const cardRefs = useRef(new Map<string, HTMLElement>())
   const [tops, setTops] = useState<Record<string, number>>({})
@@ -399,6 +531,7 @@ export function PdfPages({
   onAskQuote,
   reviewMode = false,
   focusAnnotation,
+  pdfSide = 'source',
 }: Props) {
   const scrollRef = useRef<HTMLDivElement>(null)
   const jumped = useRef(false)
@@ -412,6 +545,12 @@ export function PdfPages({
     () => new Set([initialPage - 1, initialPage, initialPage + 1]),
   )
   const [selection, setSelection] = useState<PdfSelection | null>(null)
+  // 自定义选区高亮：原生 ::selection 按 span 逐块绘制，词间有缝、重叠处加深，
+  // 这里改成按行合并的连续矩形，观感与标准 PDF 阅读器一致。
+  const [selectionRects, setSelectionRects] = useState<PageSelectionRects[]>([])
+  // 在文字外的空白处按下时手动建立的选区起点（浏览器原生不会在空白处启动选择）
+  const blankDrag = useRef<{ node: Node; offset: number } | null>(null)
+  const selectionRaf = useRef<number | null>(null)
   // 已固定的划词翻译卡片可多张并存：固定后脱离选区，滚动时随页面内容上移
   const [pinnedTranslations, setPinnedTranslations] = useState<PinnedTranslate[]>([])
   const [editing, setEditing] = useState<{
@@ -496,6 +635,157 @@ export function PdfPages({
     }
   }
 
+  /**
+   * 按当前 window.getSelection() 重算自定义高亮。
+   *
+   * 只处理选区起点/终点所在的页（含跨页），把每页矩形按行合并成一段连续矩形；
+   * 归一化坐标相对页框，因此滚动、缩放后无需重算，高亮本身会跟着页面走。
+   */
+  const syncSelectionRects = useCallback(() => {
+    const root = scrollRef.current
+    if (!root) return
+    const sel = window.getSelection()
+    if (!sel || sel.isCollapsed || sel.rangeCount === 0) {
+      setSelectionRects((prev) => (prev.length ? [] : prev))
+      return
+    }
+    const range = sel.getRangeAt(0)
+    if (!root.contains(range.commonAncestorContainer)) {
+      setSelectionRects((prev) => (prev.length ? [] : prev))
+      return
+    }
+    const pageElementOf = (node: Node | null) => {
+      if (!node) return null
+      const element =
+        node.nodeType === Node.ELEMENT_NODE
+          ? (node as Element)
+          : (node as Node).parentElement
+      return element?.closest<HTMLElement>('[data-page]') ?? null
+    }
+    const allPages = Array.from(root.querySelectorAll<HTMLElement>('[data-page]'))
+    const startPage = pageElementOf(range.startContainer)
+    const endPage = pageElementOf(range.endContainer)
+    let scope = allPages
+    if (startPage && endPage) {
+      const startIndex = allPages.indexOf(startPage)
+      const endIndex = allPages.indexOf(endPage)
+      if (startIndex >= 0 && endIndex >= 0) {
+        const from = Math.min(startIndex, endIndex)
+        const to = Math.max(startIndex, endIndex)
+        scope = allPages.slice(from, to + 1)
+      }
+    }
+    const clientRects = Array.from(range.getClientRects()).filter(
+      (rect) => rect.width > 1 && rect.height > 1,
+    )
+    if (!clientRects.length) {
+      setSelectionRects((prev) => (prev.length ? [] : prev))
+      return
+    }
+    const next: PageSelectionRects[] = []
+    for (const pageNode of scope) {
+      const frame = pageNode.querySelector<HTMLElement>('.pdf-page-frame')
+      if (!frame) continue
+      const bounds = frame.getBoundingClientRect()
+      if (!bounds.width || !bounds.height) continue
+      const rects: PdfRect[] = []
+      for (const rect of clientRects) {
+        if (
+          rect.right <= bounds.left ||
+          rect.left >= bounds.right ||
+          rect.bottom <= bounds.top ||
+          rect.top >= bounds.bottom
+        ) {
+          continue
+        }
+        rects.push(normalizeRect(rect, bounds))
+      }
+      if (!rects.length) continue
+      // 0.9 倍行高的横向空隙视为同一段（单词间距），更宽的间隙（跨栏/跳选）分开
+      next.push({ page: Number(pageNode.dataset.page), rects: mergeLineRects(rects, 0.9) })
+    }
+    setSelectionRects((prev) => (sameSelectionRects(prev, next) ? prev : next))
+  }, [])
+
+  // selectionchange 在拖动时可能一帧触发多次，用 rAF 收敛成每帧一次
+  const queueSelectionSync = useCallback(() => {
+    if (selectionRaf.current !== null) return
+    selectionRaf.current = window.requestAnimationFrame(() => {
+      selectionRaf.current = null
+      syncSelectionRects()
+    })
+  }, [syncSelectionRects])
+
+  useEffect(() => {
+    document.addEventListener('selectionchange', queueSelectionSync)
+    return () => document.removeEventListener('selectionchange', queueSelectionSync)
+  }, [queueSelectionSync])
+
+  // 切到页图模式（无文本层）时清掉自定义高亮
+  useEffect(() => {
+    if (!useTextLayer) setSelectionRects((prev) => (prev.length ? [] : prev))
+  }, [useTextLayer])
+
+  /**
+   * 在文字之间的空白处按下：把起点吸附到最近的字符，并手动建立选区。
+   *
+   * 浏览器原生只在按下点落在文字上时才启动选择，所以从段旁/页边距按下会完全没反应。
+   * 这里按标准 PDF 阅读器的行为，空白处按下也立即建立折叠选区，拖动时再扩展。
+   * 按在文字本身时直接返回，保留浏览器原生的双击选词、三击选段等行为。
+   */
+  const beginBlankSelection = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (pan || event.button !== 0) return
+    if (event.pointerType === 'touch' || event.pointerType === 'pen') return
+    const target = event.target as HTMLElement | null
+    if (!target) return
+    if (target.closest('.textLayer span, .textLayer br')) return
+    const frame = target.closest<HTMLElement>('.pdf-page-frame')
+    if (!frame) return
+    const caret = caretAtPoint(frame, event.clientX, event.clientY)
+    if (!caret) return
+    const sel = window.getSelection()
+    if (!sel) return
+    sel.setBaseAndExtent(caret.node, caret.offset, caret.node, caret.offset)
+    blankDrag.current = { node: caret.node, offset: caret.offset }
+    event.preventDefault()
+    queueSelectionSync()
+  }
+
+  const continueBlankSelection = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const drag = blankDrag.current
+    if (!drag) return
+    const element = document.elementFromPoint(
+      event.clientX,
+      event.clientY,
+    ) as HTMLElement | null
+    const frame = element?.closest<HTMLElement>('.pdf-page-frame') ?? null
+    if (!frame) return
+    const caret = caretAtPoint(frame, event.clientX, event.clientY)
+    if (!caret) return
+    const sel = window.getSelection()
+    if (!sel) return
+    sel.setBaseAndExtent(drag.node, drag.offset, caret.node, caret.offset)
+    queueSelectionSync()
+  }
+
+  const endBlankSelection = (
+    event: ReactPointerEvent<HTMLDivElement>,
+    commit: boolean,
+  ) => {
+    if (!blankDrag.current) return
+    blankDrag.current = null
+    queueSelectionSync()
+    if (!commit) return
+    // pointerdown 上的 preventDefault 会屏蔽兼容的 mouseup，空白处拖选自己收尾，
+    // 否则「从文字旁拖动」虽然选中了文字，但划词工具条永远不出现。
+    const element = document.elementFromPoint(
+      event.clientX,
+      event.clientY,
+    ) as HTMLElement | null
+    const frame = element?.closest<HTMLElement>('.pdf-page-frame') ?? null
+    if (frame) window.setTimeout(() => commitSelection(frame), 0)
+  }
+
   const scrollToPage = useCallback((page: number) => {
     scrollRef.current
       ?.querySelector<HTMLElement>(`[data-page="${page}"]`)
@@ -505,6 +795,10 @@ export function PdfPages({
   useEffect(() => {
     return () => {
       if (peekTimer.current) window.clearTimeout(peekTimer.current)
+      if (selectionRaf.current !== null) {
+        window.cancelAnimationFrame(selectionRaf.current)
+        selectionRaf.current = null
+      }
     }
   }, [])
 
@@ -596,33 +890,36 @@ export function PdfPages({
     return () => observer.disconnect()
   }, [useTextLayer, total, pdfReady])
 
+  /** 把当前 window.getSelection() 落成划词工具条需要的状态（quote + 每行矩形） */
+  const commitSelection = useCallback((frame: HTMLElement) => {
+    const sel = window.getSelection()
+    if (!sel || sel.isCollapsed || sel.rangeCount === 0) return
+    const range = sel.getRangeAt(0)
+    if (!frame.contains(range.startContainer) || !frame.contains(range.endContainer)) return
+    const quote = sel.toString().replace(/\s+/g, ' ').trim()
+    if (!quote) return
+    const page = Number(
+      frame.closest<HTMLElement>('[data-page]')?.dataset.page || 0,
+    )
+    if (!page) return
+    const frameRect = frame.getBoundingClientRect()
+    const rects = mergeLineRects(
+      [...range.getClientRects()]
+        .filter((rect) => rect.width > 1 && rect.height > 1)
+        .map((rect) => normalizeRect(rect, frameRect))
+        .filter((rect) => rect.w > 0 && rect.h > 0),
+    )
+    if (!rects.length) return
+    setSelection({ page, quote, rects, rect: range.getBoundingClientRect() })
+  }, [])
+
   const onFrameMouseUp = (event: ReactMouseEvent<HTMLDivElement>) => {
     // 手型工具下是拖拽平移，不弹划词工具条
     if (pan) return
     // 双击的第二下用于「跳到批注」，不再触发划词工具条
     if (event.detail > 1) return
     const frame = event.currentTarget
-    window.setTimeout(() => {
-      const sel = window.getSelection()
-      if (!sel || sel.isCollapsed || sel.rangeCount === 0) return
-      const range = sel.getRangeAt(0)
-      if (!frame.contains(range.startContainer) || !frame.contains(range.endContainer)) return
-      const quote = sel.toString().replace(/\s+/g, ' ').trim()
-      if (!quote) return
-      const page = Number(
-        frame.closest<HTMLElement>('[data-page]')?.dataset.page || 0,
-      )
-      if (!page) return
-      const frameRect = frame.getBoundingClientRect()
-      const rects = mergeLineRects(
-        [...range.getClientRects()]
-          .filter((rect) => rect.width > 1 && rect.height > 1)
-          .map((rect) => normalizeRect(rect, frameRect))
-          .filter((rect) => rect.w > 0 && rect.h > 0),
-      )
-      if (!rects.length) return
-      setSelection({ page, quote, rects, rect: range.getBoundingClientRect() })
-    }, 0)
+    window.setTimeout(() => commitSelection(frame), 0)
   }
 
   /**
@@ -641,6 +938,7 @@ export function PdfPages({
     const hits = annotations.filter(
       (item) =>
         item.page === page &&
+        annotationOnSide(item, pdfSide) &&
         (item.rects ?? []).some(
           (rect) =>
             x >= rect.x - pad &&
@@ -733,6 +1031,7 @@ export function PdfPages({
         kind,
         page: current.page,
         rects: current.rects,
+        pdf_side: pdfSide,
       })
       // 荧光笔和批注建好后都打开编辑框：可写笔记，也可直接关掉保留标记
       if (row) {
@@ -751,10 +1050,22 @@ export function PdfPages({
         pan ? ' is-pan' : ''
       }${panning ? ' is-panning' : ''}`}
       ref={scrollRef}
-      onPointerDown={onPanPointerDown}
-      onPointerMove={onPanPointerMove}
-      onPointerUp={endPan}
-      onPointerCancel={endPan}
+      onPointerDown={(event) => {
+        onPanPointerDown(event)
+        beginBlankSelection(event)
+      }}
+      onPointerMove={(event) => {
+        onPanPointerMove(event)
+        continueBlankSelection(event)
+      }}
+      onPointerUp={(event) => {
+        endPan(event)
+        endBlankSelection(event, true)
+      }}
+      onPointerCancel={(event) => {
+        endPan(event)
+        endBlankSelection(event, false)
+      }}
     >
       {useTextLayer ? (
         <Document
@@ -799,7 +1110,16 @@ export function PdfPages({
                           error={<span className="pdf-page-loading">第 {page} 页加载失败</span>}
                         />
                       )}
-                      <PdfAnnotationLayer page={page} annotations={annotations} />
+                      <PdfAnnotationLayer
+                        page={page}
+                        annotations={annotations}
+                        pdfSide={pdfSide}
+                      />
+                      <PdfSelectionLayer
+                        rects={
+                          selectionRects.find((item) => item.page === page)?.rects ?? []
+                        }
+                      />
                     </div>
                     <figcaption>第 {page} 页</figcaption>
                   </figure>
@@ -811,6 +1131,7 @@ export function PdfPages({
                       stacked={stackedNotes}
                       actions={annotationActions}
                       focusAnnotation={focusAnnotation}
+                      pdfSide={pdfSide}
                     />
                   )}
                 </div>
@@ -869,6 +1190,7 @@ export function PdfPages({
                     stacked={stackedNotes}
                     actions={annotationActions}
                     focusAnnotation={focusAnnotation}
+                    pdfSide={pdfSide}
                   />
                 )}
               </div>

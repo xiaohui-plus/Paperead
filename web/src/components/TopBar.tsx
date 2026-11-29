@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type CSSProperties } from 'react'
 import type { Paper, ViewMode } from '../types'
 import { downloadMarkdown } from '../lib/markdown'
 import { tourBus } from '../tour/tourBus'
-import { IconAutoHighlight, IconBack, IconCollapse, IconDownload, IconExpand, IconExternalLink, IconHand, IconMinus, IconPdf, IconPlus, IconReview, IconSidebar, IconTranslate } from './icons'
+import { IconAutoHighlight, IconBack, IconCollapse, IconDownload, IconExpand, IconExternalLink, IconHand, IconMinus, IconPanelLeftClose, IconPanelLeftOpen, IconPdf, IconPlus, IconReview, IconTranslate } from './icons'
+import { PdfZoomControl } from './PdfZoomControl'
 
 interface Props {
   paper: Paper
@@ -53,16 +54,21 @@ interface Props {
   dualShowSource?: boolean
   dualSync?: boolean
   onToggleDualSync?: () => void
-  /** 双栏页面放大倍率（1 = 适配宽度），仅对比阅读使用 */
-  dualZoom?: number
-  onDualZoom?: (delta: number) => void
-  onDualZoomReset?: () => void
+  /** 双栏左右两栏各自的放大倍率（分别显示在顶栏页码两侧） */
+  dualZoomLeft?: number
+  dualZoomRight?: number
+  onDualZoomLeft?: (value: number) => void
+  onDualZoomRight?: (value: number) => void
+  /** 双栏分栏比例（0.5 居中），顶栏两栏头部按此与 PDF 分栏对齐 */
+  dualSplit?: number
+  /** 右栏（译文）当前页码：两栏可独立滚动，各自监视自己的 PDF */
+  dualPageRight?: number
+  /** 单篇原版 PDF 的放大倍率 */
+  pdfZoom?: number
+  onPdfZoom?: (value: number) => void
   /** PDF 手型工具：开启后按住页面拖动即可平移画布 */
   pdfPan?: boolean
   onTogglePdfPan?: () => void
-  /** 原版 PDF 的放大倍率（1 = 适配宽度），Ctrl+滚轮调整 */
-  pdfZoom?: number
-  onPdfZoomReset?: () => void
   /** 双栏译文 PDF 下载（只在对比阅读中提供） */
   translatedPdfReady?: boolean
   translatedPdfUrl?: string
@@ -118,13 +124,16 @@ export function TopBar({
   dualShowSource = true,
   dualSync = true,
   onToggleDualSync,
-  dualZoom = 1,
-  onDualZoom,
-  onDualZoomReset,
+  dualZoomLeft = 1,
+  dualZoomRight = 1,
+  onDualZoomLeft,
+  onDualZoomRight,
+  dualSplit = 0.5,
+  dualPageRight,
+  pdfZoom = 1,
+  onPdfZoom,
   pdfPan = false,
   onTogglePdfPan,
-  pdfZoom = 1,
-  onPdfZoomReset,
   translatedPdfReady = false,
   translatedPdfUrl = '',
   translationLang = 'zh-Hans',
@@ -206,41 +215,94 @@ export function TopBar({
         ? dualMode && !dualShowSource
         : dualMode && dualShowSource
 
+  const readerMode = pdfMode || dualMode
+  const totalPages = paper.page_count || 0
+  const currentPage = page ?? 1
+
   return (
-    <header className="topbar">
-      {onBack && (
-        <button className="icon-btn back-btn" onClick={onBack} title="返回文献库">
-          <IconBack />
-        </button>
-      )}
-
-
-      <div className="doc-title">
-        {paper.title}
-        {isDemo && <span className="pill" style={{ marginLeft: 10 }}>示例数据</span>}
-      </div>
-
-      <div className="tools">
-        {showPanelToggle && onTogglePanel && panelCollapsed && (
+    <header className={`topbar${readerMode ? ' is-reader' : ''}`}>
+      <div className="topbar-lead">
+        {showPanelToggle && onTogglePanel && (readerMode || panelCollapsed) && (
           <button
             className="icon-btn panel-toggle"
-            title="展开阅读侧栏"
-            aria-label="展开阅读侧栏"
+            title={panelCollapsed ? '展开阅读侧栏' : '收起阅读侧栏'}
+            aria-label={panelCollapsed ? '展开阅读侧栏' : '收起阅读侧栏'}
             onClick={onTogglePanel}
           >
-            <IconSidebar />
+            {panelCollapsed ? <IconPanelLeftOpen /> : <IconPanelLeftClose />}
           </button>
         )}
-        <button
-          className="icon-btn tool-toggle"
-          data-active={autoHighlights}
-          aria-pressed={autoHighlights}
-          title={autoHighlights ? '自动阅读重点：已开启，点击关闭' : '自动阅读重点：已关闭，点击开启'}
-          onClick={onToggleAutoHighlights}
-        >
-          <IconAutoHighlight />
-        </button>
-        {!pdfMode && !dualMode && (
+        {onBack && (
+          <button className="icon-btn back-btn" onClick={onBack} title="返回文献库">
+            <IconBack />
+          </button>
+        )}
+      </div>
+
+      {readerMode && pdfMode && !dualMode && onPdfZoom && (
+        <div className="topbar-zoom" role="group" aria-label="页面缩放">
+          <PdfZoomControl label="页面" value={pdfZoom} onChange={onPdfZoom} />
+        </div>
+      )}
+
+      {readerMode ? (
+        dualMode && dualShowSource ? (
+          <div
+            className="reader-controls is-dual"
+            role="group"
+            aria-label="分栏页码与缩放"
+            style={{ '--dual-split': `${dualSplit * 100}%` } as CSSProperties}
+          >
+            <div className="reader-pane-head">
+              {onDualZoomLeft && (
+                <PdfZoomControl label="原文" value={dualZoomLeft} onChange={onDualZoomLeft} />
+              )}
+              <span className="reader-pager" title="原文当前页码">
+                <b>{currentPage}</b>
+                {totalPages > 0 && <span className="reader-pager-total"> / {totalPages}</span>}
+              </span>
+            </div>
+            <div className="reader-pane-head">
+              {onDualZoomRight && (
+                <PdfZoomControl label="译文" value={dualZoomRight} onChange={onDualZoomRight} />
+              )}
+              <span className="reader-pager" title="译文当前页码">
+                <b>{dualPageRight ?? currentPage}</b>
+                {totalPages > 0 && <span className="reader-pager-total"> / {totalPages}</span>}
+              </span>
+            </div>
+          </div>
+        ) : (
+          <div className="reader-controls" role="group" aria-label="阅读页码与缩放">
+            {dualMode && onDualZoomRight && (
+              <PdfZoomControl label="译文" value={dualZoomRight} onChange={onDualZoomRight} />
+            )}
+            <span className="reader-pager" title="当前页码">
+              <b>{currentPage}</b>
+              {totalPages > 0 && <span className="reader-pager-total"> / {totalPages}</span>}
+            </span>
+          </div>
+        )
+      ) : (
+        <div className="doc-title">
+          {paper.title}
+          {isDemo && <span className="pill" style={{ marginLeft: 10 }}>示例数据</span>}
+        </div>
+      )}
+
+      <div className="tools">
+        {!readerMode && (
+          <button
+            className="icon-btn tool-toggle"
+            data-active={autoHighlights}
+            aria-pressed={autoHighlights}
+            title={autoHighlights ? '自动阅读重点：已开启，点击关闭' : '自动阅读重点：已关闭，点击开启'}
+            onClick={onToggleAutoHighlights}
+          >
+            <IconAutoHighlight />
+          </button>
+        )}
+        {!readerMode && (
           <button
             className="icon-btn tool-toggle"
             data-active={autoTranslate}
@@ -251,7 +313,7 @@ export function TopBar({
             <IconTranslate />
           </button>
         )}
-        {canShowPdf && onDualViewMode && (pdfMode || dualMode) && (
+        {canShowPdf && onDualViewMode && readerMode && (
           <div className="segmented" role="tablist" aria-label="PDF 阅读模式">
             {PDF_MODES.map((m) => {
               const active = pdfModeActive(m.key)
@@ -270,7 +332,7 @@ export function TopBar({
             })}
           </div>
         )}
-        {!pdfMode && !dualMode && (
+        {!readerMode && (
           <div className="segmented" data-tour="reader-mode" role="tablist" aria-label="阅读模式">
             {MODES.map((m) => (
               <button
@@ -291,22 +353,18 @@ export function TopBar({
           </div>
         )}
 
-        <button
-          className="icon-btn"
-          title={dualMode ? '缩小页面（左右同步）' : pdfMode ? '缩小页面' : '缩小字号'}
-          onClick={() => (dualMode ? onDualZoom?.(-0.25) : onScale(scale - 0.08))}
-        >
-          <IconMinus />
-        </button>
-        <button
-          className="icon-btn"
-          title={dualMode ? '放大页面（左右同步）' : pdfMode ? '放大页面' : '放大字号'}
-          onClick={() => (dualMode ? onDualZoom?.(0.25) : onScale(scale + 0.08))}
-        >
-          <IconPlus />
-        </button>
+        {!readerMode && (
+          <>
+            <button className="icon-btn" title="缩小字号" onClick={() => onScale(scale - 0.08)}>
+              <IconMinus />
+            </button>
+            <button className="icon-btn" title="放大字号" onClick={() => onScale(scale + 0.08)}>
+              <IconPlus />
+            </button>
+          </>
+        )}
 
-        {canShowPdf && (pdfMode || dualMode) && onTogglePdfPan && (
+        {canShowPdf && readerMode && onTogglePdfPan && (
           <button
             className="icon-btn tool-toggle"
             data-active={pdfPan}
@@ -318,18 +376,7 @@ export function TopBar({
           </button>
         )}
 
-        {pdfMode && !dualMode && pdfZoom !== 1 && onPdfZoomReset && (
-          <button
-            type="button"
-            className="dual-source-toggle dual-zoom"
-            title={`当前放大 ${Math.round(pdfZoom * 100)}%，点击恢复适配宽度`}
-            onClick={onPdfZoomReset}
-          >
-            {Math.round(pdfZoom * 100)}%
-          </button>
-        )}
-
-        {canShowPdf && (
+        {canShowPdf && !dualMode && (
           <button
             className="icon-btn pdf-toggle"
             data-active={pdfMode}
@@ -341,7 +388,7 @@ export function TopBar({
           </button>
         )}
 
-        {pdfMode && !narrow && (
+        {pdfMode && !dualMode && !narrow && (
           <button
             className="icon-btn pdf-review-toggle"
             data-active={pdfReview}
@@ -353,7 +400,7 @@ export function TopBar({
           </button>
         )}
 
-        {pdfMode && (
+        {pdfMode && !dualMode && (
           <button
             className="icon-btn"
             data-active={pdfExpanded}
@@ -365,7 +412,7 @@ export function TopBar({
           </button>
         )}
 
-        {pdfMode && (
+        {pdfMode && !dualMode && (
           <a
             className="icon-btn"
             href={pdfHref}
@@ -388,7 +435,7 @@ export function TopBar({
           </button>
         )}
 
-        {(page || showTranslationCount) && (
+        {!readerMode && (page || showTranslationCount) && (
           <span
             className="pill"
             title={showTranslationCount ? `已翻译 ${translated} / ${total} 段` : undefined}
@@ -449,37 +496,18 @@ export function TopBar({
         </details>
 
 
-        {dualMode && (
+        {dualMode && onToggleDualSync && (
           <div className="topbar-dual-actions" role="group" aria-label="双栏阅读控制">
-            {onDualZoomReset && (
-              <button
-                type="button"
-                className="dual-source-toggle dual-zoom"
-                data-active={dualZoom > 1}
-                title={
-                  dualZoom > 1
-                    ? `当前放大 ${Math.round(dualZoom * 100)}%，点击恢复适配宽度`
-                    : '适配宽度（100%）'
-                }
-                onClick={onDualZoomReset}
-              >
-                {Math.round(dualZoom * 100)}%
-              </button>
-            )}
-
-            {onToggleDualSync && (
-              <button
-                type="button"
-                className="dual-source-toggle"
-                data-active={dualSync}
-                aria-pressed={dualSync}
-                title={dualSync ? '左右滚动联动：已开启，点击关闭' : '左右滚动联动：已关闭，点击开启'}
-                onClick={onToggleDualSync}
-              >
-                联动
-              </button>
-            )}
-
+            <button
+              type="button"
+              className="dual-source-toggle"
+              data-active={dualSync}
+              aria-pressed={dualSync}
+              title={dualSync ? '左右滚动联动：已开启，点击关闭' : '左右滚动联动：已关闭，点击开启'}
+              onClick={onToggleDualSync}
+            >
+              联动
+            </button>
           </div>
         )}
 

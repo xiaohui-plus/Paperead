@@ -56,6 +56,7 @@ _THREAD: threading.Thread | None = None
 _SCHEDULED = False
 _LOG: deque[str] = deque(maxlen=MAX_LOG)
 _VERSION: str | None = None
+
 _STATE: dict[str, Any] = {
     "status": "idle",  # idle | running | done | error
     "phase": "",  # download | packages | install | configure | extras | done
@@ -87,6 +88,36 @@ def bin_dir() -> Path:
 def installed_exe() -> Path | None:
     target = bin_dir() / "xelatex.exe"
     return target if target.is_file() else None
+
+
+def system_engine() -> str | None:
+    """本机已装的 TeX 引擎（TeX Live / 系统 MiKTeX / CTeX）。
+
+    不含应用自己下载的便携版：用户电脑上本来就有 LaTeX 时，首启依赖门控必须
+    直接复用，不能再下 250MB。系统 MiKTeX 缺宏包时会走它自己的 AutoInstall。
+    """
+    try:
+        from server.research.latex import find_engines
+    except Exception:  # noqa: BLE001 - 探测失败按缺失处理
+        return None
+    own = bin_dir()
+    for path in find_engines():
+        try:
+            Path(path).relative_to(own)
+        except ValueError:
+            # 不在便携版目录下 = 系统已装的引擎。
+            return path
+        except Exception:  # noqa: BLE001 - 路径异常时仍按可用处理
+            return path
+    return None
+
+
+def usable_engine() -> str | None:
+    """当前能直接编译的引擎：便携版优先，其次系统里已装的那份。"""
+    exe = installed_exe()
+    if exe is not None:
+        return str(exe)
+    return system_engine()
 
 
 def _cache_dir() -> Path:
@@ -188,16 +219,23 @@ def _probe_version(exe: Path) -> str:
 
 def status() -> dict[str, Any]:
     exe = installed_exe()
+    system = None if exe is not None else system_engine()
     with _LOCK:
         data = dict(_STATE)
-    if exe is not None and data["status"] == "idle":
-        # 应用重启后状态机是新的，但目录还在：按已完成返回，前端才不会显示「未开始」。
+    if data["status"] == "idle" and (exe is not None or system):
+        # 应用重启后状态机是新的，但引擎还在（便携版或系统已装）：
+        # 按已完成返回，前端才不会显示「未开始」、更不会重新下载。
         data["status"] = "done"
         data["phase"] = "done"
         data["percent"] = 100
     data["installed"] = exe is not None
+    data["usable"] = bool(exe is not None or system)
+    data["system"] = system or ""
+    data["path"] = str(exe) if exe is not None else (system or "")
+    data["source"] = "portable" if exe is not None else ("system" if system else "")
+    # 状态探测必须轻量：设置页每次打开都会调这里，不能为系统引擎起子进程。
     data["version"] = _probe_version(exe) if exe is not None else ""
-    data["bin"] = str(bin_dir()) if exe is not None else ""
+    data["bin"] = str(Path(data["path"]).parent) if data["path"] else ""
     return data
 
 
@@ -363,6 +401,13 @@ def _register() -> None:
 
 
 def _invalidate_toolchain_cache() -> None:
+    # 引擎缓存也必须一起作废：否则刚装好的便携版在 TTL 内仍判定「没有引擎」。
+    try:
+        from server.research.latex import reset_engine_cache
+
+        reset_engine_cache()
+    except Exception:  # noqa: BLE001 - 缓存失效失败不影响安装结果
+        pass
     try:
         from server.toolchain_api import invalidate_cache
 
@@ -450,8 +495,13 @@ def _run() -> None:
 
 
 def start() -> dict[str, Any]:
-    """开始后台安装；已装好或正在安装时直接返回当前状态。"""
+    """开始后台安装；已装好（含系统 TeX）或正在安装时直接返回当前状态。"""
     global _THREAD
+    # 系统里已有可用引擎时绝不下载：首启依赖队列和设置页都走这里。
+    if installed_exe() is None and system_engine():
+        with _LOCK:
+            _STATE.update(status="done", phase="done", percent=100, error="", warning="")
+        return status()
     with _LOCK:
         if installed_exe() is not None:
             _register()
@@ -485,18 +535,11 @@ def start_if_missing() -> None:
         return
     if os.name != "nt":
         return
-    if installed_exe() is not None:
+    # 便携版或系统已装（TeX Live / MiKTeX / CTeX）都算就绪，不再下载 250MB。
+    if usable_engine():
         _register()
         _set(status="done", phase="done", percent=100)
         return
-    try:
-        from server.research.latex import find_engines
-
-        # 系统里已经装过 TeX（TeX Live / MiKTeX）就不要再下一个 250MB。
-        if find_engines():
-            return
-    except Exception:  # noqa: BLE001 - 探测失败时按缺失处理
-        pass
     if status()["status"] == "running" or _SCHEDULED:
         return
     # 与 pandoc / node / 引擎的启动下载错开，避免首启同时抢带宽。
@@ -523,6 +566,7 @@ def reset_for_tests() -> None:
         _THREAD = None
         _SCHEDULED = False
         _VERSION = None
+
         _LOG.clear()
         _STATE.update(
             status="idle", phase="", percent=0, error="", warning="",

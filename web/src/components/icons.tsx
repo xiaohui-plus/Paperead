@@ -20,6 +20,8 @@ import {
   Mic,
   AudioLines,
   Network,
+  PanelLeftClose,
+  PanelLeftOpen,
   Paperclip,
   Pin,
   PinOff,
@@ -27,6 +29,8 @@ import {
   Star,
   Tag,
   Wrench,
+  ZoomIn,
+  ZoomOut,
   Aperture,
   Bot,
   BrainCircuit,
@@ -515,6 +519,14 @@ export const IconPinOff = lucideIcon(PinOff)
 export const IconReview = lucideIcon(MessageSquareText)
 /** 阅读：PDF 手型工具（拖动平移画布） */
 export const IconHand = lucideIcon(Hand)
+/** 阅读页侧栏：收起面板（参考 PDF 阅读器左上角图标） */
+export const IconPanelLeftClose = lucideIcon(PanelLeftClose)
+/** 阅读页侧栏：展开面板 */
+export const IconPanelLeftOpen = lucideIcon(PanelLeftOpen)
+/** 阅读页缩放：放大（放大镜 +） */
+export const IconZoomIn = lucideIcon(ZoomIn)
+/** 阅读页缩放：缩小（放大镜 −） */
+export const IconZoomOut = lucideIcon(ZoomOut)
 
 export function IconPlug() {
   return (

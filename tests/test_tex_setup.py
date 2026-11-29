@@ -19,9 +19,17 @@ def isolated(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     monkeypatch.delenv("PAPEREAD_MOCK", raising=False)
     monkeypatch.delenv("PAPEREAD_TEX_AUTODOWNLOAD", raising=False)
     monkeypatch.delenv("PAPEREAD_TEX_AUTODOWNLOAD_DELAY", raising=False)
+    # 测试机器上可能真装了 TeX Live / MiKTeX：默认让探测看不到系统引擎，
+    # 需要验证「复用系统引擎」的分支各自显式打桩。
+    from server.research import latex
+
+    monkeypatch.setattr(latex, "_search_bin_dirs", lambda: [], raising=True)
+    monkeypatch.setattr(latex.shutil, "which", lambda *args, **kwargs: None, raising=True)
+    latex.reset_engine_cache()
     tex_setup.reset_for_tests()
     yield tmp_path
     tex_setup.reset_for_tests()
+    latex.reset_engine_cache()
 
 
 def test_status_starts_idle_and_not_installed(isolated: Path) -> None:
@@ -133,19 +141,71 @@ def test_start_if_missing_skips_in_mock(
     assert tex_setup.status()["status"] == "idle"
 
 
+def _fake_system_engine(tmp_path: Path) -> Path:
+    """造一个「系统已装 TeX」的 bin 目录（只关心文件存在，不真编译）。"""
+    exe = tmp_path / "texlive" / "bin" / "windows" / "xelatex.exe"
+    exe.parent.mkdir(parents=True, exist_ok=True)
+    exe.write_bytes(b"")
+    return exe
+
+
+def test_status_reuses_system_engine(
+    monkeypatch: pytest.MonkeyPatch, isolated: Path
+) -> None:
+    """系统里已装 TeX 时必须判为可用：否则首启会白下 250MB。"""
+    from server.research import latex
+
+    exe = _fake_system_engine(isolated)
+    monkeypatch.setattr(latex, "_search_bin_dirs", lambda: [exe.parent])
+    latex.reset_engine_cache()
+
+    state = tex_setup.status()
+
+    assert state["installed"] is False  # 便携版确实没装
+    assert state["usable"] is True
+    assert state["source"] == "system"
+    assert state["path"] == str(exe)
+    assert state["status"] == "done"
+    assert state["percent"] == 100
+
+
+def test_start_does_not_download_when_system_engine_exists(
+    monkeypatch: pytest.MonkeyPatch, isolated: Path
+) -> None:
+    from server.research import latex
+
+    exe = _fake_system_engine(isolated)
+    monkeypatch.setattr(latex, "_search_bin_dirs", lambda: [exe.parent])
+    latex.reset_engine_cache()
+
+    started: list[str] = []
+    monkeypatch.setattr(tex_setup, "_run", lambda: started.append("run"))
+
+    state = tex_setup.start()
+
+    assert started == []
+    assert state["status"] == "done"
+    assert tex_setup._THREAD is None
+
+
 def test_start_if_missing_skips_when_engine_exists(
     monkeypatch: pytest.MonkeyPatch, isolated: Path
 ) -> None:
-    monkeypatch.setattr(
-        "server.research.latex.find_engines", lambda: ["C:/fake/xelatex.exe"], raising=True
-    )
+    from server.research import latex
+
+    exe = _fake_system_engine(isolated)
+    monkeypatch.setattr(latex, "_search_bin_dirs", lambda: [exe.parent])
+    latex.reset_engine_cache()
+
     started: list[str] = []
     monkeypatch.setattr(tex_setup, "start", lambda: started.append("hit") or tex_setup.status())
 
     tex_setup.start_if_missing()
 
     assert started == []
-    assert tex_setup.status()["status"] == "idle"
+    state = tex_setup.status()
+    assert state["status"] == "done"
+    assert state["usable"] is True
 
 
 def test_find_engines_prefers_tex_bin_dir(
@@ -160,6 +220,7 @@ def test_find_engines_prefers_tex_bin_dir(
 
     monkeypatch.setattr(latex, "_search_bin_dirs", lambda: [bin_dir])
     monkeypatch.setattr(latex.shutil, "which", lambda name: None)
+    latex.reset_engine_cache()
 
     engines = latex.find_engines()
     assert engines == [str(bin_dir / "xelatex.exe"), str(bin_dir / "pdflatex.exe")]

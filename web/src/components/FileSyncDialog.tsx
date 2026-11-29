@@ -1,17 +1,23 @@
-import { lazy, Suspense, useCallback, useEffect, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import {
-  getZoteroWebStatus,
+  disconnectZoteroOAuth,
+  getZoteroOAuthStatus,
   importZotero,
   listPapers,
+  pullZoteroWebItems,
   pushZoteroWeb,
   saveZoteroWebConfig,
+  startZoteroOAuth,
   syncZotero,
   testZoteroWeb,
   zoteroItems,
   zoteroPdfUrl,
   zoteroStatus,
+  zoteroWebItems,
+  zoteroWebPdfUrl,
   type PaperRow,
   type ZoteroItem,
+  type ZoteroOAuthInfo,
   type ZoteroStatus,
   type ZoteroWebReport,
   type ZoteroWebStatus,
@@ -49,6 +55,35 @@ const PdfViewer = lazy(() =>
     default: module.PdfViewer,
   })),
 )
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => window.setTimeout(resolve, ms))
+}
+
+/** 桌面壳走 Tauri opener；网页端要在点击手势内先开窗，否则会被弹窗拦截。 */
+function isTauriShell(): boolean {
+  return Boolean(
+    (window as unknown as { __TAURI_INTERNALS__?: { invoke?: unknown } })
+      .__TAURI_INTERNALS__?.invoke,
+  )
+}
+
+/** 用系统浏览器打开 Zotero 授权页：桌面端走 Tauri opener，网页端走新标签页。 */
+async function openExternal(url: string): Promise<void> {
+  const invoke = (window as unknown as { __TAURI_INTERNALS__?: { invoke?: Function } })
+    .__TAURI_INTERNALS__?.invoke
+  if (invoke) {
+    try {
+      await invoke('plugin:opener|open_url', { url })
+      return
+    } catch {
+      // 插件调用失败时交给主窗口的导航拦截（Tauri 会改在系统浏览器打开）。
+      window.location.href = url
+      return
+    }
+  }
+  window.open(url, '_blank', 'noopener,noreferrer')
+}
 
 export type FileSyncTarget = 'zotero' | 'scholaread' | 'phone'
 type ZoteroDirection = 'pull' | 'push'
@@ -329,6 +364,7 @@ function PhoneSyncPane({ onSynced }: { onSynced: () => void }) {
 
 function ZoteroSyncPane({ onSynced }: { onSynced: () => void }) {
   const previewDrag = useDialogDrag<HTMLDivElement>()
+  const alive = useRef(true)
   const [direction, setDirection] = useState<ZoteroDirection>('pull')
   const [web, setWeb] = useState<ZoteroWebStatus | null>(null)
   const [loading, setLoading] = useState(true)
@@ -356,6 +392,8 @@ function ZoteroSyncPane({ onSynced }: { onSynced: () => void }) {
   const [testing, setTesting] = useState(false)
   const [syncing, setSyncing] = useState(false)
   const [report, setReport] = useState<ZoteroWebReport | null>(null)
+  const [oauth, setOauth] = useState<ZoteroOAuthInfo | null>(null)
+  const [authBusy, setAuthBusy] = useState(false)
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -370,15 +408,24 @@ function ZoteroSyncPane({ onSynced }: { onSynced: () => void }) {
       setLoading(false)
     }
     try {
-      const status = await getZoteroWebStatus()
-      setWeb(status)
-      setLibraryType(status.library_type === 'group' ? 'group' : 'user')
-      setUserId(status.user_id || '')
-      setGroupId(status.group_id)
-      setEditing(!status.configured)
-      setReport(status.last_report ?? null)
+      const status = await getZoteroOAuthStatus()
+      setOauth(status.oauth)
+      setWeb(status.web)
+      setLibraryType(status.web.library_type === 'group' ? 'group' : 'user')
+      setUserId(status.web.user_id || '')
+      setGroupId(status.web.group_id)
+      setEditing(false)
+      setReport(status.web.last_report ?? null)
     } catch {
       setWeb(null)
+      setOauth(null)
+    }
+  }, [])
+
+  useEffect(() => {
+    alive.current = true
+    return () => {
+      alive.current = false
     }
   }, [])
 
@@ -386,12 +433,17 @@ function ZoteroSyncPane({ onSynced }: { onSynced: () => void }) {
     void load()
   }, [load])
 
-  const loadItems = useCallback(async (q: string, start = 0) => {
+  const cloud = Boolean(web?.configured)
+
+  const loadItems = useCallback(async (q: string, start = 0, refresh = false) => {
     const append = start > 0
     setLoadingItems(true)
     try {
-      // 后端单页上限 100；本机库更多时用「加载更多」按页追加。
-      const page = await zoteroItems({ q, limit: 100, start })
+      // 登录后列表来自 Zotero 云端（不要求论文已下载到本机）；
+      // 未登录仍读本机数据库，保持「打开即可用」的免密钥回退。
+      const page = cloud
+        ? await zoteroWebItems({ q, limit: 100, start, refresh })
+        : await zoteroItems({ q, limit: 100, start })
       setItems((prev) => (append ? [...prev, ...page.items] : page.items))
       setTotal(page.total)
       setHasMore(page.has_more)
@@ -402,21 +454,27 @@ function ZoteroSyncPane({ onSynced }: { onSynced: () => void }) {
         }
         return next
       })
-    } catch {
+    } catch (loadError) {
       if (!append) {
         setItems([])
         setTotal(0)
+        setError(
+          errorText(
+            loadError,
+            cloud ? '读取 Zotero 云端列表失败' : '读取本机 Zotero 失败',
+          ),
+        )
       }
       setHasMore(false)
     } finally {
       setLoadingItems(false)
     }
-  }, [])
+  }, [cloud])
 
   useEffect(() => {
-    if (direction !== 'pull' || !local?.ok) return
+    if (direction !== 'pull' || (!cloud && !local?.ok)) return
     void loadItems(query)
-  }, [direction, local?.ok, query, loadItems])
+  }, [direction, cloud, local?.ok, query, loadItems])
 
   const loadPapers = useCallback(async () => {
     try {
@@ -470,13 +528,75 @@ function ZoteroSyncPane({ onSynced }: { onSynced: () => void }) {
     }
   }
 
+  const login = async () => {
+    setAuthBusy(true)
+    setError('')
+    setNotice('')
+    let popup: Window | null = null
+    try {
+      if (!isTauriShell()) {
+        popup = window.open('about:blank', '_blank')
+        if (!popup) {
+          setError('浏览器拦截了 Zotero 授权窗口，请允许本页弹出窗口后重试。')
+          return
+        }
+      }
+      const started = await startZoteroOAuth()
+      if (popup) popup.location.href = started.authorize_url
+      else await openExternal(started.authorize_url)
+      setNotice('已在浏览器打开 Zotero 授权页，登录后点一次「允许」即可完成。')
+      for (let attempt = 0; attempt < 160; attempt += 1) {
+        await sleep(1500)
+        if (!alive.current) return
+        try {
+          const status = await getZoteroOAuthStatus()
+          setOauth(status.oauth)
+          if (status.web.configured) {
+            setWeb(status.web)
+            setEditing(false)
+            setNotice(`已登录 ${status.web.username || status.web.user_id}`)
+            return
+          }
+        } catch {
+          // 授权尚未完成：继续轮询，不打断用户。
+        }
+      }
+      setError('授权没有完成，请重新点「登录 Zotero」。')
+    } catch (loginError) {
+      popup?.close()
+      setError(errorText(loginError, '打开 Zotero 授权失败'))
+    } finally {
+      if (alive.current) setAuthBusy(false)
+    }
+  }
+
+  const logout = async () => {
+    setAuthBusy(true)
+    setError('')
+    setNotice('')
+    try {
+      const next = await disconnectZoteroOAuth()
+      setWeb(next.web)
+      setItems([])
+      setTotal(0)
+      setHasMore(false)
+      setNotice('已退出 Zotero 登录')
+    } catch (logoutError) {
+      setError(errorText(logoutError, '退出 Zotero 登录失败'))
+    } finally {
+      setAuthBusy(false)
+    }
+  }
+
   const pullSelected = async () => {
     if (checked.size === 0) return
     setSyncing(true)
     setError('')
     setNotice('')
     try {
-      const result = await importZotero([...checked])
+      const result = cloud
+        ? await pullZoteroWebItems([...checked])
+        : await importZotero([...checked])
       setNotice(
         result.imported
           ? `已拉取 ${result.imported} 篇到文献库，正在解析`
@@ -496,11 +616,15 @@ function ZoteroSyncPane({ onSynced }: { onSynced: () => void }) {
     setError('')
     setNotice('')
     try {
-      const result = await syncZotero('')
+      const result = cloud
+        ? await pullZoteroWebItems([], true)
+        : await syncZotero('')
       setNotice(
         result.imported
           ? `已拉取 ${result.imported} 篇到文献库，正在解析`
-          : 'Zotero 里的论文都已在本机文献库',
+          : cloud
+            ? '云端的论文都已在本机文献库'
+            : 'Zotero 里的论文都已在本机文献库',
       )
       onSynced()
       await loadItems(query)
@@ -510,6 +634,8 @@ function ZoteroSyncPane({ onSynced }: { onSynced: () => void }) {
       setSyncing(false)
     }
   }
+
+  const pdfUrl = (key: string) => (cloud ? zoteroWebPdfUrl(key) : zoteroPdfUrl(key))
 
   const push = async (all = false) => {
     if (!all && checkedPapers.size === 0) return
@@ -552,24 +678,28 @@ function ZoteroSyncPane({ onSynced }: { onSynced: () => void }) {
         <div>
           <h3>Zotero</h3>
           <p>
-            拉取：从本机 Zotero 选择论文导入文献库；推送：与 Zotero 云端双向同步，
-            把本地新增的论文、分类与 PDF 推上去。
+            登录后可直接从 Zotero 云端拉取论文；未登录也能读取本机 Zotero 库。
+            推送会把本地新增的论文、分类与 PDF 同步到 Zotero。
           </p>
         </div>
         <div className="file-sync-status">
           {loading && <span className="file-sync-badge">读取中</span>}
           {direction === 'pull' ? (
-            local?.ok ? (
+            cloud ? (
+              <span className="file-sync-badge is-ok">
+                云端已登录{web?.username ? ` · ${web.username}` : ''}
+              </span>
+            ) : local?.ok ? (
               <span className="file-sync-badge is-ok">本机 Zotero 可用</span>
             ) : (
               <span className="file-sync-badge">未检测到本机库</span>
             )
           ) : web?.configured ? (
             <span className="file-sync-badge is-ok">
-              <IconCheck /> 已连接
+              <IconCheck /> 已登录
             </span>
           ) : (
-            <span className="file-sync-badge">未配置</span>
+            <span className="file-sync-badge">未登录</span>
           )}
         </div>
       </div>
@@ -596,82 +726,154 @@ function ZoteroSyncPane({ onSynced }: { onSynced: () => void }) {
       </div>
 
       {direction === 'push' && (
-        <details className="file-sync-config" open={editing || !web?.configured}>
-          <summary>
-            {web?.configured
-              ? `Zotero 连接 · ${web.user_id || '已保存'}`
-              : '配置 Zotero Web API（推送或双向同步时需要）'}
-          </summary>
-        <div className="zotero-web-form">
-          <label>
-            <span>API Key</span>
-            <input
-              type="password"
-              value={apiKey}
-              autoComplete="off"
-              onChange={(event) => setApiKey(event.target.value)}
-              placeholder={
-                web?.api_key_masked
-                  ? `已保存 ${web.api_key_masked}，留空则不修改`
-                  : '在 zotero.org/settings/keys 创建带写权限的 Key'
-              }
-            />
-          </label>
-          <label>
-            <span>同步到</span>
-            <select
-              value={libraryType}
-              onChange={(event) =>
-                setLibraryType(event.target.value === 'group' ? 'group' : 'user')
-              }
-            >
-              <option value="user">我的文库</option>
-              <option value="group">群组文库</option>
-            </select>
-          </label>
-          {libraryType === 'group' && (
-            <label>
-              <span>群组 ID</span>
-              <input
-                value={groupId}
-                inputMode="numeric"
-                onChange={(event) => setGroupId(event.target.value)}
-              />
-            </label>
-          )}
-          <div className="zotero-web-actions">
-            <button className="btn primary" onClick={() => void save()} disabled={saving}>
-              {saving ? '检测中…' : '保存并检测连接'}
-            </button>
-            <button className="btn ghost" onClick={() => void test()} disabled={testing}>
-              {testing ? '检测中…' : '检测连接'}
-            </button>
-            {web?.configured && (
-              <button className="btn ghost" onClick={() => setEditing(false)}>
-                收起
+        <div className="zotero-login">
+          {web?.configured ? (
+            <div className="zotero-login-row">
+              <span className="zotero-login-who">
+                <IconCheck /> 已登录 {web.username || web.user_id}
+              </span>
+              <button
+                className="mini-btn"
+                onClick={() => void login()}
+                disabled={authBusy}
+              >
+                {authBusy ? '等待授权…' : '重新登录'}
               </button>
-            )}
-          </div>
+              <button
+                className="mini-btn"
+                onClick={() => void logout()}
+                disabled={authBusy}
+              >
+                退出登录
+              </button>
+            </div>
+          ) : (
+            <div className="zotero-login-row">
+              <button
+                className="btn primary"
+                onClick={() => void login()}
+                disabled={authBusy}
+              >
+                {authBusy ? '等待授权…' : '登录 Zotero'}
+              </button>
+              <span className="zotero-login-hint">
+                在浏览器里登录并点一次「允许」，自动写入带读写权限的密钥
+              </span>
+            </div>
+          )}
+          {!oauth?.configured && (
+            <p className="file-sync-note">
+              OAuth 应用尚未配置：先在 zotero.org/oauth/apps 注册应用，回调地址填{' '}
+              {oauth?.callback || '本机回调地址'}。
+            </p>
+          )}
+          {web?.configured && (
+            <p className="file-sync-note">
+              推送与拉取共用这次授权，不需要再填 API Key。
+            </p>
+          )}
+          <details className="file-sync-config" open={editing}>
+            <summary
+              onClick={(event) => {
+                event.preventDefault()
+                setEditing((prev) => !prev)
+              }}
+            >
+              手动填写 API Key（高级）
+            </summary>
+            <div className="zotero-web-form">
+              <label>
+                <span>API Key</span>
+                <input
+                  type="password"
+                  value={apiKey}
+                  autoComplete="off"
+                  onChange={(event) => setApiKey(event.target.value)}
+                  placeholder={
+                    web?.api_key_masked
+                      ? `已保存 ${web.api_key_masked}，留空则不修改`
+                      : '在 zotero.org/settings/keys 创建带写权限的 Key'
+                  }
+                />
+              </label>
+              <label>
+                <span>同步到</span>
+                <select
+                  value={libraryType}
+                  onChange={(event) =>
+                    setLibraryType(event.target.value === 'group' ? 'group' : 'user')
+                  }
+                >
+                  <option value="user">我的文库</option>
+                  <option value="group">群组文库</option>
+                </select>
+              </label>
+              {libraryType === 'group' && (
+                <label>
+                  <span>群组 ID</span>
+                  <input
+                    value={groupId}
+                    inputMode="numeric"
+                    onChange={(event) => setGroupId(event.target.value)}
+                  />
+                </label>
+              )}
+              <div className="zotero-web-actions">
+                <button className="btn primary" onClick={() => void save()} disabled={saving}>
+                  {saving ? '检测中…' : '保存并检测连接'}
+                </button>
+                <button className="btn ghost" onClick={() => void test()} disabled={testing}>
+                  {testing ? '检测中…' : '检测连接'}
+                </button>
+                {web?.configured && (
+                  <button className="btn ghost" onClick={() => setEditing(false)}>
+                    收起
+                  </button>
+                )}
+              </div>
+            </div>
+          </details>
         </div>
-      </details>
       )}
 
       {direction === 'pull' ? (
         <>
+          {!cloud && (
+            <div className="zotero-login-row">
+              <button
+                className="mini-btn"
+                onClick={() => void login()}
+                disabled={authBusy}
+              >
+                {authBusy ? '等待授权…' : '登录 Zotero 云端'}
+              </button>
+              <span className="zotero-login-hint">
+                登录后可拉取云端全部论文；不登录也能读本机库
+              </span>
+            </div>
+          )}
           <SyncGuide
-            title="Zotero 拉取：3 步"
-            steps={[
-              <>打开 Zotero 桌面版，确认论文已经同步到本机，并下载了 PDF；应用会直接读取本机 Zotero 数据库。</>,
-              <>如果列表为空，再到 Zotero「设置 → 高级」勾选“允许此计算机上的其他应用程序与 Zotero 通讯”并重启 Zotero，作为兼容回退。</>,
-              <>勾选论文后点「拉取选中」；想全部导入就点「全部拉取」。</>,
-            ]}
+            title={cloud ? 'Zotero 云端拉取：3 步' : 'Zotero 本机拉取：3 步'}
+            steps={
+              cloud
+                ? [
+                    <>列表直接来自 Zotero 云端，不需要先把论文下载到本机。</>,
+                    <>点卡片上的预览按钮可以先看 PDF 原文。</>,
+                    <>勾选后点「拉取选中」，或点「全部拉取」。</>,
+                  ]
+                : [
+                    <>打开 Zotero 桌面版，确认论文已经同步到本机，并下载了 PDF；应用会直接读取本机 Zotero 数据库。</>,
+                    <>如果列表为空，再到 Zotero「设置 → 高级」勾选“允许此计算机上的其他应用程序与 Zotero 通讯”并重启 Zotero，作为兼容回退。</>,
+                    <>勾选论文后点「拉取选中」；想全部导入就点「全部拉取」。</>,
+                  ]
+            }
           />
           <div className="file-sync-toolbar">
             <label className="file-sync-search">
               <IconSearch />
               <input
                 value={query}
-                placeholder="搜索本机 Zotero 论文"
+                placeholder={cloud ? '搜索 Zotero 云端论文' : '搜索本机 Zotero 论文'}
                 onChange={(event) => setQuery(event.target.value)}
               />
             </label>
@@ -688,19 +890,28 @@ function ZoteroSyncPane({ onSynced }: { onSynced: () => void }) {
             >
               清空
             </button>
+            <button
+              className="mini-btn"
+              title="重新读取列表"
+              onClick={() => void loadItems(query, 0, cloud)}
+              disabled={loadingItems || syncing}
+            >
+              <IconRefresh />
+            </button>
             <span className="file-sync-count">{checked.size} 篇已选</span>
           </div>
 
-          {!local?.ok ? (
+          {loadingItems && items.length === 0 ? (
             <p className="file-sync-empty">
-              {local?.error || '没有检测到本机 Zotero。请打开 Zotero 桌面版后再试。'}
+              {cloud ? '正在读取 Zotero 云端论文…' : '正在读取 Zotero 论文…'}
             </p>
-          ) : loadingItems ? (
-            <p className="file-sync-empty">正在读取 Zotero 论文…</p>
           ) : items.length === 0 ? (
             <p className="file-sync-empty">
-              本机 Zotero 里还没有可导入的论文或 PDF。先在 Zotero 桌面版登录并完成同步、
-              把 PDF 下载到本机，回到这里会自动加载。
+              {cloud
+                ? '云端没有可拉取的论文，或这篇论文还没有 PDF 附件。'
+                : !local?.ok
+                  ? local?.error || '没有检测到本机 Zotero。请打开 Zotero 桌面版后再试。'
+                  : '本机 Zotero 里还没有可导入的论文或 PDF。先在 Zotero 桌面版登录并完成同步、把 PDF 下载到本机，回到这里会自动加载。'}
             </p>
           ) : (
             <div className="file-sync-list">
@@ -750,7 +961,11 @@ function ZoteroSyncPane({ onSynced }: { onSynced: () => void }) {
             >
               {syncing ? '拉取中…' : `拉取选中（${checked.size} 篇）`}
             </button>
-            <button className="btn" disabled={syncing || !local?.ok} onClick={() => void pullAll()}>
+            <button
+              className="btn"
+              disabled={syncing || (!cloud && !local?.ok)}
+              onClick={() => void pullAll()}
+            >
               全部拉取
             </button>
           </div>
@@ -758,13 +973,20 @@ function ZoteroSyncPane({ onSynced }: { onSynced: () => void }) {
       ) : (
         <>
           <SyncGuide
-            title="Zotero 推送：4 步（含 API Key 获取）"
-            steps={[
-              <>打开 <a href="https://www.zotero.org/settings/keys/new" target="_blank" rel="noreferrer">Zotero API Key 创建页</a>并登录。</>,
-              <>勾选 <b>Allow write access</b>；如果写入群组库，同时勾选对应群组。保存后复制 Key。</>,
-              <>展开上方「Zotero 连接」配置，粘贴 Key，点「保存并检测连接」；用户 ID 会自动识别。</>,
-              <>勾选论文点「推送选中」，或点「全部推送」上传所有未同步论文。</>,
-            ]}
+            title={web?.configured ? 'Zotero 推送：3 步' : 'Zotero 推送：登录或填 Key'}
+            steps={
+              web?.configured
+                ? [
+                    <>已通过登录完成授权，推送与拉取共用这次授权，不需要再填 API Key。</>,
+                    <>勾选本地论文后点「推送选中」；点「全部推送」上传所有未同步论文。</>,
+                    <>推送会同时把本地分类与 PDF 上传到 Zotero。</>,
+                  ]
+                : [
+                    <>点上方「登录 Zotero」，在浏览器里登录并点一次「允许」，自动写入带读写权限的密钥。</>,
+                    <>OAuth 应用尚未配置时，也可以展开「手动填写 API Key（高级）」粘贴带写权限的 Key。</>,
+                    <>登录完成后勾选论文点「推送选中」，或点「全部推送」。</>,
+                  ]
+            }
           />
           <div className="file-sync-toolbar">
             <span className="file-sync-count">
@@ -865,7 +1087,7 @@ function ZoteroSyncPane({ onSynced }: { onSynced: () => void }) {
               <div className="zotero-preview-actions">
                 <a
                   className="icon-btn"
-                  href={zoteroPdfUrl(preview.key)}
+                  href={pdfUrl(preview.key)}
                   target="_blank"
                   rel="noreferrer"
                   title="在新窗口打开"
@@ -883,7 +1105,7 @@ function ZoteroSyncPane({ onSynced }: { onSynced: () => void }) {
             </header>
             <div className="zotero-preview-body">
               <Suspense fallback={<p className="file-sync-empty">正在加载 PDF…</p>}>
-                <PdfViewer url={zoteroPdfUrl(preview.key)} title={preview.title} />
+                <PdfViewer url={pdfUrl(preview.key)} title={preview.title} />
               </Suspense>
             </div>
           </div>

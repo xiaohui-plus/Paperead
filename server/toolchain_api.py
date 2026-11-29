@@ -386,7 +386,17 @@ def bootstrap() -> dict[str, Any]:
     返回 pandoc / node / BabelDOC / TeX 四项的统一进度；未就绪时顺手拉起
     串行安装队列。前端加载页据此逐行展示进度，全部就绪后才进入主界面。
     """
-    return deps_install.snapshot()
+    try:
+        return deps_install.snapshot()
+    except Exception as exc:  # noqa: BLE001 - 状态读不出来时先放行，别把网页端锁在加载页
+        log.warning("读取依赖安装状态失败：%s", exc)
+        return {
+            "ready": True,
+            "firstRun": False,
+            "items": [],
+            "error": f"读取依赖状态失败：{exc}"[:300],
+            "updatedAt": int(time.time() * 1000),
+        }
 
 
 @router.post("/bootstrap/retry")

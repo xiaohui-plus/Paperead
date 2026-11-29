@@ -17,6 +17,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -138,15 +139,33 @@ def find_pandoc() -> str | None:
     return shutil.which("pandoc") or shutil.which("pandoc.exe")
 
 
-def find_engines() -> list[str]:
+# 引擎探测缓存：首启加载页会每 1.5 秒查一次依赖状态，逐次扫目录 + ``which`` 太浪费；
+# 但用户可能在应用外装好 TeX，所以只缓存很短一段时间。
+_ENGINES_TTL = 20.0
+_ENGINES_CACHE: tuple[float, tuple[str, ...]] | None = None
+
+
+def reset_engine_cache() -> None:
+    """作废引擎探测缓存（安装完成、手动刷新工具链时调用）。"""
+    global _ENGINES_CACHE
+    _ENGINES_CACHE = None
+
+
+def find_engines(refresh: bool = False) -> list[str]:
     """按优先级返回可用的 TeX 引擎。
 
     xelatex 对中文最稳；某些 Windows 环境下 xdvipdfmx 会失败，因此保留
     pdflatex（ctexart 也能用）作为回退，lualatex 放最后。
 
     先查已知安装目录（应用自带的 MiKTeX 便携版、MiKTeX / TeX Live 默认位置），
-    再回退 PATH：这样应用内装好引擎后立即可用，不需要重启刷新 PATH。
+    再回退 PATH：这样系统里已装的 TeX 会被直接复用，不会再去下载一份；
+    应用内装好引擎后也立即可用，不需要重启刷新 PATH。
     """
+    global _ENGINES_CACHE
+    now = time.time()
+    if not refresh and _ENGINES_CACHE is not None and now - _ENGINES_CACHE[0] < _ENGINES_TTL:
+        return list(_ENGINES_CACHE[1])
+
     found: dict[str, str] = {}
     directories = _search_bin_dirs()
     for name in ("xelatex", "pdflatex", "lualatex"):
@@ -160,7 +179,9 @@ def find_engines() -> list[str]:
         which = shutil.which(name) or shutil.which(f"{name}.exe")
         if which:
             found[name] = which
-    return [found[name] for name in ("xelatex", "pdflatex", "lualatex") if name in found]
+    result = [found[name] for name in ("xelatex", "pdflatex", "lualatex") if name in found]
+    _ENGINES_CACHE = (now, tuple(result))
+    return list(result)
 
 
 def find_engine() -> str | None:
@@ -190,24 +211,34 @@ def _search_bin_dirs() -> list[Path]:
     if local:
         base = Path(local)
         candidates.append(base / "Programs" / "MiKTeX" / "miktex" / "bin" / "x64")
+        # 32 位 MiKTeX 的 bin 目录没有 x64 这一层。
+        candidates.append(base / "Programs" / "MiKTeX" / "miktex" / "bin")
         candidates.append(base / "MiKTeX" / "miktex" / "bin" / "x64")
+        candidates.append(base / "MiKTeX" / "miktex" / "bin")
         # MiKTeX 便携版解压到用户目录时的常见结构。
         try:
             candidates.extend(
                 base.glob("Programs/MiKTeX/*/texmfs/install/miktex/bin/x64")
             )
+            candidates.extend(base.glob("Programs/MiKTeX/*/texmfs/install/miktex/bin"))
         except OSError:
             pass
     for key in ("PROGRAMFILES", "ProgramFiles", "ProgramFiles(x86)", "PROGRAMFILES(X86)"):
         value = os.environ.get(key)
         if value:
-            candidates.append(Path(value) / "MiKTeX" / "miktex" / "bin" / "x64")
+            root = Path(value)
+            candidates.append(root / "MiKTeX" / "miktex" / "bin" / "x64")
+            candidates.append(root / "MiKTeX" / "miktex" / "bin")
+            # 旧版 CTeX 套装把 MiKTeX 装在自己的目录里。
+            candidates.append(root / "CTeX" / "MiKTeX" / "miktex" / "bin")
 
     home = Path.home()
     # TeX Live 默认装在 C:\texlive\<年份>；用户级装在 ~\texlive\<年份>。
-    for root in (Path("C:/texlive"), home / "texlive"):
+    # 除 64 位 bin\windows 外，老版本/32 位安装用 bin\win32。
+    for root in (Path("C:/texlive"), home / "texlive", Path("C:/CTeX")):
         try:
-            candidates.extend(root.glob("*/bin/windows"))
+            for pattern in ("*/bin/windows", "*/bin/win32", "MiKTeX/miktex/bin"):
+                candidates.extend(root.glob(pattern))
         except OSError:
             pass
     candidates.append(home / "AppData" / "Roaming" / "TinyTeX" / "bin" / "windows")

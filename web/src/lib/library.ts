@@ -707,10 +707,77 @@ export interface ZoteroWebStatus {
   configured: boolean
   api_key_masked: string
   user_id: string
+  username: string
+  auth: 'oauth' | '' | string
   library_type: 'user' | 'group'
   group_id: string
   last_sync: number
   last_report: ZoteroWebReport | null
+}
+
+export interface ZoteroOAuthInfo {
+  configured: boolean
+  callback: string
+  pending: number
+}
+
+export interface ZoteroOAuthStatus {
+  ok: boolean
+  oauth: ZoteroOAuthInfo
+  web: ZoteroWebStatus
+}
+
+/** 登录状态：OAuth 应用是否已配置 + 是否已经拿到 Key。 */
+export async function getZoteroOAuthStatus(): Promise<ZoteroOAuthStatus> {
+  return jsonFetch('/api/zotero/oauth/status')
+}
+
+/** 申请临时 token，返回需要在系统浏览器打开的 Zotero 授权地址。 */
+export async function startZoteroOAuth(): Promise<{
+  ok: boolean
+  authorize_url: string
+  callback: string
+}> {
+  return jsonFetch('/api/zotero/oauth/start', { method: 'POST' })
+}
+
+export async function disconnectZoteroOAuth(): Promise<{
+  ok: boolean
+  web: ZoteroWebStatus
+}> {
+  return jsonFetch('/api/zotero/oauth/disconnect', { method: 'POST' })
+}
+
+/** 登录后分页列出 Zotero 云端条目。 */
+export async function zoteroWebItems(params: {
+  q?: string
+  limit?: number
+  start?: number
+  refresh?: boolean
+}): Promise<ZoteroPage> {
+  const search = new URLSearchParams()
+  if (params.q) search.set('q', params.q)
+  search.set('limit', String(params.limit ?? 100))
+  search.set('start', String(params.start ?? 0))
+  if (params.refresh) search.set('refresh', '1')
+  return jsonFetch<ZoteroPage>(`/api/zotero/web/items?${search.toString()}`)
+}
+
+/** 勾选云端条目拉进文献库；``all`` 表示全部可拉取条目。 */
+export async function pullZoteroWebItems(
+  keys: string[],
+  all = false,
+): Promise<{ ok: boolean; imported: number; skipped: number; errors: string[]; papers: PaperRow[] }> {
+  return jsonFetch('/api/zotero/web/pull', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ keys, all }),
+  })
+}
+
+/** 云端条目的 PDF 原文地址：登录后拉取前预览用。 */
+export function zoteroWebPdfUrl(key: string): string {
+  return mediaUrl(`/api/zotero/web/pdf?key=${encodeURIComponent(key)}`)
 }
 
 export interface ZoteroWebConfigPayload {
@@ -1239,6 +1306,8 @@ export interface Annotation {
   page?: number | null
   /** 原版 PDF 标注的页内矩形；重排段落标注为空 */
   rects?: PdfRect[] | null
+  /** PDF 标注所在侧：原文 PDF 为 source，译文 PDF 为 zh；重排段落标注为空 */
+  pdf_side?: 'source' | 'zh' | null
   created_at: number
   updated_at: number
 }
@@ -1264,6 +1333,7 @@ export async function addAnnotation(
     pair?: AnnotationPair | null
     page?: number
     rects?: PdfRect[]
+    pdf_side?: 'source' | 'zh'
   },
 ): Promise<Annotation> {
   return jsonFetch(`/api/papers/${paperId}/annotations`, {

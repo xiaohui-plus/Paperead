@@ -8,6 +8,7 @@ import {
   type ReactNode,
 } from 'react'
 
+
 interface Props {
   /** 左栏：原版 PDF（pdf.js） */
   pdfPane: ReactNode
@@ -29,8 +30,14 @@ interface Props {
   } | null
   /** 右栏译文 PDF 是否已就绪；从骨架切到 PDF 后需要重新绑定滚动联动 */
   translationReady?: boolean
-  /** 两栏共同使用的页面放大倍率（1 = 适配宽度）；缩放后两栏锚点保持一致 */
-  zoom?: number
+  /** 左栏（原文）页面放大倍率，1 = 适配宽度 */
+  zoomLeft?: number
+  /** 右栏（译文）页面放大倍率，1 = 适配宽度 */
+  zoomRight?: number
+  /** 分栏比例（0.28–0.72，默认 0.5）：受控时顶栏两栏头部可与 PDF 分栏对齐 */
+  splitRatio?: number
+  /** 拖动分隔条时回传新的分栏比例 */
+  onSplitRatioChange?: (value: number) => void
 }
 
 type PaneScroll = { top: number; left: number }
@@ -86,11 +93,20 @@ export function DualReader({
   syncEnabled = true,
   progress = null,
   translationReady = true,
-  zoom = 1,
+  zoomLeft = 1,
+  zoomRight = 1,
+  splitRatio,
+  onSplitRatioChange,
 }: Props) {
-  const [ratio, setRatio] = useState(0.5)
+  const [ratioLocal, setRatioLocal] = useState(0.5)
+  const ratio = splitRatio ?? ratioLocal
+  const updateRatio = (next: number) => {
+    setRatioLocal(next)
+    onSplitRatioChange?.(next)
+  }
   const expectedPos = useRef(new WeakMap<HTMLElement, PaneScroll>())
-  const prevZoom = useRef(zoom)
+  const prevZoomLeft = useRef(zoomLeft)
+  const prevZoomRight = useRef(zoomRight)
 
   useEffect(() => {
     if (!showSource || !syncEnabled) return
@@ -201,30 +217,32 @@ export function DualReader({
     }
   }, [showSource, syncEnabled, translationReady])
 
-  // 缩放：两栏各自按倍率换算出新的滚动位置（保持同一视野），再把右栏对齐到左栏
+  // 缩放：左右两栏各按自己的倍率换算出新的滚动位置（保持同一视野），再把右栏对齐到左栏
   useLayoutEffect(() => {
-    const previous = prevZoom.current
-    prevZoom.current = zoom
-    if (previous === zoom || previous <= 0) return
     const root = document.querySelector('.dual-reader')
     const left = root?.querySelector<HTMLElement>('.dual-pane-pdf .pdf-view')
     const right = root?.querySelector<HTMLElement>('.dual-pane-zh .pdf-view')
-    const panes = [left, right].filter((el): el is HTMLElement => Boolean(el))
-    if (!panes.length) return
-    const factor = zoom / previous
     const expected = expectedPos.current
-    for (const pane of panes) {
+    const adjust = (pane: HTMLElement | null | undefined, previous: number, next: number) => {
+      if (!pane || previous === next || previous <= 0) return
+      const factor = next / previous
       const maxTop = Math.max(0, pane.scrollHeight - pane.clientHeight)
       const maxLeft = Math.max(0, pane.scrollWidth - pane.clientWidth)
       const top = Math.min(maxTop, Math.max(0, pane.scrollTop * factor))
       const leftPos = Math.min(maxLeft, Math.max(0, pane.scrollLeft * factor))
       if (Math.abs(top - pane.scrollTop) < 0.5 && Math.abs(leftPos - pane.scrollLeft) < 0.5) {
-        continue
+        return
       }
       pane.scrollTop = top
       pane.scrollLeft = leftPos
       expected.set(pane, { top: pane.scrollTop, left: pane.scrollLeft })
     }
+    const previousLeft = prevZoomLeft.current
+    const previousRight = prevZoomRight.current
+    prevZoomLeft.current = zoomLeft
+    prevZoomRight.current = zoomRight
+    adjust(left, previousLeft, zoomLeft)
+    adjust(right, previousRight, zoomRight)
     if (!showSource || !syncEnabled || !left || !right) return
     // pdf.js 重新渲染帧尺寸要晚一两帧才稳定，缩放后补两次对齐
     const timers = [
@@ -232,7 +250,7 @@ export function DualReader({
       window.setTimeout(() => syncPane(left, right, expected), 420),
     ]
     return () => timers.forEach((id) => window.clearTimeout(id))
-  }, [zoom, showSource, syncEnabled])
+  }, [zoomLeft, zoomRight, showSource, syncEnabled])
 
   const startDrag = (event: ReactPointerEvent<HTMLDivElement>) => {
     event.preventDefault()
@@ -242,7 +260,7 @@ export function DualReader({
     handle.setPointerCapture(event.pointerId)
     const move = (ev: PointerEvent) => {
       const next = (ev.clientX - box.left) / box.width
-      setRatio(Math.min(0.72, Math.max(0.28, next)))
+      updateRatio(Math.min(0.72, Math.max(0.28, next)))
     }
     const up = () => {
       handle.removeEventListener('pointermove', move)
@@ -259,6 +277,7 @@ export function DualReader({
     >
       {showSource && (
         <section className="dual-pane dual-pane-pdf">
+
           <div className="dual-pane-body">{pdfPane}</div>
         </section>
       )}
@@ -273,6 +292,7 @@ export function DualReader({
         />
       )}
       <section className="dual-pane dual-pane-zh">
+
         {progress && <DualProgress {...progress} />}
         {/* 控制项（关原文 / 联动 / 下载）统一放在应用顶栏最右侧，这里不再重复 */}
         <div className="dual-pane-body">{translationPane}</div>

@@ -67,6 +67,8 @@ export interface AnnotationActions {
     /** 原版 PDF 标注：页码 + 页内归一化矩形 */
     page?: number
     rects?: PdfRect[]
+    /** PDF 标注所在侧：原文 PDF 为 source，译文 PDF 为 zh */
+    pdf_side?: 'source' | 'zh'
   }) => Promise<Annotation | void>
   update: (
     id: string,
@@ -653,17 +655,25 @@ const FLOAT_GAP = 10
 const VIEWPORT_PAD = 12
 
 /** 阅读页的真实滚动容器：PDF 模式是 `.pdf-view`，重排视图是 `.main-scroll`。
- *  划词浮层与它们在 DOM 上不同层，只向上找 parentElement 会漏掉。 */
-function findScrollContainer(node: HTMLElement | null): HTMLElement | null {
+ *  划词浮层与它们在 DOM 上不同层，只向上找 parentElement 会漏掉。
+ *  双栏时 `document.querySelector` 只能拿到第一栏，须按选区位置定位到所属那一栏。 */
+function findScrollContainer(
+  node: HTMLElement | null,
+  point?: { x: number; y: number },
+): HTMLElement | null {
+  const scrollable = (el: HTMLElement | null) => {
+    if (!el) return false
+    const style = window.getComputedStyle(el)
+    return /(auto|scroll)/.test(style.overflowY) && el.scrollHeight > el.clientHeight
+  }
+  if (point) {
+    const under = document.elementFromPoint(point.x, point.y)
+    const pane = under?.closest<HTMLElement>('.pdf-view, .main-scroll') ?? null
+    if (scrollable(pane)) return pane
+  }
   for (const selector of ['.pdf-view', '.main-scroll']) {
     const candidate = document.querySelector<HTMLElement>(selector)
-    if (
-      candidate &&
-      /(auto|scroll)/.test(window.getComputedStyle(candidate).overflowY) &&
-      candidate.scrollHeight > candidate.clientHeight
-    ) {
-      return candidate
-    }
+    if (scrollable(candidate)) return candidate
   }
   let current = node?.parentElement ?? null
   while (current) {
@@ -848,7 +858,10 @@ export function SelectionToolbar({
   const closeRef = useRef(onClose)
   closeRef.current = onClose
   useEffect(() => {
-    const scroller = findScrollContainer(toolbarRef.current)
+    const scroller = findScrollContainer(toolbarRef.current, {
+      x: rect.left + 4,
+      y: rect.top + 4,
+    })
     if (!scroller) return
     const start = scroller.scrollTop
     const onScroll = () => {

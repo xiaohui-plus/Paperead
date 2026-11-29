@@ -114,6 +114,8 @@ def public_config(data_dir) -> dict[str, Any]:
         "configured": bool(key and config.get("user_id")),
         "api_key_masked": f"****{key[-4:]}" if key else "",
         "user_id": config.get("user_id") or "",
+        "username": config.get("username") or "",
+        "auth": config.get("auth") or "",
         "library_type": config.get("library_type") or "user",
         "group_id": config.get("group_id") or "",
         "last_sync": config.get("last_sync") or 0,
@@ -829,3 +831,239 @@ async def sync_library(
     config["last_report"] = report
     save_config(data_dir, config)
     return report
+
+
+# ── 登录后的云端列表 / 按需拉取 ─────────────────────────────
+# Web API 全量列表按 100 条分页拉取，个人库一次几秒；列表页会连续翻页/搜索，
+# 所以这里做一层短时缓存，避免每敲一个字符就重拉全库。
+_REMOTE_TTL = 180.0
+_REMOTE_CACHE: dict[
+    str, tuple[float, list[dict[str, Any]], dict[str, list[dict[str, Any]]]]
+] = {}
+
+
+def reset_remote_cache() -> None:
+    _REMOTE_CACHE.clear()
+
+
+def _require_config(data_dir) -> dict[str, Any]:
+    config = load_config(data_dir)
+    if not config.get("api_key") or not config.get("user_id"):
+        raise ZoteroWebError("还没有登录 Zotero：请先点「登录 Zotero」完成授权。")
+    if config.get("library_type") == "group" and not config.get("group_id"):
+        raise ZoteroWebError("群组库需要填写群组 ID")
+    return config
+
+
+def _remote_cache_key(config: dict[str, Any]) -> str:
+    library = "group" if config.get("library_type") == "group" else "user"
+    owner = config.get("group_id") if library == "group" else config.get("user_id")
+    return f"{library}:{owner}"
+
+
+async def _remote_snapshot(
+    client: ZoteroWebClient, cache_key: str, refresh: bool = False
+) -> tuple[list[dict[str, Any]], dict[str, list[dict[str, Any]]]]:
+    hit = _REMOTE_CACHE.get(cache_key)
+    if not refresh and hit is not None and time.time() - hit[0] < _REMOTE_TTL:
+        return hit[1], hit[2]
+    remote_items = await client.list_all("items", {"includeTrash": "0"})
+    children: dict[str, list[dict[str, Any]]] = {}
+    tops: list[dict[str, Any]] = []
+    for item in remote_items:
+        data = item.get("data") or {}
+        parent = data.get("parentItem")
+        if parent:
+            children.setdefault(str(parent), []).append(item)
+        elif str(data.get("itemType") or "") in REGULAR_TYPES:
+            tops.append(item)
+    _REMOTE_CACHE[cache_key] = (time.time(), tops, children)
+    return tops, children
+
+
+def _imported_keys(store) -> set[str]:
+    """已经在本地文献库里的 Zotero 条目 key。"""
+    keys: set[str] = set()
+    for row in store.list():
+        if row.get("project_id"):
+            continue
+        if row.get("zotero_key"):
+            keys.add(str(row["zotero_key"]))
+        source = str(row.get("source_id") or "")
+        if source.startswith("zotero:"):
+            keys.add(source.split(":", 1)[1])
+    return keys
+
+
+def _remote_row(
+    item: dict[str, Any],
+    pdf_child: dict[str, Any] | None,
+    imported: bool,
+) -> dict[str, Any]:
+    data = item.get("data") or {}
+    key = str(item.get("key") or data.get("key") or "")
+    meta = _meta_from_item(data)
+    year = meta["year"]
+    attachment = pdf_child.get("data") if pdf_child else {}
+    return {
+        "key": key,
+        "title": meta["title"],
+        "authors": meta["authors"],
+        "year": int(year) if year.isdigit() else None,
+        "item_type": str(data.get("itemType") or ""),
+        "publication": meta["venue"],
+        "doi": meta["doi"],
+        "url": meta["url"],
+        "date_added": str(data.get("dateAdded") or ""),
+        "pdf": (
+            {
+                "key": str(pdf_child.get("key") or ""),
+                "filename": str(
+                    (attachment or {}).get("filename") or "paper.pdf"
+                ),
+            }
+            if pdf_child is not None
+            else None
+        ),
+        "imported": imported,
+        "thumb_url": None,
+    }
+
+
+async def list_remote_items(
+    data_dir,
+    store,
+    q: str = "",
+    limit: int = 100,
+    start: int = 0,
+    refresh: bool = False,
+) -> dict[str, Any]:
+    """登录后分页列出 Zotero 云端条目（不要求论文已下载到本机）。"""
+    config = _require_config(data_dir)
+    async with ZoteroWebClient(config) as client:
+        tops, children = await _remote_snapshot(
+            client, _remote_cache_key(config), refresh
+        )
+    imported = _imported_keys(store)
+    needle = (q or "").strip().casefold()
+    rows: list[dict[str, Any]] = []
+    for item in tops:
+        key = str(item.get("key") or "")
+        if not key:
+            continue
+        row = _remote_row(item, _pick_pdf(children.get(key) or []), key in imported)
+        if needle:
+            haystack = " ".join(
+                str(row.get(field) or "")
+                for field in ("title", "authors", "publication", "doi")
+            ).casefold()
+            if needle not in haystack:
+                continue
+        rows.append(row)
+    rows.sort(key=lambda row: str(row.get("date_added") or ""), reverse=True)
+    total = len(rows)
+    page = rows[start : start + limit]
+    return {
+        "items": page,
+        "total": total,
+        "start": start,
+        "limit": limit,
+        "has_more": start + len(page) < total,
+    }
+
+
+async def pull_remote_items(
+    data_dir,
+    store,
+    schedule_parse: Callable[[str], None],
+    keys: list[str] | None = None,
+) -> dict[str, Any]:
+    """把勾选的云端条目（或全部）连同 PDF 拉进本地文献库。"""
+    config = _require_config(data_dir)
+    wanted = {str(key) for key in (keys or []) if str(key).strip()} or None
+    report: dict[str, Any] = {
+        "ok": True,
+        "imported": 0,
+        "skipped": 0,
+        "errors": [],
+        "papers": [],
+    }
+    errors: list[str] = report["errors"]
+    async with ZoteroWebClient(config) as client:
+        tops, children = await _remote_snapshot(
+            client, _remote_cache_key(config), False
+        )
+        imported = _imported_keys(store)
+        folders_by_key = _folder_map(store)
+        for item in tops:
+            key = str(item.get("key") or "")
+            if not key or (wanted is not None and key not in wanted):
+                continue
+            data = item.get("data") or {}
+            meta = _meta_from_item(data)
+            pdf_child = _pick_pdf(children.get(key) or [])
+            if key in imported or pdf_child is None:
+                report["skipped"] += 1
+                continue
+            try:
+                blob = await client.download_file(str(pdf_child.get("key") or ""))
+            except Exception as error:  # noqa: BLE001 - 单条失败不拖累整批
+                if len(errors) < 20:
+                    errors.append(f"《{meta['title']}》PDF 下载失败：{error}")
+                report["skipped"] += 1
+                continue
+            attachment = pdf_child.get("data") or {}
+            filename = str(
+                attachment.get("filename") or f"{meta['title'][:60]}.pdf"
+            )
+            if not filename.lower().endswith(".pdf"):
+                filename = f"{filename}.pdf"
+            remote_cols = [str(value) for value in (data.get("collections") or [])]
+            folder_id, folder_key = _folder_for_collections(remote_cols, folders_by_key)
+            try:
+                row = store.add(
+                    filename,
+                    blob,
+                    {
+                        **meta,
+                        "source": "zotero",
+                        "source_id": f"zotero:{key}",
+                        "zotero_key": key,
+                        "zotero_version": int(
+                            item.get("version") or data.get("version") or 0
+                        ),
+                        "zotero_collections": remote_cols,
+                        "zotero_folder_key": folder_key,
+                        "zotero_pdf_key": str(pdf_child.get("key") or ""),
+                        **({"folder_id": folder_id} if folder_id else {}),
+                    },
+                )
+            except Exception as error:  # noqa: BLE001 - 单条失败不拖累整批
+                if len(errors) < 20:
+                    errors.append(f"《{meta['title']}》导入失败：{error}")
+                continue
+            schedule_parse(str(row["id"]))
+            report["imported"] += 1
+            report["papers"].append(row)
+    return report
+
+
+async def remote_pdf(data_dir, item_key: str) -> tuple[bytes, str]:
+    """云端条目的 PDF 原文，供拉取前预览。"""
+    config = _require_config(data_dir)
+    async with ZoteroWebClient(config) as client:
+        tops, children = await _remote_snapshot(
+            client, _remote_cache_key(config), False
+        )
+        item = next(
+            (row for row in tops if str(row.get("key") or "") == item_key), None
+        )
+        if item is None:
+            raise ZoteroWebError("Zotero 里没有找到这篇论文，请刷新列表后重试。")
+        pdf_child = _pick_pdf(children.get(item_key) or [])
+        if pdf_child is None:
+            raise ZoteroWebError("这篇 Zotero 论文没有 PDF 附件。")
+        blob = await client.download_file(str(pdf_child.get("key") or ""))
+        attachment = pdf_child.get("data") or {}
+        filename = str(attachment.get("filename") or f"{item_key}.pdf")
+    return blob, filename

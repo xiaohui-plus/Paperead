@@ -68,6 +68,7 @@ import { LeftPanel, PANEL_TABS, type TabKey } from './LeftPanel'
 import { MobileDock } from './MobileDock'
 import { Reader } from './Reader'
 import { DualReader } from './DualReader'
+
 import { EngineDownloadDialog } from './EngineDownloadDialog'
 import { TranslationSkeleton } from './TranslationSkeleton'
 import { SettingsDialog } from './SettingsDialog'
@@ -292,8 +293,13 @@ export function ReaderView({ paperId, onBack }: Props) {
   // 双栏：左原文栏默认显示、滚动默认联动；关掉原文后译文占满
   const [dualShowSource, setDualShowSource] = useState(true)
   const [dualSync, setDualSync] = useState(true)
-  // 双栏页面放大倍率：1 = 适配列宽；放大后可横向滚动查看页面局部，两栏视野保持同步
-  const [dualZoom, setDualZoom] = useState(1)
+  // 双栏左右栏各自的页面放大倍率：1 = 适配列宽；参考独立 PDF 阅读器，左右可分别调整
+  const [dualZoomLeft, setDualZoomLeft] = useState(1)
+  const [dualZoomRight, setDualZoomRight] = useState(1)
+  // 双栏分栏比例（默认 0.5 居中，可拖动分隔条调整）；顶栏两栏头部按此对齐
+  const [dualSplit, setDualSplit] = useState(0.5)
+  // 右栏（译文）当前页码：两栏可独立滚动，各自页码分别监视自己的 PDF
+  const [dualPageRight, setDualPageRight] = useState(1)
   // 原版 PDF 的放大倍率与手型工具：Ctrl+滚轮改倍率，手型工具下可拖动平移
   const [pdfZoom, setPdfZoom] = useState(1)
   const [pdfPan, setPdfPan] = useState(false)
@@ -937,7 +943,10 @@ export function ReaderView({ paperId, onBack }: Props) {
 
   // 进入双栏时记下当前页作为右栏起点；之后左右只按滚动比例联动，不再按页跳转
   useEffect(() => {
-    if (dualMode) setDualStartPage(pdfPage)
+    if (dualMode) {
+      setDualStartPage(pdfPage)
+      setDualPageRight(pdfPage)
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [dualMode])
 
@@ -1088,6 +1097,13 @@ export function ReaderView({ paperId, onBack }: Props) {
 
   const togglePanel = () => {
     if (readingLayoutWidth() < AUTO_COLLAPSE_WIDTH) narrowPanelOverride.current = true
+    // 双栏/PDF 阅读器左上角图标：双栏默认折叠，点一下＝展开阅读侧栏
+    if (dualCollapsed) {
+      setDualCollapsed(false)
+      setAutoCollapsed(false)
+      setPanelCollapsed(false)
+      return
+    }
     // 自动折叠时点按钮＝手动展开，不影响用户持久化的折叠偏好
     if (autoCollapsed) {
       setAutoCollapsed(false)
@@ -1921,11 +1937,14 @@ export function ReaderView({ paperId, onBack }: Props) {
     }
   }
 
-  /** Ctrl/⌘ + 滚轮：原版 PDF 改 pdfZoom，对比阅读两栏共用 dualZoom。 */
+  /** Ctrl/⌘ + 滚轮：原版 PDF 改 pdfZoom；对比阅读左右两栏各自由自己的回调处理。 */
   const zoomByWheel = (delta: number) => {
-    if (dualMode) setDualZoom((z) => clampZoom(z + delta * 0.1))
-    else setPdfZoom((z) => clampZoom(z + delta * 0.1))
+    setPdfZoom((z) => clampZoom(z + delta * 0.1))
   }
+  const zoomDualLeftByWheel = (delta: number) =>
+    setDualZoomLeft((z) => clampZoom(z + delta * 0.1))
+  const zoomDualRightByWheel = (delta: number) =>
+    setDualZoomRight((z) => clampZoom(z + delta * 0.1))
 
   // 原版视图里 Reader 是卸载状态，滚动位置存在内存里，切回来补上
   useEffect(() => {
@@ -2067,13 +2086,16 @@ export function ReaderView({ paperId, onBack }: Props) {
         dualShowSource={dualShowSource}
         dualSync={dualSync}
         onToggleDualSync={() => setDualSync((v) => !v)}
-        dualZoom={dualZoom}
-        onDualZoom={(delta) => setDualZoom((z) => clampZoom(z + delta))}
-        onDualZoomReset={() => setDualZoom(1)}
+        dualZoomLeft={dualZoomLeft}
+        dualZoomRight={dualZoomRight}
+        onDualZoomLeft={(value) => setDualZoomLeft(value)}
+        onDualZoomRight={(value) => setDualZoomRight(value)}
+        dualSplit={dualSplit}
+        dualPageRight={dualPageRight}
+        pdfZoom={pdfZoom}
+        onPdfZoom={(value) => setPdfZoom(value)}
         pdfPan={pdfPan}
         onTogglePdfPan={() => setPdfPan((v) => !v)}
-        pdfZoom={pdfZoom}
-        onPdfZoomReset={() => setPdfZoom(1)}
         translatedPdfReady={translatedPdfReady}
         translatedPdfUrl={translatedPdfUrl}
         translationLang={targetLang}
@@ -2212,7 +2234,11 @@ focusAnnotation={focusAnnotation}
             showSource={dualShowSource}
             syncEnabled={dualSync}
             translationReady={translatedPdfReady}
-            zoom={dualZoom}
+            zoomLeft={dualZoomLeft}
+            zoomRight={dualZoomRight}
+            splitRatio={dualSplit}
+            onSplitRatioChange={setDualSplit}
+
             progress={
               translatedPdfReady || skeletonPhase === 'idle'
                 ? null
@@ -2241,9 +2267,9 @@ focusAnnotation={focusAnnotation}
                   pageSizes={paper.page_sizes}
                   initialPage={visiblePage}
                   width={pdfWidth}
-                  zoom={dualZoom}
+                  zoom={dualZoomLeft}
                   pan={pdfPan}
-                  onZoomWheel={zoomByWheel}
+                  onZoomWheel={zoomDualLeftByWheel}
                   jump={pdfJump}
                   onPageChange={setPdfPage}
                   pageUrls={pageUrls}
@@ -2254,6 +2280,7 @@ focusAnnotation={focusAnnotation}
                   onAskQuote={addQuote}
                   reviewMode={false}
                   focusAnnotation={focusAnnotation}
+                  pdfSide="source"
                 />
               </Suspense>
             }
@@ -2274,13 +2301,18 @@ focusAnnotation={focusAnnotation}
                     pageSizes={paper.page_sizes}
                     initialPage={dualStartPage}
                     width={pdfWidth}
-                    zoom={dualZoom}
+                    zoom={dualZoomRight}
                     pan={pdfPan}
-                    onZoomWheel={zoomByWheel}
-                    onPageChange={() => undefined}
+                    onZoomWheel={zoomDualRightByWheel}
+                    onPageChange={setDualPageRight}
                     pageUrls={{}}
                     pdfUrl={translatedPdfUrl}
-                    annotations={[]}
+                    annotations={annotations}
+                    annotationActions={annotationActions}
+                    onOpenAnnotation={openAnnotation}
+                    onAskQuote={addQuote}
+                    focusAnnotation={focusAnnotation}
+                    pdfSide="zh"
                     reviewMode={false}
                   />
                 </Suspense>

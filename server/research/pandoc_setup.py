@@ -54,6 +54,33 @@ def installed_exe() -> Path | None:
     return target if target.is_file() else None
 
 
+def system_exe() -> Path | None:
+    """安装包内置或系统 PATH 里的 pandoc（不含本模块下载的那份）。
+
+    ``latex.find_pandoc()`` 会依次看内置目录、下载目录、PATH；这里把「下载目录」
+    排除掉，剩下的就是用户机器上本来就有的那份。已有 pandoc 时不该再下 24MB。
+    """
+    try:
+        from server.research.latex import find_pandoc
+
+        found = find_pandoc()
+    except Exception:  # noqa: BLE001 - 探测失败按缺失处理
+        return None
+    if not found:
+        return None
+    path = Path(found)
+    own = installed_exe()
+    if own is not None and path == own:
+        return None
+    return path
+
+
+def usable() -> Path | None:
+    """当前能直接用于导出的 pandoc：下载的那份优先，其次内置/系统的那份。"""
+    exe = installed_exe()
+    return exe if exe is not None else system_exe()
+
+
 def _sources() -> list[str]:
     override = os.environ.get("PAPEREAD_PANDOC_URL")
     if override:
@@ -72,10 +99,21 @@ def _sources() -> list[str]:
 
 
 def status() -> dict[str, Any]:
+    local = installed_exe()
+    system = None if local is not None else system_exe()
     with _LOCK:
         data = dict(_STATE)
-    data["installed"] = installed_exe() is not None
+    data["installed"] = local is not None
+    # ``usable`` = 导出现在就能用（下载的 / 内置的 / 系统 PATH 里的 pandoc）。
+    data["usable"] = bool(local is not None or system is not None)
+    data["system"] = str(system or "")
+    data["source"] = "downloaded" if local is not None else ("system" if system else "")
     data["version"] = PANDOC_VERSION
+    if system is not None and data["status"] == "idle":
+        # 本机已有 pandoc：按已完成返回，首启加载页不会再排队下载。
+        data["status"] = "done"
+        data["phase"] = "done"
+        data["percent"] = 100
     alive = _THREAD is not None and _THREAD.is_alive()
     data["threadAlive"] = alive
     if data["status"] == "running" and not alive:
@@ -162,8 +200,12 @@ def _run() -> None:
 
 
 def start() -> dict[str, Any]:
-    """开始后台下载；已经装好或正在下载时直接返回当前状态。"""
+    """开始后台下载；已经装好（含内置/系统 pandoc）或正在下载时直接返回当前状态。"""
     global _THREAD
+    if installed_exe() is None and system_exe() is not None:
+        with _LOCK:
+            _STATE.update(status="done", phase="done", percent=100, error="")
+        return dict(_STATE)
     with _LOCK:
         if installed_exe() is not None:
             _STATE.update(status="done", phase="done", percent=100)
@@ -193,17 +235,10 @@ def start_if_missing() -> None:
 
     安装包内置/系统 PATH 里已有 pandoc 时直接标记完成，不再多下 24MB。
     """
-    if installed_exe() is not None:
+    if usable() is not None:
+        with _LOCK:
+            _STATE.update(status="done", phase="done", percent=100)
         return
-    try:
-        from server.research.latex import find_pandoc
-
-        if find_pandoc():
-            with _LOCK:
-                _STATE.update(status="done", phase="done", percent=100)
-            return
-    except Exception:  # noqa: BLE001 - 探测失败时按缺失处理
-        pass
     st = status()
     if st["status"] == "running":
         return

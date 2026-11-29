@@ -363,6 +363,161 @@ textarea {
   transition: width 0.4s ease;
 }
 
+/* ── 阅读器式顶栏：侧栏开合 + 缩放分栏 + 页码 ─────────── */
+.topbar.is-reader {
+  gap: 10px;
+}
+
+/* 双栏头部改为绝对定位覆盖后，靠它把工具区推到最右 */
+.topbar.is-reader .tools {
+  margin-left: auto;
+}
+
+.topbar-lead {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+
+.topbar .panel-toggle {
+  color: var(--blue);
+}
+
+.reader-controls {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+/* 顶栏页码两侧的原位缩放控件不参与收缩，保持与页码同高居中 */
+.reader-controls > .pdf-zoom-control {
+  flex: none;
+}
+
+/* 双栏顶栏：按分栏比例切成两段，两个「缩放 + 页码」分别贴着左栏/右栏的左上角 */
+.reader-controls.is-dual {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  grid-template-columns: var(--dual-split, 50%) minmax(0, 1fr);
+  align-items: center;
+  justify-content: stretch;
+  gap: 0;
+  pointer-events: none;
+}
+
+.reader-controls.is-dual .reader-pane-head {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 10px;
+  min-width: 0;
+  justify-self: start;
+  pointer-events: none;
+}
+
+.reader-controls.is-dual .reader-pane-head > * {
+  pointer-events: auto;
+}
+
+/* 左栏头部让开顶栏的列表/返回图标；右栏头部从分栏中线右侧开始 */
+.reader-controls.is-dual .reader-pane-head:first-child {
+  margin-left: 96px;
+}
+
+.reader-controls.is-dual .reader-pane-head:last-child {
+  margin-left: 10px;
+}
+
+@media (max-width: 980px) {
+  .reader-controls.is-dual {
+    position: static;
+    display: flex;
+    justify-content: center;
+    gap: 12px;
+    pointer-events: auto;
+  }
+
+  .reader-controls.is-dual .reader-pane-head {
+    margin-left: 0;
+  }
+}
+
+/* 缩放步进：与分段控件同一套质感（浅底 + 描边 + 白色高亮当前值） */
+.zoom-stepper {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  flex: none;
+  padding: 2px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg-soft);
+}
+
+.zoom-step {
+  width: 26px;
+  height: 24px;
+  display: grid;
+  place-items: center;
+  border-radius: 6px;
+  color: var(--muted);
+  transition: all 0.15s ease;
+}
+
+.zoom-step:hover {
+  background: var(--bg-hover);
+  color: var(--blue);
+}
+
+.zoom-value {
+  min-width: 48px;
+  height: 24px;
+  padding: 0 6px;
+  border-radius: 6px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  transition: all 0.15s ease;
+}
+
+.zoom-value:hover {
+  color: var(--blue);
+  background: var(--bg-hover);
+}
+
+.zoom-value[data-active='true'] {
+  background: #fff;
+  color: var(--blue-ink);
+  box-shadow: var(--shadow-1);
+}
+
+.reader-pager {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 2px;
+  flex: none;
+  padding: 0 2px;
+  color: var(--muted);
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.reader-pager b {
+  color: var(--ink);
+  font-weight: 650;
+}
+
+.reader-pager-total {
+  color: var(--faint);
+}
+
 /* ── 主体布局 ─────────────────────────────────────────── */
 
 .workspace {
@@ -6567,6 +6722,120 @@ html[data-sidebar='collapsed'] .library {
   padding: 22px 0 64px;
 }
 
+/* ── 顶栏缩放控制：百分比矩形 + 下拉档位 + 裸加减号 ── */
+.topbar-zoom {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+
+.pdf-zoom-control {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  user-select: none;
+}
+
+.pdf-zoom-value {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-width: 56px;
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.95);
+  box-shadow: var(--shadow-1);
+  color: var(--ink-2);
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  transition: border-color 0.15s ease, color 0.15s ease;
+}
+
+.pdf-zoom-value:hover {
+  border-color: rgba(20, 80, 140, 0.35);
+  color: var(--blue-ink);
+}
+
+.pdf-zoom-value[data-active='true'] {
+  color: var(--blue-ink);
+}
+
+.pdf-zoom-caret {
+  width: 0;
+  height: 0;
+  border-left: 3.5px solid transparent;
+  border-right: 3.5px solid transparent;
+  border-top: 4.5px solid currentColor;
+  opacity: 0.6;
+}
+
+.pdf-zoom-menu {
+  position: absolute;
+  top: calc(100% + 5px);
+  left: 0;
+  z-index: 20;
+  min-width: 74px;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #fff;
+  box-shadow: var(--shadow-2);
+}
+
+.pdf-zoom-menu button {
+  display: block;
+  width: 100%;
+  padding: 5px 8px;
+  border-radius: 5px;
+  text-align: left;
+  font-size: 12px;
+  color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.pdf-zoom-menu button:hover {
+  background: var(--bg-hover);
+  color: var(--blue);
+}
+
+.pdf-zoom-menu button[data-active='true'] {
+  background: var(--blue-soft);
+  color: var(--blue-ink);
+  font-weight: 600;
+}
+
+/* 加减号保留图标本身，不加圆形/胶囊外框 */
+.pdf-zoom-step {
+  width: 24px;
+  height: 24px;
+  display: grid;
+  place-items: center;
+  border-radius: 5px;
+  color: var(--ink-2);
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.pdf-zoom-step:hover {
+  background: rgba(255, 255, 255, 0.85);
+  color: var(--blue);
+}
+
+.pdf-zoom-step:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.pdf-zoom-step:disabled:hover {
+  background: transparent;
+  color: var(--ink-2);
+}
+
 /* 手型工具：按住页面拖动平移画布，此时禁止划词与浏览器的原生触摸滚动 */
 .pdf-view.is-pan {
   cursor: grab;
@@ -6790,7 +7059,26 @@ html[data-sidebar='collapsed'] .library {
   background: #fff;
 }
 
-.pdf-page-frame .textLayer ::selection {
+/* 原生选区高亮隐藏，改由 .pdf-selection-layer 统一绘制。
+   pdf.js 的 ::selection 是按 span 逐块画的：单词之间留缝、span 重叠处叠成深色，
+   看起来「一段一段」。标准 PDF 阅读器的选区是每行一条连续矩形。 */
+.pdf-page-frame .textLayer ::selection,
+.pdf-page-frame .textLayer::selection {
+  background: transparent;
+  color: transparent;
+}
+
+/* 自定义选区高亮层：按 range.getClientRects() 合并行后的连续矩形 */
+.pdf-selection-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  pointer-events: none;
+}
+
+.pdf-selection {
+  position: absolute;
+  border-radius: 1px;
   background: rgba(47, 85, 128, 0.24);
 }
 
@@ -9942,6 +10230,43 @@ select.input {
     gap: 4px;
   }
 
+  /* 阅读器顶栏折叠后仍保持单行：紧凑排布，控件不换行 */
+  .topbar.is-reader {
+    flex-wrap: nowrap;
+    gap: 8px;
+  }
+
+  .topbar.is-reader .topbar-lead,
+  .topbar.is-reader .topbar-zoom,
+  .topbar.is-reader .reader-controls {
+    flex: 0 0 auto;
+  }
+
+  .topbar.is-reader .topbar-zoom {
+    gap: 6px;
+  }
+
+  .topbar.is-reader .tools {
+    flex: 0 1 auto;
+    flex-wrap: nowrap;
+    min-width: 0;
+    gap: 4px;
+  }
+
+  .topbar.is-reader .zoom-step {
+    width: 20px;
+  }
+
+  .topbar.is-reader .pdf-zoom-value {
+    min-width: 46px;
+    padding: 0 6px;
+  }
+
+  .topbar.is-reader .segmented button {
+    padding: 4px 7px;
+    font-size: 11px;
+  }
+
   .topbar .icon-btn {
     width: 28px;
     height: 28px;
@@ -9997,6 +10322,35 @@ select.input {
 
   .doc-title {
     font-size: 12px;
+  }
+
+  /* 更窄的窗口也保持顶栏单行：进一步压缩缩放与模式切换 */
+  .topbar.is-reader {
+    gap: 4px;
+    padding: 4px 6px;
+  }
+
+  .topbar.is-reader .topbar-zoom {
+    gap: 4px;
+  }
+
+  .topbar.is-reader .pdf-zoom-value {
+    min-width: 40px;
+    padding: 0 4px;
+    font-size: 11px;
+  }
+
+  .topbar.is-reader .zoom-step {
+    width: 18px;
+  }
+
+  .topbar.is-reader .reader-pager {
+    font-size: 11px;
+  }
+
+  .topbar.is-reader .segmented button {
+    padding: 3px 4px;
+    font-size: 10px;
   }
 }
 
@@ -11771,6 +12125,39 @@ html[data-scanning='1'] #root .scan-overlay * {
   color: var(--ink);
   font-weight: 600;
   box-shadow: 0 1px 3px rgba(15, 23, 42, 0.08);
+}
+
+.zotero-login {
+  display: grid;
+  gap: 8px;
+}
+
+.zotero-login-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.zotero-login-who {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.zotero-login-who svg {
+  width: 13px;
+  height: 13px;
+  color: var(--green);
+}
+
+.zotero-login-hint {
+  font-size: 10.5px;
+  line-height: 1.6;
+  color: var(--faint);
 }
 
 .file-sync-config {
@@ -14591,6 +14978,7 @@ button.reward-tile {
 }
 
 .dual-pane {
+  position: relative;
   display: flex;
   flex-direction: column;
   min-width: 0;
@@ -14601,6 +14989,7 @@ button.reward-tile {
 .dual-pane-pdf {
   border-right: 1px solid var(--line);
 }
+
 
 .dual-pane-pdf .pdf-view {
   padding: 16px 0 48px;
@@ -14845,7 +15234,8 @@ button.reward-tile {
   opacity: 0.72;
 }
 
-@media (max-width: 1100px) {
+/* 仅极窄窗口才退化为单栏译文：常规半屏仍保持左右两侧对照 */
+@media (max-width: 760px) {
   .dual-reader {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -15938,6 +16328,38 @@ button.reward-tile {
   font-size: 11px;
   color: #9aa1ac;
 }
+
+.dep-gate__conn.is-error { color: #b3261e; }
+
+.dep-gate__actions {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  margin-top: 14px;
+}
+
+.dep-gate__skip,
+.dep-gate__retry-conn {
+  appearance: none;
+  border: 0;
+  background: none;
+  padding: 0;
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.dep-gate__skip {
+  color: #3d3f45;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.dep-gate__skip:hover { color: #14508c; }
+
+.dep-gate__retry-conn { color: #14508c; }
+
+.dep-gate__retry-conn:hover { text-decoration: underline; }
 
 .dep-spin { animation: dep-rotate 1s linear infinite; }
 
