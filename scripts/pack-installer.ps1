@@ -39,3 +39,6 @@ if ($needZip) {
 } else {
     Write-Host "安装包压缩包已是最新：$(Split-Path -Leaf $zip)"
 }
+# 显式成功退出：作为子脚本被 release-publish.ps1 调用时，若不自带退出码会残留
+# 上一条外部命令的 $LASTEXITCODE，被误判成“生成安装包压缩包失败”。
+exit 0

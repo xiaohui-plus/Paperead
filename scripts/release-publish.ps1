@@ -67,7 +67,8 @@ if ($missing.Count -gt 0) {
 # 安装包直链经常被浏览器/下载器/安全软件拦截，发版时同时上传同版本 zip。
 # 同一版本号重建过安装包时，pack-installer.ps1 会按时间戳重新压，不会发旧包。
 & (Join-Path $PSScriptRoot "pack-installer.ps1") -Version $Version
-if ($LASTEXITCODE -ne 0 -or -not (Test-Path $installerZip)) {
+# pack-installer 是纯 cmdlet 脚本，$LASTEXITCODE 不可靠；以产物是否生成为准。
+if (-not (Test-Path $installerZip)) {
     throw "生成安装包压缩包失败（scripts\pack-installer.ps1）"
 }
 # Gitee 单附件 100MB 上限：超限时只在 GitHub 提供 zip，避免发布中断。
