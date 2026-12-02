@@ -60,7 +60,7 @@ def block_skip_reason(block: dict) -> str:
         return "empty"
     if not (block.get("translatable") or kind == "caption"):
         return kind if kind in EXCLUDED_KINDS else "excluded"
-    if not _is_translatable(text):
+    if not _is_translatable(text, kind):
         return "fragment"
     return ""
 

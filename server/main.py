@@ -4741,32 +4741,96 @@ async def _try_engine_translation(
         except Exception:
             pass
 
+    cfg_payload = {
+        "api_key": cfg.api_key,
+        "base_url": cfg.base_url.rstrip("/"),
+        "model": cfg.model,
+        "lang": lang,
+    }
+
+    engine_dir = _engine_output_dir(paper_id, lang)
+    # 只留单语成品：阅读页的「对照」是左原文 PDF + 右译文 PDF 两栏，
+    # 不需要引擎把双语并排印在同一份 PDF 里。
+    engine_pdf = engine_dir / "babeldoc.mono.pdf"
+    # 增量重译：只翻「失败/未完成」的页，已译页由 PDF 合并保留，
+    # 避免把整篇已译内容重复解析、重复排版。
+    target_pages = sorted(
+        {int(b.get("page") or 0) for _, b in targets if int(b.get("page") or 0) > 0}
+    )
+    page_count = int(manifest.get("page_count") or 0) or int(
+        (store.get(paper_id) or {}).get("pages") or 0
+    )
+    incremental = (
+        bool(target_pages)
+        and engine_pdf.is_file()
+        and page_count > 0
+        and len(target_pages) < page_count
+    )
+    saved_pdf: str | None = None
+
+    # 引擎启动到第一条进度行之间有一段空白：先标成解析阶段，
+    # 前端就不用在这段时间显示不准的块数。
+    job["stage"] = "parse"
+    job["stage_done"] = 0
+    job["stage_total"] = 0
     try:
-        engine_dir = _engine_output_dir(paper_id, lang)
-        # 只留单语成品：阅读页的「对照」是左原文 PDF + 右译文 PDF 两栏，
-        # 不需要引擎把双语并排印在同一份 PDF 里。
-        engine_pdf = engine_dir / "babeldoc.mono.pdf"
-        # 引擎启动到第一条进度行之间有一段空白：先标成解析阶段，
-        # 前端就不用在这段时间显示不准的块数。
-        job["stage"] = "parse"
-        job["stage_done"] = 0
-        job["stage_total"] = 0
-        try:
-            write_translation_job(DATA_DIR, job)
-        except Exception:
-            pass
-        il, engine_stats = await babeldoc_engine.run(
-            pdf,
-            {
-                "api_key": cfg.api_key,
-                "base_url": cfg.base_url.rstrip("/"),
-                "model": cfg.model,
-                "lang": lang,
-            },
-            on_progress=on_progress,
-            should_cancel=lambda: bool(job.get("cancel_requested")),
-            save_pdf=engine_pdf,
-        )
+        write_translation_job(DATA_DIR, job)
+    except Exception:
+        pass
+    try:
+        if incremental:
+            piece_pdf = engine_dir / "babeldoc.mono.incremental.pdf"
+            il, engine_stats = await babeldoc_engine.run(
+                pdf,
+                cfg_payload,
+                on_progress=on_progress,
+                should_cancel=lambda: bool(job.get("cancel_requested")),
+                save_pdf=piece_pdf,
+                pages=target_pages,
+            )
+            # BabelDOC 对 --pages 的 IL 页号既可能保留绝对页、也可能从 1 重编号，
+            # 统一按「待译页顺序」对齐回绝对页号（0-indexed），映射才不会错位。
+            pages_in_il = il.get("page") or []
+            if len(pages_in_il) == len(target_pages) and len(target_pages) < page_count:
+                for page_obj, abs_page in zip(pages_in_il, target_pages):
+                    page_obj["page_number"] = int(abs_page) - 1
+            piece = engine_stats.get("mono_pdf")
+            merged = False
+            if piece and Path(piece).is_file():
+                merged = await asyncio.to_thread(
+                    babeldoc_engine.merge_pdf_pages,
+                    engine_pdf,
+                    Path(piece),
+                    set(target_pages),
+                    engine_pdf,
+                )
+                try:
+                    Path(piece).unlink(missing_ok=True)
+                except OSError:
+                    pass
+            if merged:
+                saved_pdf = str(engine_pdf)
+            else:
+                # 增量产物页数对不上等异常：回退整篇重跑。已译文本会命中引擎
+                # 翻译缓存（不重复调用模型），只是重新解析排版，结果仍然正确。
+                log.warning("增量合并失败，回退整篇重跑 %s/%s", paper_id, lang)
+                il, engine_stats = await babeldoc_engine.run(
+                    pdf,
+                    cfg_payload,
+                    on_progress=on_progress,
+                    should_cancel=lambda: bool(job.get("cancel_requested")),
+                    save_pdf=engine_pdf,
+                )
+                saved_pdf = engine_stats.get("mono_pdf")
+        else:
+            il, engine_stats = await babeldoc_engine.run(
+                pdf,
+                cfg_payload,
+                on_progress=on_progress,
+                should_cancel=lambda: bool(job.get("cancel_requested")),
+                save_pdf=engine_pdf,
+            )
+            saved_pdf = engine_stats.get("mono_pdf")
     except babeldoc_engine.EngineCancelled:
         job["cancel_requested"] = True
         job["done"] = base_done
@@ -4812,10 +4876,9 @@ async def _try_engine_translation(
 
     # 引擎成品 PDF 要等 blocks 全部落盘后再登记：缓存键按最终 blocks 计算，
     # 否则后面 LLM 补齐的块会让 PDF 被判定过期。
-    saved_pdf = engine_stats.get("mono_pdf")
     if saved_pdf:
         job["_engine_pdf"] = saved_pdf
-        job["_engine_pages"] = len(il.get("page") or [])
+        job["_engine_pages"] = page_count or len(il.get("page") or [])
     return bool(pending_pages or job.get("_engine_pdf"))
 
 

@@ -435,10 +435,11 @@ def _build_command(
     work_dir: Path,
     cfg: dict,
     *,
-    qps: float = 8,
+    qps: int = 16,
+    pages: list[int] | None = None,
 ) -> list[str]:
     lang_out = LANG_OUT.get(str(cfg.get("lang") or "zh-Hans"), "zh")
-    return [
+    command = [
         *launcher_cmd,
         "--openai",
         "--openai-model",
@@ -459,8 +460,14 @@ def _build_command(
         str(out_dir),
         "--working-dir",
         str(work_dir),
+        # 提速：并发档位比默认 8 翻倍；worker 数跟 qps 走，避免解析/排版线程成为瓶颈。
         "--qps",
-        str(qps),
+        str(int(qps)),
+        "--pool-max-workers",
+        str(max(int(qps), 16)),
+        # 提速：自动术语抽取会额外跑一轮模型，正文翻译不需要它；
+        # 关掉后整篇耗时明显下降，代价是全篇术语一致性略降。
+        "--no-auto-extract-glossary",
         "--report-interval",
         "2",
         "--skip-scanned-detection",
@@ -468,6 +475,11 @@ def _build_command(
         "no_watermark",
         "--debug",
     ]
+    # 增量重译：只让引擎处理指定的页（1-indexed），其余页在产物里保留原样，
+    # 由调用方按页与既有译文 PDF 合并，从而不再重复解析/排版已译页。
+    if pages:
+        command += ["--pages", ",".join(str(int(p)) for p in sorted(set(pages)))]
+    return command
 
 
 def _parse_progress(line: str) -> tuple[str, int, int] | None:
@@ -632,6 +644,54 @@ def _strip_debug_drawings(path: Path) -> None:
             doc.close()
 
 
+def merge_pdf_pages(
+    base_pdf: Path,
+    translated_pdf: Path,
+    replace_pages: set[int],
+    dest: Path,
+) -> bool:
+    """把 ``translated_pdf`` 中 ``replace_pages``（1-indexed）的页替换进 ``base_pdf``。
+
+    增量重译时引擎只翻「失败/未完成」的页，产物里其它页保留原文；这里用既有
+    完整译文 PDF 的已译页 + 新产物的待译页拼出新的整篇译文，屏幕与下载看到
+    的都是完整、正确的译文。页数对不上（异常产物）直接判失败，交给调用方回退。
+    """
+    try:
+        import pymupdf
+    except Exception:  # pragma: no cover - 主应用一定带 pymupdf
+        return False
+    base = new = out = None
+    tmp: Path | None = None
+    dest = Path(dest)
+    try:
+        base = pymupdf.open(str(base_pdf))
+        new = pymupdf.open(str(translated_pdf))
+        if base.page_count == 0 or base.page_count != new.page_count:
+            return False
+        out = pymupdf.open()
+        replace = {int(p) for p in replace_pages}
+        for idx in range(base.page_count):
+            src = new if (idx + 1) in replace else base
+            out.insert_pdf(src, from_page=idx, to_page=idx)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        tmp = dest.with_suffix(".merge.tmp.pdf")
+        out.save(str(tmp), garbage=3, deflate=True)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("合并译文 PDF 失败：%s", exc)
+        return False
+    finally:
+        for doc in (out, new, base):
+            if doc is not None and not doc.is_closed:
+                doc.close()
+    try:
+        Path(tmp).replace(dest)
+    except OSError as exc:
+        log.warning("写回合并译文 PDF 失败：%s", exc)
+        return False
+    _strip_debug_drawings(dest)
+    return True
+
+
 async def run(
     pdf: Path,
     cfg: dict,
@@ -639,8 +699,9 @@ async def run(
     on_progress: Callable[[str, int, int], None] | None = None,
     should_cancel: Callable[[], bool] | None = None,
     timeout: float = 1800.0,
-    qps: float = 8,
+    qps: int = 16,
     save_pdf: Path | None = None,
+    pages: list[int] | None = None,
 ) -> tuple[dict, dict[str, int]]:
     """用引擎翻译一篇 PDF，返回 ``(il, stats)``。
 
@@ -649,6 +710,7 @@ async def run(
         on_progress: ``(阶段, 阶段内已完成, 阶段内总数)`` 回调，用于刷新任务进度。
         should_cancel: 轮询取消标记；返回 True 时立刻杀掉子进程。
         save_pdf: 把引擎自己排好版的单语 PDF 另存到该路径（译文 PDF 直接用它）。
+        pages: 只翻译这些页（1-indexed）；None 表示整篇。增量重译用。
     """
     home = engine_home()
     if home is None:
@@ -677,7 +739,7 @@ async def run(
         "BABELDOC_CACHE_DIR": str(cache),
     }
     key = str(cfg.get("api_key") or "")
-    command = _build_command(launcher_cmd, pdf, out_dir, work_dir, cfg, qps=qps)
+    command = _build_command(launcher_cmd, pdf, out_dir, work_dir, cfg, qps=qps, pages=pages)
 
     creationflags = 0
     if os.name == "nt":
@@ -789,6 +851,7 @@ __all__ = [
     "cache_dir",
     "engine_home",
     "map_translations",
+    "merge_pdf_pages",
     "run",
     "status",
 ]

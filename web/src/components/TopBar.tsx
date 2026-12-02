@@ -50,6 +50,8 @@ interface Props {
   dualMode?: boolean
   /** PDF 视图：在「原文 / 译文 / 对照」之间切换 */
   onDualViewMode?: (mode: 'source' | 'zh' | 'dual') => void
+  /** 从原文阅读进入重排翻译视图 */
+  onEnterReflow?: () => void
   /** 双栏：是否显示左侧原文，供「原文 / 译文 / 对照」选中态使用 */
   dualShowSource?: boolean
   dualSync?: boolean
@@ -121,6 +123,7 @@ export function TopBar({
   onToggleAutoTranslate,
   dualMode = false,
   onDualViewMode,
+  onEnterReflow,
   dualShowSource = true,
   dualSync = true,
   onToggleDualSync,
@@ -313,7 +316,7 @@ export function TopBar({
             <IconTranslate />
           </button>
         )}
-        {canShowPdf && onDualViewMode && readerMode && (
+        {canShowPdf && onDualViewMode && dualMode && (
           <div className="segmented" role="tablist" aria-label="PDF 阅读模式">
             {PDF_MODES.map((m) => {
               const active = pdfModeActive(m.key)
@@ -330,6 +333,26 @@ export function TopBar({
                 </button>
               )
             })}
+          </div>
+        )}
+        {canShowPdf && onDualViewMode && onEnterReflow && pdfMode && !dualMode && (
+          <div className="translate-entry-group" role="group" aria-label="翻译">
+            <button
+              type="button"
+              className="translate-entry is-pdf"
+              title="PDF 翻译：左侧原文、右侧译文对照"
+              onClick={() => onDualViewMode('dual')}
+            >
+              PDF 翻译
+            </button>
+            <button
+              type="button"
+              className="translate-entry is-reflow"
+              title="重排翻译：按段落重排的对照阅读"
+              onClick={onEnterReflow}
+            >
+              重排翻译
+            </button>
           </div>
         )}
         {!readerMode && (
@@ -376,7 +399,7 @@ export function TopBar({
           </button>
         )}
 
-        {canShowPdf && !dualMode && (
+        {canShowPdf && !dualMode && !pdfMode && (
           <button
             className="icon-btn pdf-toggle"
             data-active={pdfMode}

@@ -114,6 +114,9 @@ impl AgentSidecar {
             .arg(&bin)
             .current_dir(&agent_dir)
             .env("DSH_HOME", &agent_home)
+            // 与 Python sidecar 共用同一数据目录，agent 才能在
+            // remote-targets.json 等用户配置里读到设置页写入的内容。
+            .env("PAPEREAD_DATA", data_dir)
             .env("PAPEREAD_AGENT_PORT", port.to_string())
             .env("PAPEREAD_AGENT_TOKEN", &token)
             .env("PAPEREAD_AGENT_COMPOSE", "full")

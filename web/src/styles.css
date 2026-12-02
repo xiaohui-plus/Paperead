@@ -227,6 +227,42 @@ textarea {
   font-weight: 600;
 }
 
+/* 原文阅读页顶部翻译入口：PDF 翻译（矩形描边） / 重排翻译（幽灵文字） */
+.translate-entry-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.translate-entry {
+  padding: 5px 12px;
+  font-size: 12px;
+  border-radius: 7px;
+  white-space: nowrap;
+  transition: all 0.15s ease;
+}
+
+.translate-entry.is-pdf {
+  border: 1px solid var(--blue);
+  background: #fff;
+  color: var(--blue-ink);
+  font-weight: 600;
+}
+
+.translate-entry.is-pdf:hover {
+  background: var(--blue-soft);
+}
+
+.translate-entry.is-reflow {
+  border: 1px solid transparent;
+  color: var(--muted);
+}
+
+.translate-entry.is-reflow:hover {
+  background: var(--bg-hover);
+  color: var(--ink);
+}
+
 .icon-btn {
   width: 30px;
   height: 30px;
@@ -7011,6 +7047,15 @@ html[data-sidebar='collapsed'] .library {
   transition: opacity 0.15s ease;
 }
 
+/* 审阅卡片删除二次确认：确认/取消并排，始终可见 */
+.pdf-margin-confirm {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: 4px;
+  font-size: 10.5px;
+}
+
 .pdf-margin-card:hover .pdf-margin-delete {
   opacity: 1;
 }
@@ -8221,6 +8266,80 @@ html[data-sidebar='collapsed'] .library {
   justify-content: space-between;
   gap: 12px;
   padding: 10px 18px 14px;
+  color: var(--faint);
+  font-size: 11.5px;
+}
+
+/* 全文翻译 · 预计耗时提示弹窗（简约版） */
+.estimate-dialog {
+  width: min(380px, 92vw);
+}
+
+.estimate-dialog-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 16px 16px 0;
+}
+
+.estimate-dialog-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  flex: none;
+  border-radius: 8px;
+  background: var(--blue-soft);
+  color: var(--blue);
+}
+
+.estimate-dialog-icon svg {
+  width: 16px;
+  height: 16px;
+}
+
+.estimate-dialog-head h2 {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.estimate-dialog-close {
+  flex: none;
+}
+
+.estimate-dialog-summary {
+  margin: 12px 16px 0;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--ink-2);
+}
+
+.estimate-dialog-summary b {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.estimate-dialog-hint {
+  margin: 10px 16px 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--blue-soft);
+  color: var(--ink-2);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
+.estimate-dialog-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 16px 16px;
   color: var(--faint);
   font-size: 11.5px;
 }
@@ -9831,8 +9950,17 @@ html[data-sidebar='collapsed'] .library {
 
 .note-actions {
   display: flex;
+  align-items: center;
   justify-content: flex-end;
+  gap: 10px;
   margin-top: 4px;
+}
+
+/* 删除二次确认：确认提示靠左，删除/取消靠右 */
+.note-confirm-hint {
+  margin-right: auto;
+  color: var(--muted);
+  font-size: 11px;
 }
 
 /* ── 文献库：阅读进度 ───────────────────────────────── */

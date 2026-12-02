@@ -6,6 +6,12 @@ import 'react-pdf/dist/Page/TextLayer.css'
 
 pdfjs.GlobalWorkerOptions.workerSrc = workerUrl
 
+/** 画布渲染像素比：至少 2 倍、上限 3 倍，避免普通屏 + 全局缩放导致发糊。 */
+function pdfPixelRatio(): number {
+  const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1
+  return Math.min(3, Math.max(2, dpr * 1.2))
+}
+
 interface Props {
   url: string
   title: string
@@ -143,6 +149,7 @@ export function PdfViewer({ url, title }: Props) {
               <Page
                 pageNumber={index + 1}
                 width={pageWidth}
+                devicePixelRatio={pdfPixelRatio()}
                 renderTextLayer
                 renderAnnotationLayer
               />

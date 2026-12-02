@@ -1787,6 +1787,43 @@ _CONTINUE_AFTER = ",，、;；:-–—/"
 # 中文没有大小写：汉字开头同样是「上一行没说完」的接续证据。
 _CONTINUE_START = re.compile(r"^(?:[a-z]|\d|\(|\[|[\u3400-\u9fff])")
 
+_BRACKET_OPEN = "([（【"
+_BRACKET_CLOSE = ")]）】"
+
+
+def _has_unclosed_bracket(text: str) -> bool:
+    """文本里是否有未闭合的左括号（圆/方、半/全角）。
+
+    只有当左括号数量多于右括号时才成立。引用编号 ``[12]`` 这类成对的括号
+    收支平衡，不会触发；真正跨行的 ``(Clin`` 这种未闭合括号才返回 True，
+    用于把括号内跨行的内容强制接回同一段，避免引用被截断成两块。
+    """
+    depth = 0
+    for ch in text or "":
+        if ch in _BRACKET_OPEN:
+            depth += 1
+        elif ch in _BRACKET_CLOSE and depth > 0:
+            depth -= 1
+    return depth > 0
+
+
+def _ends_inside_bracket(text: str, window: int = 160) -> bool:
+    """上一行是否停在未闭合括号内（只看文本末尾一小段窗口）。
+
+    与 ``_has_unclosed_bracket`` 不同，这里只关心文本**末尾**是否还有未配对的
+    左括号——这才是「本行写到括号里、下一行接着写」的确切证据。段落中途偶发
+    一个孤立左括号（PDF 抽取缺右括号）不会被算进来，避免把后面的无关段落
+    一并吞并。窗口覆盖常见的一到两行括号内容。
+    """
+    tail = (text or "")[-window:]
+    depth = 0
+    for ch in tail:
+        if ch in _BRACKET_OPEN:
+            depth += 1
+        elif ch in _BRACKET_CLOSE and depth > 0:
+            depth -= 1
+    return depth > 0
+
 
 def _continues_paragraph(prev: str, nxt: str) -> bool:
     """跨栏/跨页的两行是否属于同一段。
@@ -2489,6 +2526,24 @@ def _build_blocks(
             and (not same_page_cross or strong_cross)
         )
 
+        # 强续接证据（同页同栏、行距正常）：断词续行、括号内文本跨行。
+        # 只用来压制「上一行变短 + 下一行大写/数字开头」和「首行缩进」这两种
+        # 误判断段，不越过换栏/换页/字号突变/大间距——那些本身是可靠的断段证据。
+        # 否则「ap-proach」被拆成两块、引用「(Clin Mol Hepatol …)」被断成两块，
+        # 分块翻译后就会出现「方/法」「(Clin / Mol Hepatol)」这类断裂。
+        near = gap <= max(line_h * 1.8, 10.0)
+        hyphen_cont = (
+            not cross and same_style and near
+            and bool(_HYPHEN_END.search(cur["text"].rstrip()))
+            and ln.text[:1].islower()
+        )
+        bracket_cont = (
+            not cross and same_style and near
+            and _ends_inside_bracket(cur["text"])
+            and not _is_caption_text(ln.text)
+        )
+        soft_continue = hyphen_cont or bracket_cont
+
         if (in_abs or in_kw) and cur is not None and cur["kind"] == para_kind:
             # 摘要/关键词是一段连续文字，不受正文的「是否写满/首行缩进/
             # 换栏」规则影响。Nature 这类通栏摘要经 _reading_order 归栏后
@@ -2499,8 +2554,10 @@ def _build_blocks(
                 ln.col != cur["col"]
                 or gap > max(line_h * 1.55, 6)
                 or not same_style
-                or prev_short_break
-                or indented
+                # 括号内文本跨行：不因「上一行短 + 本行大写/数字开头」断段
+                or (prev_short_break and not bracket_cont)
+                # 断词续行 / 括号续行：不因「首行缩进」误判断段
+                or (indented and not soft_continue)
                 # 图注比正文短，局部宽度下末行容易被判成「写满」而把紧随的
                 # 作者脚注、版权行吞进 caption。只有明确的续行证据才允许合并，
                 # 图注以句号结尾或下一行以 ∗ / ‡ / 数字开头时一律断开。

@@ -1,7 +1,7 @@
 {
   "name": "paperead-desktop",
   "private": true,
-  "version": "0.2.40",
+  "version": "0.2.41",
   "license": "AGPL-3.0-only",
   "repository": {
     "type": "git",
@@ -17,6 +17,7 @@
     "build": "tauri build",
     "build:sidecar": "powershell -ExecutionPolicy Bypass -File scripts/build-sidecar.ps1",
     "build:installer": "powershell -ExecutionPolicy Bypass -File scripts/build-installer.ps1",
+    "pack:installer": "powershell -ExecutionPolicy Bypass -File scripts/pack-installer.ps1",
     "build:portable": "powershell -ExecutionPolicy Bypass -File scripts/build-portable.ps1",
     "build:android": "powershell -ExecutionPolicy Bypass -File scripts/build-android.ps1",
     "verify:release": "powershell -ExecutionPolicy Bypass -File scripts/verify-release.ps1",

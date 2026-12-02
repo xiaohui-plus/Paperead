@@ -5,7 +5,7 @@
 Paperead 是一个本地论文工作台：重排双栏 PDF、按页流式翻译成中文，再把导读、问答、引用溯源和思路脉络放进同一个阅读页。需要找论文、做研究或写综述时，可以新建项目，让它在文献库、学术检索和项目文件之间连续工作。
 
 > **下载**：[GitHub Releases](https://github.com/xiaohui-plus/Paperead/releases/latest) ｜ [Gitee Releases](https://gitee.com/deng_xiaohui/paperead/releases)
-> **Windows** 安装包 `Paperead_*_x64-setup.exe` 开箱即用；**安卓** `Paperead_*_android-arm64.apk` 装上后连电脑端使用。
+> **Windows** 安装包 `Paperead_*_x64-setup.exe` 开箱即用（若下载被浏览器/安全软件拦截，改用同名的 `*_x64-setup.zip`，解压后安装）；**安卓** `Paperead_*_android-arm64.apk` 装上后连电脑端使用。
 
 ## 核心能力
 

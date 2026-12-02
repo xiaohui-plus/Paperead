@@ -28,7 +28,7 @@ from .translate import (
     translate_block,
 )
 
-__version__ = "0.2.40"
+__version__ = "0.2.41"
 
 __all__ = [
     # 解析

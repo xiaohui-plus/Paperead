@@ -185,9 +185,7 @@ function installButtonText(progress: UpdateProgress | null, android: boolean): s
   if (android) return '正在下载安装包…'
   switch (progress?.stage) {
     case 'downloading':
-      return progress.total
-        ? `正在下载 ${progress.percent ?? 0}%`
-        : '正在下载安装包…'
+      return `正在下载 ${progress.percent ?? 0}%`
     case 'installing':
       return '正在校验安装包…'
     case 'launching':
@@ -203,9 +201,7 @@ function installHintText(progress: UpdateProgress | null, android: boolean): str
   }
   switch (progress?.stage) {
     case 'downloading':
-      return progress.total
-        ? `正在从 Gitee 下载安装包（${progress.percent ?? 0}%），下载完成后会自动退出并启动安装程序。`
-        : '正在从 Gitee 下载安装包，下载完成后会自动退出并启动安装程序。'
+      return `正在从 Gitee 下载安装包（${progress.percent ?? 0}%），下载完成后会自动退出并启动安装程序。`
     case 'installing':
       return '安装包已下载完成，正在校验签名并启动安装程序。'
     case 'launching':
@@ -1461,19 +1457,25 @@ export function SettingsDialog({
                 </div>
                 {installing && (
                   <div className="update-install">
-                    {!isAndroidApp() &&
-                      installProgress?.stage === 'downloading' &&
-                      installProgress.total ? (
-                        <div
-                          className="update-progress"
-                          role="progressbar"
-                          aria-valuemin={0}
-                          aria-valuemax={100}
-                          aria-valuenow={installProgress.percent ?? 0}
-                        >
-                          <span style={{ width: `${installProgress.percent ?? 0}%` }} />
-                        </div>
-                      ) : null}
+                    {!isAndroidApp() && installProgress?.stage === 'downloading' ? (
+                      <div
+                        className="update-progress"
+                        role="progressbar"
+                        aria-valuemin={0}
+                        aria-valuemax={100}
+                        aria-valuenow={installProgress.percent ?? 0}
+                      >
+                        <span
+                          style={{
+                            // total 未知时给一个最小可见宽度，避免进度条整条消失又出现。
+                            width: `${Math.max(
+                              installProgress.percent ?? 0,
+                              installProgress.total ? 0 : 4,
+                            )}%`,
+                          }}
+                        />
+                      </div>
+                    ) : null}
                     <p className="update-install-hint">
                       {installHintText(installProgress, isAndroidApp())}
                     </p>

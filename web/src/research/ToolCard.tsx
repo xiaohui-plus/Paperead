@@ -48,7 +48,8 @@ export function toolIcon(name: string) {
     name === 'pwsh' ||
     name === 'bash' ||
     name.startsWith('ssh_') ||
-    name.startsWith('job_')
+    name.startsWith('job_') ||
+    name.startsWith('remote_')
   ) {
     return <IconCode />
   }
@@ -212,8 +213,88 @@ function SshBlock({ tool }: { tool: ToolCall }) {
   )
 }
 
-type WebSource = {
-  url: string
+const REMOTE_TOOLS = new Set(['remote_transfers', 'remote_jobs', 'mcp_search', 'mcp_call'])
+
+function isRemoteTool(name: string): boolean {
+  return REMOTE_TOOLS.has(name)
+}
+
+function formatBytes(value: number): string {
+  if (value >= 1024 ** 3) return `${(value / 1024 ** 3).toFixed(1)} GB`
+  if (value >= 1024 ** 2) return `${(value / 1024 ** 2).toFixed(1)} MB`
+  if (value >= 1024) return `${(value / 1024).toFixed(1)} KB`
+  return `${value} B`
+}
+
+const JOB_STATUS_TEXT: Record<string, string> = {
+  queued: '排队中',
+  running: '运行中',
+  done: '已完成',
+  failed: '失败',
+  cancelled: '已取消',
+  unknown: '状态未知',
+}
+
+type RemoteChip = { text: string; tone?: 'ok' | 'fail' }
+
+/** 远端作业 / 传输 / MCP 的工具 meta 都是扁平的，这里归拢成一行状态标签。 */
+function remoteChips(tool: ToolCall): RemoteChip[] {
+  const meta = metaRecord(tool)
+  if (!meta) return []
+  const chips: RemoteChip[] = []
+  if (typeof meta.scheduler === 'string') chips.push({ text: meta.scheduler })
+  if (typeof meta.status === 'string') {
+    const text = JOB_STATUS_TEXT[meta.status] || meta.status
+    chips.push({ text, tone: meta.status === 'failed' ? 'fail' : meta.status === 'done' ? 'ok' : undefined })
+  }
+  if (typeof meta.engine === 'string') chips.push({ text: meta.engine })
+  if (typeof meta.bytes === 'number') chips.push({ text: formatBytes(meta.bytes) })
+  if (typeof meta.verifyOk === 'boolean') {
+    chips.push({ text: meta.verifyOk ? '校验通过' : '校验失败', tone: meta.verifyOk ? 'ok' : 'fail' })
+  }
+  if (typeof meta.server === 'string') chips.unshift({ text: meta.server })
+  if (typeof meta.tool === 'string' && typeof meta.server === 'string') chips.push({ text: meta.tool })
+  if (typeof meta.exitCode === 'number') {
+    chips.push({ text: `exit ${meta.exitCode}`, tone: meta.exitCode === 0 ? 'ok' : 'fail' })
+  }
+  return chips
+}
+
+/** ssh_transfer / remote_* / mcp_*：一行状态标签 + 结果正文。 */
+function RemoteBlock({ tool }: { tool: ToolCall }) {
+  const chips = remoteChips(tool)
+  const meta = metaRecord(tool)
+  const local = typeof meta?.localPath === 'string' ? meta.localPath : ''
+  const target = typeof meta?.target === 'string' ? meta.target : ''
+  const remotePath = typeof meta?.remotePath === 'string' ? meta.remotePath : ''
+  const path = local && remotePath ? `${local} ↔ ${target}:${remotePath}` : ''
+  return (
+    <div className="tool-terminal">
+      {(chips.length > 0 || path) && (
+        <div className="tool-terminal-head">
+          {chips.map((chip, index) =>
+            chip.tone ? (
+              <span
+                key={`${chip.text}-${index}`}
+                className="tool-pill"
+                data-ok={chip.tone === 'ok' || undefined}
+                data-fail={chip.tone === 'fail' || undefined}
+              >
+                {chip.text}
+              </span>
+            ) : (
+              <span key={`${chip.text}-${index}`}>{chip.text}</span>
+            ),
+          )}
+          {path && <em>{path}</em>}
+        </div>
+      )}
+      <pre className="tool-terminal-output">{terminalOutput(tool) || '（无输出）'}</pre>
+    </div>
+  )
+}
+
+type WebSource = {  url: string
   title?: string
   snippet?: string
   publishedAt?: string
@@ -498,9 +579,10 @@ export function ToolCard({
   const diffs = failed ? null : diffEntries(tool)
   const read = failed ? null : readMeta(tool)
   const terminal = isTerminalTool(tool.name)
-  const ssh = !failed && isSshTool(tool.name)
+  const ssh = !failed && isSshTool(tool.name) && tool.name !== 'ssh_transfer'
   const web = !failed && isWebTool(tool.name)
-  const specialized = Boolean(diffs || read || terminal || web || ssh)
+  const remote = !failed && (isRemoteTool(tool.name) || tool.name === 'ssh_transfer')
+  const specialized = Boolean(diffs || read || terminal || web || ssh || remote)
   return (
     <div className="tool-row" data-status={tool.status} data-dense={dense} data-open={open}>
       <button
@@ -533,6 +615,7 @@ export function ToolCard({
           {read && <ReadBlock meta={read} onOpen={openFile} />}
           {terminal && !ssh && <TerminalBlock tool={tool} />}
           {ssh && <SshBlock tool={tool} />}
+          {remote && <RemoteBlock tool={tool} />}
           {web && <WebBlock tool={tool} />}
           {!specialized && (
             <div className="tool-io">

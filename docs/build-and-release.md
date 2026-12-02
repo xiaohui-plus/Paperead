@@ -53,6 +53,7 @@ npm run build:android
 | 东西 | 位置 | 体积参考 |
 | --- | --- | --- |
 | 安装包 | `src-tauri/target/release/bundle/nsis/Paperead_x.y.z_x64-setup.exe` | 70 MB 左右（不含 pandoc） |
+| 安装包压缩包 | `release/Paperead_x.y.z_x64-setup.zip` | 与安装包接近（发版时自动生成） |
 | 更新签名 | 同目录 `.exe.sig` | 1 KB |
 | 便携版 | `release/Paperead_x.y.z_portable_x64.zip` | 190 MB 左右（自带 pandoc） |
 | 安卓 APK | `release/Paperead_x.y.z_android-arm64.apk` | 11 MB 左右 |
@@ -194,7 +195,7 @@ npm run release:publish -- -Version 0.1.7
 脚本（`scripts/release-publish.ps1`）依次做四件事：
 
 1. **GitHub**：把 CI 生成的 draft release 转正并设为 latest；Gitee 描述自动取 GitHub 更新说明，两边一字不差
-2. **Gitee 版本发行版**：不存在就创建（tag 必须先推上去），再上传安装包、安卓 APK、`pandoc-*.zip`、`latest.json`、`SHA256SUMS.txt`，同名附件自动替换；可选 `-SourceZip` 补传源码 zip
+2. **Gitee 版本发行版**：不存在就创建（tag 必须先推上去），再上传安装包、安装包压缩包、安卓 APK、`pandoc-*.zip`、`latest.json`、`SHA256SUMS.txt`，同名附件自动替换
 3. **Gitee `latest` 固定发行版**：不存在就创建，并把 `latest.json` 附件替换成本次版本
 4. **下载自检**：Gitee 安装包和 latest.json 直链必须返回 200，且 latest.json 内嵌版本一致，否则退出码 1
 
@@ -240,7 +241,9 @@ GitHub 附件：安装包、便携版、**安卓 APK**、`pandoc-*.zip`、源码
 2. 建发行版：`POST https://gitee.com/api/v5/repos/deng_xiaohui/paperead/releases`
 3. 传附件：`POST .../releases/{id}/attach_files?access_token=...`，multipart 字段名固定是 `file`
 
-Gitee 只传这六个：安装包、**安卓 APK**、安装包 zip、`pandoc-2.19.2-windows-x86_64.zip`、源码 zip、`latest.json`、`SHA256SUMS.txt`。
+Gitee 附件：安装包、**安装包压缩包**、**安卓 APK**（有产出时才发）、`pandoc-2.19.2-windows-x86_64.zip`、`latest.json`、`SHA256SUMS.txt`。
+安装包压缩包由 `scripts/pack-installer.ps1` 生成（`npm run pack:installer`，`release:publish` 会自动调用）：
+exe 直链常被浏览器或安全软件拦截，zip 是同一版本的备用下载，解压后运行同一个安装包。
 便携版走 GitHub（> 100 MB 超 Gitee 限制）。pandoc 那个 zip 是安装包首次启动的下载源，漏传的话用户导出会一直失败。
 
 **另外必须维护一个固定 tag 为 `latest` 的发行版**（脚本会自动创建和替换）：
@@ -281,6 +284,7 @@ Invoke-RestMethod -Method Delete `
 - [ ] Gitee Release 已可见，附件可下载
 - [ ] 两边版本号、更新说明一字不差
 - [ ] 安装包与便携版是同一次构建的产物
+- [ ] 安装包压缩包（`Paperead_x.y.z_x64-setup.zip`）已随版本发布，下载 200
 - [ ] `latest.json` 可访问、内嵌下载 url 有效（已装用户的自动更新依赖它）
 
 ### 别忘了

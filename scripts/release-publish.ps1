@@ -27,6 +27,8 @@ if (-not $Version) {
 $tag = "v$Version"
 
 $installer    = Join-Path $root "release\Paperead_${Version}_x64-setup.exe"
+# exe 直链常被浏览器/安全软件当成风险文件拦截，zip 作为同一版本的备用下载随发版一起发。
+$installerZip = Join-Path $root "release\Paperead_${Version}_x64-setup.zip"
 $android      = Get-ChildItem (Join-Path $root "release\Paperead_${Version}_android-*.apk") -ErrorAction SilentlyContinue | Select-Object -First 1
 $latestJson   = Join-Path $root "release\latest.json"
 $androidJson  = Join-Path $root "release\android.json"
@@ -59,6 +61,19 @@ foreach ($f in @($installer, ($installer + ".sig"), $latestJson, $sums)) {
 }
 if ($missing.Count -gt 0) {
     throw "缺少发布物料：`n  " + ($missing -join "`n  ")
+}
+
+# ---------- 安装包压缩包 ----------
+# 安装包直链经常被浏览器/下载器/安全软件拦截，发版时同时上传同版本 zip。
+# 同一版本号重建过安装包时，pack-installer.ps1 会按时间戳重新压，不会发旧包。
+& (Join-Path $PSScriptRoot "pack-installer.ps1") -Version $Version
+if ($LASTEXITCODE -ne 0 -or -not (Test-Path $installerZip)) {
+    throw "生成安装包压缩包失败（scripts\pack-installer.ps1）"
+}
+# Gitee 单附件 100MB 上限：超限时只在 GitHub 提供 zip，避免发布中断。
+$zipOverGiteeLimit = (Get-Item $installerZip).Length -gt 104857600
+if ($zipOverGiteeLimit) {
+    Write-Host "WARN: 安装包压缩包超过 Gitee 100MB 上限，本次只在 GitHub 提供" -ForegroundColor Yellow
 }
 
 # 默认只发 Windows 安装包；存在本版本 APK 时才一并发布 Android 更新。
@@ -117,30 +132,35 @@ if (-not $SkipGithub) {
             throw "GitHub 上找不到 $tag（先推 tag 并等 CI 构建完）。$($_.Exception.Message)"
         }
     }
-    if ($rel.draft) {
-        # 本地产出的校验和（以及有 APK 时的安装包/清单）CI 手里没有：转正前先补传到同一个 release
-        $extras = @($sums)
-        if ($hasAndroid) { $extras += @($android.FullName, $androidJson) }
-        $extras += @($engineFiles | ForEach-Object { $_.FullName })
-        foreach ($extra in $extras) {
-            $name = Split-Path -Leaf $extra
-            if (@($rel.assets) | Where-Object { $_.name -eq $name }) {
-                Write-Host "GitHub: $name 已存在，跳过"
-                continue
-            }
-            $upload = $rel.upload_url -replace '\{.*\}$', ''
-            # 注意：必须用 ${upload}，否则 PowerShell 会把 "?name" 当成变量名的一部分
-            $uri = "${upload}?name=$([uri]::EscapeDataString($name))"
-            Invoke-RestMethod -Method Post -Uri $uri `
-                -Headers @{ Authorization = "Bearer $tok"; Accept = "application/vnd.github+json" } `
-                -ContentType "application/octet-stream" -InFile $extra | Out-Null
-            Write-Host "GitHub: 已补传 $name"
+    # 本机才有的物料（校验和、安装包压缩包、有 APK 时的安装包与清单）CI 手里没有。
+    # draft 与非 draft 都按「缺什么补什么」上传，正式 release 也能补齐 zip。
+    $extras = @($sums, $installerZip)
+    if ($hasAndroid) { $extras += @($android.FullName, $androidJson) }
+    $extras += @($engineFiles | ForEach-Object { $_.FullName })
+    $upload = "$($rel.upload_url)" -replace '\{.*\}$', ''
+    $uploaded = @()
+    foreach ($extra in $extras) {
+        $name = Split-Path -Leaf $extra
+        if (@($rel.assets) | Where-Object { $_.name -eq $name }) {
+            Write-Host "GitHub: $name 已存在，跳过"
+            continue
         }
+        # 注意：必须用 ${upload}，否则 PowerShell 会把 "?name" 当成变量名的一部分
+        $uri = "${upload}?name=$([uri]::EscapeDataString($name))"
+        Invoke-RestMethod -Method Post -Uri $uri `
+            -Headers @{ Authorization = "Bearer $tok"; Accept = "application/vnd.github+json" } `
+            -ContentType "application/octet-stream" -InFile $extra | Out-Null
+        $uploaded += $name
+        Write-Host "GitHub: 已补传 $name"
+    }
+    if ($rel.draft) {
         Invoke-RestMethod -Method Patch -Uri "https://api.github.com/repos/$GithubRepo/releases/$($rel.id)" @gh `
             -ContentType "application/json" -Body '{"draft":false,"prerelease":false,"make_latest":"true"}'
         Write-Host "GitHub: $tag 已转正并设为 latest"
+    } elseif ($uploaded.Count -gt 0) {
+        Write-Host "GitHub: $tag 已是正式版，已补传 $($uploaded.Count) 个附件"
     } else {
-        Write-Host "GitHub: $tag 已是正式版，跳过"
+        Write-Host "GitHub: $tag 已是正式版，附件齐全，跳过"
     }
     $ghBody = $rel.body   # Gitee 描述直接复用，保证两边更新说明一字不差
 }
@@ -214,6 +234,11 @@ if (-not $SkipGitee) {
         # 否则 [int64]$old.size 会抛 "Cannot convert System.Object[] to System.Int64"。
         $releaseId = [int64](@($Release.id)[0])
         $name = Split-Path -Leaf $Path
+        if ((Get-Item $Path).Length -gt 104857600) {
+            # Gitee 单附件 100MB 封顶：超限附件直接跳过，不中断整轮发布。
+            Write-Host "  跳过超过 Gitee 100MB 上限的附件 $name" -ForegroundColor Yellow
+            return
+        }
         $old = $null
         foreach ($item in @(Get-GiteeAttachments $releaseId)) {
             if ($item.name -eq $name) {
@@ -251,6 +276,7 @@ if (-not $SkipGitee) {
     # 默认只发 Windows 安装包；本轮有 APK 时再带上 Android 物料
     # 更新签名 .sig 必须随安装包一起发：latest.json 内嵌签名不能替代发行版里的签名附件
     $files = @($installer, ($installer + ".sig"), $sums, $latestJson)
+    if (-not $zipOverGiteeLimit) { $files += @($installerZip) }
     if ($hasAndroid) { $files += @($android.FullName, $androidJson) }
 
     Write-Host "Gitee: 上传 $tag 附件"
@@ -276,9 +302,11 @@ if (-not $SkipGitee) {
 Write-Host ""
 Write-Host "==== 下载自检 ===="
 $installerUrl = "https://gitee.com/$GiteeRepo/releases/download/$tag/$(Split-Path -Leaf $installer)"
+$installerZipUrl = "https://gitee.com/$GiteeRepo/releases/download/$tag/$(Split-Path -Leaf $installerZip)"
 $latestUrl = "https://gitee.com/$GiteeRepo/releases/download/latest/latest.json"
 $androidUrl = "https://gitee.com/$GiteeRepo/releases/download/latest/android.json"
 $checks = @($installerUrl, $latestUrl)
+if (-not $SkipGitee -and -not $zipOverGiteeLimit) { $checks += @($installerZipUrl) }
 if ($hasAndroid) {
     $checks += @(
         "https://gitee.com/$GiteeRepo/releases/download/$tag/$(Split-Path -Leaf $android.FullName)",

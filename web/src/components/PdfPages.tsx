@@ -267,21 +267,21 @@ function PdfSelectionLayer({ rects }: { rects: PdfRect[] }) {
  * 浏览器原生选择在空白处按下不会启动，所以用户必须正好点中文字才能划选。
  * 标准 PDF 阅读器的做法是把空白处的按下点吸附到最近的字符：优先交给
  * `caretRangeFromPoint`，浏览器不支持或没命中文本层时退回到遍历 span 求最近点。
+ *
+ * `direction` 用于双栏版式的栏缝：向右拖（1）时只在鼠标右侧的字符里找，
+ * 向左拖（-1）时只在左侧找，避免从栏缝起拖却把相邻栏的行尾一起选进来。
  */
 function caretAtPoint(
   frame: HTMLElement,
   x: number,
   y: number,
+  direction: -1 | 0 | 1 = 0,
 ): { node: Node; offset: number } | null {
   const layer = frame.querySelector<HTMLElement>('.textLayer')
   if (!layer) return null
-  const doc = frame.ownerDocument as Document & {
-    caretRangeFromPoint?: (clientX: number, clientY: number) => Range | null
-  }
-  const native = doc.caretRangeFromPoint?.(x, y) ?? null
-  if (native && layer.contains(native.startContainer)) {
-    return { node: native.startContainer, offset: native.startOffset }
-  }
+  // 不用 caretRangeFromPoint：它在页面空白处会按阅读顺序跳到任意一侧（右栏右侧的
+  // 空白常吸到左栏行尾），双栏下无法判断鼠标在哪一栏。统一遍历 span 按几何距离取，
+  // 才能保证「在右栏右边按下」吸到的就是右栏。
   let best: { node: Node; offset: number; distance: number } | null = null
   for (const span of Array.from(layer.querySelectorAll<HTMLElement>('span'))) {
     const text = span.firstChild
@@ -290,6 +290,8 @@ function caretAtPoint(
     if (!content) continue
     for (const rect of span.getClientRects()) {
       if (rect.width <= 0 || rect.height <= 0) continue
+      if (direction > 0 && rect.right < x) continue
+      if (direction < 0 && rect.left > x) continue
       const dx = x < rect.left ? rect.left - x : x > rect.right ? x - rect.right : 0
       const dy = y < rect.top ? rect.top - y : y > rect.bottom ? y - rect.bottom : 0
       const distance = dx * dx + dy * dy
@@ -302,6 +304,8 @@ function caretAtPoint(
       }
     }
   }
+  // 该方向上没有任何字符（例如点在页面最右侧的空白里）时退回全局最近点
+  if (!best && direction !== 0) return caretAtPoint(frame, x, y, 0)
   return best ? { node: best.node, offset: best.offset } : null
 }
 
@@ -333,7 +337,21 @@ function sameSelectionRects(
 }
 
 // 服务端按这个宽度渲染，前端只做等比缩放；再大对公式也没有额外增益。
-const RENDER_WIDTH = 1200
+const RENDER_WIDTH = 1600
+
+/**
+ * PDF 画布渲染像素比。
+ *
+ * pdf.js 的 canvas 内部像素 = 显示宽度 × devicePixelRatio。阅读器根节点带
+ * 1.2 倍全局 CSS 缩放（--ui-zoom），普通屏 DPR=1 时位图会被再拉伸 1.2 倍，
+ * 图像/公式/图表因此发糊，观感像「预览图」而非原 PDF。
+ * 这里取「物理 DPR × 1.2」并兜底到至少 2 倍、上限 3 倍，保证任意显示器下
+ * 画布都已按足量像素绘制、缩放不虚。
+ */
+function pdfPixelRatio(): number {
+  const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1
+  return Math.min(3, Math.max(2, dpr * 1.2))
+}
 
 /** 审阅模式右侧批注栏宽度与卡片间距（布局像素）。 */
 const REVIEW_WIDTH = 280
@@ -383,6 +401,9 @@ function PdfMarginNotes({
   const cardRefs = useRef(new Map<string, HTMLElement>())
   const [tops, setTops] = useState<Record<string, number>>({})
   const [contentHeight, setContentHeight] = useState(frameHeight)
+  // 删除二次确认：客户端 WebView 下原生 window.confirm 返回值不可靠，
+  // 改由组件内状态控制「确认 / 取消」，取消绝不触发删除。
+  const [confirmId, setConfirmId] = useState<string | null>(null)
 
   useLayoutEffect(() => {
     if (stacked) {
@@ -468,18 +489,36 @@ function PdfMarginNotes({
               <span className="pdf-margin-type">{NOTE_TYPE_LABEL[item.kind]}</span>
               {!stacked && <span className="pdf-margin-page">P{page}</span>}
               {actions && (
-                <button
-                  className="link-btn danger pdf-margin-delete"
-                  type="button"
-                  title="删除这条批注"
-                  onClick={() => {
-                    if (window.confirm(`删除这条${NOTE_TYPE_LABEL[item.kind]}？`)) {
-                      void actions.remove(item.id)
-                    }
-                  }}
-                >
-                  删除
-                </button>
+                confirmId === item.id ? (
+                  <span className="pdf-margin-confirm">
+                    <button
+                      className="link-btn danger"
+                      type="button"
+                      onClick={() => {
+                        setConfirmId(null)
+                        void actions.remove(item.id)
+                      }}
+                    >
+                      确认删除
+                    </button>
+                    <button
+                      className="link-btn"
+                      type="button"
+                      onClick={() => setConfirmId(null)}
+                    >
+                      取消
+                    </button>
+                  </span>
+                ) : (
+                  <button
+                    className="link-btn danger pdf-margin-delete"
+                    type="button"
+                    title="删除这条批注"
+                    onClick={() => setConfirmId(item.id)}
+                  >
+                    删除
+                  </button>
+                )
               )}
             </header>
             <p className="pdf-margin-quote">{item.quote}</p>
@@ -549,7 +588,15 @@ export function PdfPages({
   // 这里改成按行合并的连续矩形，观感与标准 PDF 阅读器一致。
   const [selectionRects, setSelectionRects] = useState<PageSelectionRects[]>([])
   // 在文字外的空白处按下时手动建立的选区起点（浏览器原生不会在空白处启动选择）
-  const blankDrag = useRef<{ node: Node; offset: number } | null>(null)
+  // 空白处起拖：记录起点坐标与所在页框，第一次横向拖动时按方向修正吸附栏
+  const blankDrag = useRef<{
+    node: Node
+    offset: number
+    originX: number
+    originY: number
+    frame: HTMLElement
+    locked: boolean
+  } | null>(null)
   const selectionRaf = useRef<number | null>(null)
   // 已固定的划词翻译卡片可多张并存：固定后脱离选区，滚动时随页面内容上移
   const [pinnedTranslations, setPinnedTranslations] = useState<PinnedTranslate[]>([])
@@ -746,7 +793,14 @@ export function PdfPages({
     const sel = window.getSelection()
     if (!sel) return
     sel.setBaseAndExtent(caret.node, caret.offset, caret.node, caret.offset)
-    blankDrag.current = { node: caret.node, offset: caret.offset }
+    blankDrag.current = {
+      node: caret.node,
+      offset: caret.offset,
+      originX: event.clientX,
+      originY: event.clientY,
+      frame,
+      locked: false,
+    }
     event.preventDefault()
     queueSelectionSync()
   }
@@ -754,6 +808,22 @@ export function PdfPages({
   const continueBlankSelection = (event: ReactPointerEvent<HTMLDivElement>) => {
     const drag = blankDrag.current
     if (!drag) return
+    // 双栏论文从栏缝起拖时，按下点两侧都有文字：第一次横向拖动按方向锁定起点所在栏，
+    // 向右拖只吸右栏、向左拖只吸左栏，避免把相邻栏的行尾一起选进来。
+    if (!drag.locked && Math.abs(event.clientX - drag.originX) >= 4) {
+      const direction: -1 | 1 = event.clientX > drag.originX ? 1 : -1
+      const base = caretAtPoint(
+        drag.frame,
+        drag.originX,
+        drag.originY,
+        direction,
+      )
+      if (base) {
+        drag.node = base.node
+        drag.offset = base.offset
+      }
+      drag.locked = true
+    }
     const element = document.elementFromPoint(
       event.clientX,
       event.clientY,
@@ -1104,6 +1174,7 @@ export function PdfPages({
                         <Page
                           pageNumber={page}
                           width={pageWidth}
+                          devicePixelRatio={pdfPixelRatio()}
                           renderTextLayer
                           renderAnnotationLayer={false}
                           loading={<span className="pdf-page-loading" />}

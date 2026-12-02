@@ -120,6 +120,7 @@ jobs:
             ## Windows 10/11 x64
 
             - 安装包：`Paperead_*_x64-setup.exe`（推荐，per-user 安装，不弹 UAC）
+            - 安装包压缩包：`Paperead_*_x64-setup.zip`（浏览器/安全软件拦截 exe 时改用这个，解压后运行同一个安装包）
             - 自动更新清单：`latest.json`（仅 Windows 使用）
             - pandoc 下载源：`pandoc-2.19.2-windows-x86_64.zip`
 

@@ -1,4 +1,4 @@
-import { useEffect, useMemo } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import type { Paper } from '../types'
 import type { Annotation, AnnotationColor } from '../lib/library'
 
@@ -76,6 +76,10 @@ export function CommentsPanel({
   onDelete,
   focusAnnotation,
 }: Props) {
+  // 删除二次确认：客户端 WebView 下原生 window.confirm 返回值不可靠，
+  // 这里用组件内状态做「确认 / 取消」，取消绝不触发删除。
+  const [confirmId, setConfirmId] = useState<string | null>(null)
+
   useEffect(() => {
     if (!focusAnnotation) return
     const el = document.getElementById(`note-${focusAnnotation.id}`)
@@ -187,14 +191,27 @@ export function CommentsPanel({
               }}
             />
             <div className="note-actions">
-              <button
-                className="link-btn danger"
-                onClick={() => {
-                  if (window.confirm(`删除这条${TYPE_LABEL[item.kind]}？`)) void onDelete(item.id)
-                }}
-              >
-                删除
-              </button>
+              {confirmId === item.id ? (
+                <>
+                  <span className="note-confirm-hint">确认删除？</span>
+                  <button
+                    className="link-btn danger"
+                    onClick={() => {
+                      setConfirmId(null)
+                      void onDelete(item.id)
+                    }}
+                  >
+                    删除
+                  </button>
+                  <button className="link-btn" onClick={() => setConfirmId(null)}>
+                    取消
+                  </button>
+                </>
+              ) : (
+                <button className="link-btn danger" onClick={() => setConfirmId(item.id)}>
+                  删除
+                </button>
+              )}
             </div>
           </article>
         )

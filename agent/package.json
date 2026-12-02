@@ -20,7 +20,7 @@
     "@deepseek-ai/dsh-session-persistence-jsonl": "0.1.0-rc.6",
     "@deepseek-ai/dsh-tools": "0.1.0-rc.6",
     "@deepseek-ai/dsh-web-fetch-http": "0.1.0-rc.6",
-    "@paperead/dsh-research": "file:./bundle"
+    "@paperead/dsh-research": "workspace:*"
   },
   "overrides": {
     "@deepseek-ai/dsh": "0.1.0-rc.6",

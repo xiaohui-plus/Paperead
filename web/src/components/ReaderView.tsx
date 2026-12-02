@@ -71,6 +71,7 @@ import { DualReader } from './DualReader'
 
 import { EngineDownloadDialog } from './EngineDownloadDialog'
 import { TranslationSkeleton } from './TranslationSkeleton'
+import { TranslationEstimateDialog } from './TranslationEstimateDialog'
 import { SettingsDialog } from './SettingsDialog'
 
 // 原版 PDF 需要 pdf.js（体积不小）：只在切到 PDF 视图时才加载
@@ -220,6 +221,13 @@ export function ReaderView({ paperId, onBack }: Props) {
   const [translating, setTranslating] = useState(false)
   // 全文翻译刚点击、清单与任务还没落地的瞬间：骨架直接进「翻译中」而不是「未开始」
   const [translateStarting, setTranslateStarting] = useState(false)
+  // 全文翻译开始时的「预计耗时」提示（可关闭，不影响后台翻译）
+  const [estimate, setEstimate] = useState<{
+    pages: number
+    pagesInScope: number
+    blocks: number
+    cacheCold: boolean
+  } | null>(null)
   // 本机副本：页图、PDF 直链，以及来源（StoryReader 导入的书没有 PDF）
   const [pageUrls, setPageUrls] = useState<Record<number, string>>({})
   const [localKind, setLocalKind] = useState<'none' | 'paper' | 'storyreader'>('none')
@@ -227,11 +235,12 @@ export function ReaderView({ paperId, onBack }: Props) {
   // 示例数据只有 paper.json，没有 PDF 可看
   const pdfHref = localPdfUrl ?? mediaUrl(`/api/papers/${encodeURIComponent(paperId)}/file`)
   const canShowPdf = paperId !== 'demo' && localKind !== 'storyreader'
-  const [pdfMode, setPdfMode] = useState(
-    () =>
-      paperId !== 'demo' &&
-      new URLSearchParams(window.location.search).get('view') === 'pdf',
-  )
+  // 默认进入原文（PDF）阅读；双栏 / 重排通过 URL 参数显式进入
+  const [pdfMode, setPdfMode] = useState(() => {
+    if (paperId === 'demo') return false
+    const view = new URLSearchParams(window.location.search).get('view')
+    return view !== 'dual' && view !== 'reflow'
+  })
   // 全文翻译双栏：左原 PDF、右按块流式译文；与 pdfMode 互斥
   const [dualMode, setDualMode] = useState(
     () =>
@@ -644,9 +653,12 @@ export function ReaderView({ paperId, onBack }: Props) {
 
   /**
    * 全文翻译：`toggle` 是顶栏按钮语义（进入/退出双栏），`enter` 用于自动进入
-   * 与「继续翻译/重试」这类不该切换视图的调用。
+   * 与「继续翻译/重试」这类不该切换视图的调用。`force` 只由显式的重试/续跑按钮
+   * 传入；默认对已产出译文 PDF 的论文只展示既有译文，绝不自动重翻。
    */
-  const translateAll = useCallback(async (action: 'toggle' | 'enter' = 'toggle') => {
+  const translateAll = useCallback(
+    async (action: 'toggle' | 'enter' = 'toggle', opts?: { force?: boolean }) => {
+    const force = opts?.force === true
     const current = paperRef.current
     if (!current || paperId === 'demo') return
     // 已在双栏：这次点击是「退出」，回到原版 PDF 阅读页（不是重排流式页）。
@@ -678,6 +690,7 @@ export function ReaderView({ paperId, onBack }: Props) {
     setPdfMode(false)
     setTranslateStarting(true)
     const online = await serverReachable()
+    let cacheCold = false
 
     // 依赖预检：引擎还没下载好时先弹下载进度窗，不要等任务跑起来再报翻译失败。
     if (online) {
@@ -689,15 +702,38 @@ export function ReaderView({ paperId, onBack }: Props) {
           setEngineDialogOpen(true)
           return
         }
-        if (engine.cache_ready === false) {
-          // 引擎本体装好但模型/字体缓存还没下过：翻译能开始，只是首篇会慢一些。
-          setTranslationNotice({
-            tone: 'info',
-            text: '首次整篇翻译需要下载 BabelDOC 模型与字体缓存，开始阶段可能较慢，请保持网络畅通。',
-          })
-        }
+        // 引擎本体装好但模型/字体缓存还没下过：翻译能开始，只是首篇会慢一些。
+        // 记下来交给「预计耗时」弹窗提示，不再单独发常驻通知。
+        if (engine.cache_ready === false) cacheCold = true
       } catch {
         // 状态接口不可用时不阻断，任务接口仍会返回 engine_missing
+      }
+    }
+
+    // 已产出译文 PDF 的论文：直接呈现既有译文，绝不因为「还剩少量块没译」而自动
+    // 重跑翻译——用户明确要求已翻译的文章不再自动重新翻译（哪怕译文有问题）。
+    // 判定依据是译文产物本身（HEAD 译文 PDF），而不是块数量统计/每次重新估算。
+    // 只有显式重试（force）才会继续走后面的翻译任务逻辑。
+    if (online) {
+      let hasTranslatedPdf = false
+      try {
+        const head = await fetch(
+          `/api/papers/${encodeURIComponent(paperId)}/translated-pdf?lang=${encodeURIComponent(
+            targetLangNow,
+          )}`,
+          { method: 'HEAD' },
+        )
+        hasTranslatedPdf = head.ok
+      } catch {
+        hasTranslatedPdf = false
+      }
+      if (hasTranslatedPdf && !force) {
+        setTranslateStarting(false)
+        setTranslatedPdfReady(true)
+        setDualMode(true)
+        setDualCollapsed(true)
+        setPdfMode(false)
+        return
       }
     }
 
@@ -760,6 +796,35 @@ export function ReaderView({ paperId, onBack }: Props) {
         return
       }
       rebuildPdf = true
+    }
+
+    // 真正要翻译时先给一个「预计耗时」提示（可关闭，不阻塞后台翻译）。
+    // 只在整篇首次翻译时提示；已经翻译过的论文（增量重译 / 补译）不再弹窗打扰。
+    const hasExistingTranslation = manifest
+      ? manifest.translated > 0
+      : current.blocks.some((b) => (b.translated ?? '').trim())
+    if (pending && !hasExistingTranslation) {
+      const pendingPages = new Set<number>()
+      if (manifest) {
+        for (const row of manifest.blocks) {
+          if (row.status !== 'done' && row.status !== 'skipped') pendingPages.add(row.page)
+        }
+      }
+      const pagesInScope = pendingPages.size > 0 ? pendingPages.size : current.page_count
+      const blocksPending = manifest
+        ? manifest.pending + manifest.failed
+        : current.blocks.filter(
+            (b) =>
+              (b.translatable || b.kind === 'caption') &&
+              b.text.trim() &&
+              !(b.translated ?? '').trim(),
+          ).length
+      setEstimate({
+        pages: current.page_count,
+        pagesInScope,
+        blocks: blocksPending,
+        cacheCold,
+      })
     }
 
     // 离线：沿用本机模型通道，不进入服务端任务。
@@ -1902,9 +1967,20 @@ export function ReaderView({ paperId, onBack }: Props) {
     setPdfMode(next)
     const url = new URL(window.location.href)
     if (next) url.searchParams.set('view', 'pdf')
-    else url.searchParams.delete('view')
+    else url.searchParams.set('view', 'reflow')
     window.history.replaceState({}, '', url)
   }
+
+  /** 原文阅读页「重排翻译」入口：退出 PDF / 双栏，回到重排段落阅读。 */
+  const enterReflow = useCallback(() => {
+    savedScroll.current = 0
+    setDualMode(false)
+    setDualCollapsed(false)
+    setPdfMode(false)
+    const url = new URL(window.location.href)
+    url.searchParams.set('view', 'reflow')
+    window.history.replaceState({}, '', url)
+  }, [])
 
   /** PDF 视图 / 双栏的「原文 · 译文 · 对照」切换（顶栏组件）。 */
   const setPdfReadingMode = (next: 'source' | 'zh' | 'dual') => {
@@ -2083,6 +2159,7 @@ export function ReaderView({ paperId, onBack }: Props) {
         onToggleAutoTranslate={toggleAutoTranslate}
         dualMode={dualMode}
         onDualViewMode={setPdfReadingMode}
+        onEnterReflow={enterReflow}
         dualShowSource={dualShowSource}
         dualSync={dualSync}
         onToggleDualSync={() => setDualSync((v) => !v)}
@@ -2110,6 +2187,15 @@ export function ReaderView({ paperId, onBack }: Props) {
         }}
       />
 
+      <TranslationEstimateDialog
+        open={Boolean(estimate)}
+        onClose={() => setEstimate(null)}
+        pages={estimate?.pages ?? 0}
+        pagesInScope={estimate?.pagesInScope ?? 0}
+        blocks={estimate?.blocks ?? 0}
+        cacheCold={estimate?.cacheCold ?? false}
+      />
+
       {translationNotice && (
         <div
           className={`formula-notice translation-notice is-${translationNotice.tone}`}
@@ -2121,7 +2207,7 @@ export function ReaderView({ paperId, onBack }: Props) {
               type="button"
               onClick={() => {
                 setTranslationNotice(null)
-                void translateAll('enter')
+                void translateAll('enter', { force: true })
               }}
             >
               重试失败块
@@ -2132,7 +2218,7 @@ export function ReaderView({ paperId, onBack }: Props) {
               type="button"
               onClick={() => {
                 setTranslationNotice(null)
-                void translateAll('enter')
+                void translateAll('enter', { force: true })
               }}
             >
               继续翻译

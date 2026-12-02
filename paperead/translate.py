@@ -355,16 +355,28 @@ def quality_ok(
     return True
 
 
-def _is_translatable(text: str) -> bool:
+def _is_translatable(text: str, kind: str | None = None) -> bool:
     """过滤残留的公式碎片与目录点线：没有足够正文内容的块不送翻译。
 
     版面解析后仍可能有零散的公式片段（如 `1 + min(dx, dy) + (d/2)[(d/2)`）被
     当成段落，送给模型只会得到胡言乱语；目录页的引导符点线块同理——模型只会
     把点线原样复制一遍。判据在剥掉点线之后再看字母占比，避免把真正的目录
     标题误杀。
+
+    正文类块（para/heading/caption 等）含大量公式、数字或引用编号时，ASCII
+    字母占比可能低于 50%，但它们仍是需要翻译的正文。只要字母足够多、且能切
+    出多个英文单词，就按可译处理；否则这些段落在阅读页会一直不翻译（显示
+    原文、没有译文）。真正的公式碎片字母很少、切不出多个单词，仍会被过滤。
     """
     cleaned = strip_dot_leaders(text)
     if not cleaned.strip() or is_dot_leader_only(cleaned):
         return False
     letters = sum(1 for ch in cleaned if ch.isascii() and ch.isalpha())
-    return letters / max(len(cleaned), 1) > 0.5
+    if letters / max(len(cleaned), 1) > 0.5:
+        return True
+    body_kinds = (None, "para", "heading", "caption", "keywords", "abstract", "title")
+    if kind in body_kinds:
+        words = re.findall(r"[A-Za-z]{2,}", cleaned)
+        if letters >= 16 and len(words) >= 4:
+            return True
+    return False
