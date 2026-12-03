@@ -11,6 +11,8 @@ interface Props {
   onDelete: (id: string) => Promise<void>
   /** 双击正文标注后聚焦到这一条：滚动到卡片并短暂描边 */
   focusAnnotation?: { id: string; at: number } | null
+  /** 点击备注卡片：在 PDF 上定位并高亮对应的标注（原文 ↔ 批注双向对应） */
+  onFocus?: (item: Annotation) => void
 }
 
 const TYPE_LABEL: Record<Annotation['kind'], string> = {
@@ -32,7 +34,10 @@ function positionOf(item: Annotation): number {
 /** 一条标注在原文、译文两侧的引用文本（只有被划的那侧一定存在）。 */
 function sidesOf(item: Annotation): { en: string; zh: string } {
   const pair = item.pair
-  if (item.source === 'zh') {
+  // PDF 标注用 pdf_side 区分原文/译文：source 字段对两侧恒为 'en'，不能用来判断侧别
+  const side: 'en' | 'zh' =
+    item.pdf_side === 'zh' || item.source === 'zh' ? 'zh' : 'en'
+  if (side === 'zh') {
     return { zh: item.quote, en: pair?.source === 'en' ? pair.quote : '' }
   }
   return { en: item.quote, zh: pair?.source === 'zh' ? pair.quote : '' }
@@ -75,6 +80,7 @@ export function CommentsPanel({
   onUpdate,
   onDelete,
   focusAnnotation,
+  onFocus,
 }: Props) {
   // 删除二次确认：客户端 WebView 下原生 window.confirm 返回值不可靠，
   // 这里用组件内状态做「确认 / 取消」，取消绝不触发删除。
@@ -146,10 +152,17 @@ export function CommentsPanel({
         const isPdf = Boolean(item.page)
         return (
           <article
-            className="note-card"
+            className={`note-card${onFocus ? ' is-linked' : ''}`}
             id={`note-${item.id}`}
             data-annotation-id={item.id}
             key={`${item.id}-${item.updated_at}`}
+            onClick={(event) => {
+              if (!onFocus) return
+              const el = event.target as HTMLElement
+              // 输入框、按钮等交互控件不触发「定位原文」
+              if (el.closest('textarea, input, button, a, select')) return
+              onFocus(item)
+            }}
           >
             <div className="note-meta">
               <span
@@ -161,7 +174,9 @@ export function CommentsPanel({
               {isPdf && <span className="note-type note-type-quiet">PDF</span>}
               <button
                 className="link-btn note-jump"
-                onClick={() => onJump(item.block_id, item.page ?? undefined)}
+                onClick={() =>
+                  onFocus ? onFocus(item) : onJump(item.block_id, item.page ?? undefined)
+                }
               >
                 跳到原文
               </button>

@@ -103,9 +103,11 @@ export function useDialogDrag<T extends HTMLElement = HTMLDivElement>() {
     const target = event.target as Element | null
     if (!card || !target) return
 
-    if (target.closest('[data-no-drag]')) return
+    // 按钮、输入框、链接等交互元素永远不启动拖拽：即使它们位于
+    // 拖动把手内（如标题栏的关闭按钮），否则手一抖超过阈值就会被判定成
+    // 拖动，pointerup 后抑制掉这一次 click，表现为「点关闭没反应」。
+    if (target.closest(NO_DRAG_SELECTOR)) return
     const fromHandle = Boolean(target.closest(HANDLE_SELECTOR))
-    if (!fromHandle && target.closest(NO_DRAG_SELECTOR)) return
     if (!fromHandle && target.closest(TEXT_SELECTOR)) return
 
     const current = offsetRef.current

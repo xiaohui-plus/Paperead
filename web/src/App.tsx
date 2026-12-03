@@ -69,6 +69,8 @@ export default function App() {
   const [paperId, setPaperId] = useState<string | null>(currentPaperId)
   const [spike, setSpike] = useState(currentSpike)
   const [route, setRoute] = useState<Route>(readRoute)
+  // 笔记广场无独立首页：从侧栏再次进入时重挂载，回到默认会议/领域。
+  const [notesEpoch, setNotesEpoch] = useState(0)
   // 首页发出的首条消息：不进 URL（刷新不应重发），只随本次导航传给会话页。
   const [initialText, setInitialText] = useState<string | null>(null)
 
@@ -136,6 +138,14 @@ export default function App() {
     } else if (view === 'library') {
       url.searchParams.delete('v')
       url.searchParams.delete('view')
+    } else if (view === 'notes') {
+      // 笔记广场的首页就是领域页：入口不带上次的详情与筛选。
+      url.searchParams.set('view', 'notes')
+      url.searchParams.delete('v')
+      url.searchParams.delete('note')
+      url.searchParams.delete('conference')
+      url.searchParams.delete('field')
+      setNotesEpoch((value) => value + 1)
     } else {
       url.searchParams.set('view', view)
       url.searchParams.delete('v')
@@ -233,7 +243,13 @@ export default function App() {
   }
 
   if (route.view === 'notes') {
-    return <NotesPage onNav={onNav} onOpenPaper={(id) => navigatePaper(id)} />
+    return (
+      <NotesPage
+        key={notesEpoch}
+        onNav={onNav}
+        onOpenPaper={(id) => navigatePaper(id)}
+      />
+    )
   }
 
   if (route.view === 'search') {

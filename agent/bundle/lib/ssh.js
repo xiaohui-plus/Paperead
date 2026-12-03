@@ -1,57 +1,257 @@
-/**
- * SSH tool family.
- *
- * Wire-level work (spawning ssh/scp, host validation, output caps) lives in
- * ./transport.js; this module owns the session protocol, sandbox-policy gating
- * and the model-facing tool definitions. The seven tool names and their
- * contracts are unchanged so existing prompts and tests keep working.
- */
+import { spawn } from 'node:child_process'
 import { realpath } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import { defineTool } from '@deepseek-ai/dsh-tools'
-import {
-  authHint,
-  clampInt,
-  createSshTransport,
-  createTransferRegistry,
-  findFailure,
-  normalizeTerminal,
-  MAX_READ_CHARS,
-  missingBinaryHint,
-} from './transport.js'
 
 export const name = 'research-ssh'
 export const inject = ['tools', 'sandboxPolicy']
 
+const DEFAULT_TIMEOUT_MS = 120_000
+const MAX_TIMEOUT_MS = 900_000
+const CONNECT_TIMEOUT_SEC = 10
+const MAX_RESULT_CHARS = 64_000
+const MAX_READ_CHARS = 48_000
 const DEFAULT_READ_WAIT_MS = 1_000
 const MAX_READ_WAIT_MS = 30_000
 const SESSION_BUFFER_CHARS = 512 * 1024
 const MAX_SESSIONS_PER_AGENT = 4
-const INITIAL_OUTPUT_CHARS = 8_000
+const MAX_STREAM_BYTES = 1_500_000
+const ANSI_RE = /\u001b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\u0007]*\u0007|.)/g
+const SSH_FAILURE_RE =
+  /^(ssh: (connect to host|Could not resolve hostname|Connection refused|Invalid command-line)|Permission denied|Host key verification failed|Authentication failed|Too many authentication failures)/i
 
-function transportFor(args) {
-  return createSshTransport({
-    id: 'ad-hoc',
-    transport: {
-      type: 'ssh',
-      host: args.host,
-      user: args.user,
-      port: args.port,
-      identity: args.identity,
-    },
-    shell: 'auto',
-    scheduler: 'auto',
+function clip(text, max = MAX_RESULT_CHARS) {
+  const value = String(text ?? '')
+  if (value.length <= max) return { text: value, truncated: false }
+  return {
+    text: `${value.slice(0, max)}\n…（已截断，原始长度 ${value.length} 字符）`,
+    truncated: true,
+  }
+}
+
+function normalizeTerminal(text) {
+  return String(text ?? '')
+    .replace(ANSI_RE, '')
+    .split('\n')
+    .map((line) => {
+      const clean = line.replace(/\r+$/, '')
+      const index = clean.lastIndexOf('\r')
+      return index === -1 ? clean : clean.slice(index + 1)
+    })
+    .join('\n')
+}
+
+function shellQuote(value) {
+  return `'${String(value).replace(/'/g, `'\\''`)}'`
+}
+
+function clampInt(value, min, max, fallback) {
+  if (value === undefined || value === null || value === '') return fallback
+  const number = Number(value)
+  if (!Number.isFinite(number)) return fallback
+  return Math.min(max, Math.max(min, Math.trunc(number)))
+}
+
+function assertPort(value) {
+  if (value === undefined || value === null || value === '') return null
+  const port = Number(value)
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new Error(`端口不合法：${value}（应为 1-65535）。`)
+  }
+  return port
+}
+
+function hostPatterns() {
+  return String(process.env.PAPEREAD_SSH_ALLOW_HOSTS || '')
+    .split(',')
+    .map((item) => item.trim())
+    .filter(Boolean)
+}
+
+function hostMatches(pattern, host) {
+  const target = host.includes('@') ? host.slice(host.indexOf('@') + 1) : host
+  const escaped = pattern
+    .replace(/[.+^${}()|[\]\\]/g, '\\$&')
+    .replace(/\*/g, '.*')
+  return new RegExp(`^${escaped}$`, 'i').test(target)
+}
+
+function assertHost(raw) {
+  const host = String(raw ?? '').trim()
+  if (!host) {
+    throw new Error('host 不能为空：可以填 ~/.ssh/config 里的别名，或 user@1.2.3.4。')
+  }
+  if (host.length > 255) throw new Error('host 过长。')
+  if (/[\s"'`;$&|<>(){}\[\]\\]/.test(host)) {
+    throw new Error(`host 含非法字符：${host}`)
+  }
+  if (host.startsWith('-')) throw new Error(`host 不能以 - 开头：${host}`)
+  const patterns = hostPatterns()
+  if (patterns.length && !patterns.some((pattern) => hostMatches(pattern, host))) {
+    throw new Error(
+      `主机 ${host} 不在 PAPEREAD_SSH_ALLOW_HOSTS 允许列表内（当前：${patterns.join(', ')}）。`,
+    )
+  }
+  return host
+}
+
+function buildTarget(host, user) {
+  if (host.includes('@')) return host
+  return user ? `${user}@${host}` : host
+}
+
+function parseBin(raw, fallback) {
+  const value = String(raw ?? '').trim()
+  if (value.startsWith('[')) {
+    try {
+      const parsed = JSON.parse(value)
+      if (
+        Array.isArray(parsed) &&
+        parsed.length > 0 &&
+        parsed.every((item) => typeof item === 'string' && item)
+      ) {
+        return parsed
+      }
+    } catch {}
+  }
+  return [value || fallback]
+}
+
+function sshBin() {
+  return parseBin(process.env.PAPEREAD_SSH_BIN, 'ssh')
+}
+
+function scpBin() {
+  return parseBin(process.env.PAPEREAD_SCP_BIN, 'scp')
+}
+
+function baseArgs(options) {
+  const args = []
+  if (options.tty) {
+    args.push('-tt')
+    args.push('-o', 'ConnectionAttempts=1')
+  }
+  if (options.batch) args.push('-o', 'BatchMode=yes')
+
+  args.push('-o', `ConnectTimeout=${CONNECT_TIMEOUT_SEC}`)
+  args.push('-o', 'ServerAliveInterval=15')
+  args.push('-o', 'ServerAliveCountMax=3')
+  if (options.port) args.push('-p', String(options.port))
+  if (options.identity) args.push('-i', options.identity)
+  args.push(options.target)
+  return args
+}
+
+function runChild(bin, args, options = {}) {
+  return new Promise((settle) => {
+    const timeoutMs = clampInt(options.timeoutMs, 1_000, MAX_TIMEOUT_MS, DEFAULT_TIMEOUT_MS)
+    let child
+    try {
+      const [command, ...prefix] = Array.isArray(bin) ? bin : [bin]
+      child = spawn(command, [...prefix, ...args], {
+        windowsHide: true,
+        stdio: ['ignore', 'pipe', 'pipe'],
+        env: { ...process.env, ...(options.env || {}) },
+      })
+    } catch (error) {
+      settle({ spawnError: error, stdout: '', stderr: '', exitCode: null })
+      return
+    }
+
+    let stdout = ''
+    let stderr = ''
+    let timedOut = false
+    let aborted = false
+    let overflow = false
+
+    const stop = () => {
+      try {
+        child.kill()
+      } catch {}
+    }
+
+    const onData = (target) => (chunk) => {
+      if (overflow) return
+      const text = chunk.toString('utf8')
+      if (target === 'out') {
+        stdout += text
+        if (stdout.length > MAX_STREAM_BYTES) {
+          stdout = stdout.slice(0, MAX_STREAM_BYTES)
+          overflow = true
+          stop()
+        }
+      } else {
+        stderr += text
+        if (stderr.length > MAX_STREAM_BYTES) {
+          stderr = stderr.slice(0, MAX_STREAM_BYTES)
+          overflow = true
+          stop()
+        }
+      }
+    }
+
+    child.stdout?.on('data', onData('out'))
+    child.stderr?.on('data', onData('err'))
+
+    const timer = setTimeout(() => {
+      timedOut = true
+      stop()
+    }, timeoutMs)
+
+    const signal = options.signal
+    const onAbort = () => {
+      aborted = true
+      stop()
+    }
+    if (signal) {
+      if (signal.aborted) onAbort()
+      else signal.addEventListener('abort', onAbort, { once: true })
+    }
+
+    const finish = (exitCode, exitSignal, spawnError) => {
+      clearTimeout(timer)
+      if (signal) signal.removeEventListener('abort', onAbort)
+      settle({
+        spawnError: spawnError || null,
+        stdout,
+        stderr,
+        exitCode,
+        exitSignal: exitSignal || null,
+        timedOut,
+        aborted,
+        overflow,
+      })
+    }
+
+    child.once('error', (error) => finish(null, null, error))
+    child.once('close', (code, exitSignal) => finish(code, exitSignal))
   })
 }
 
-function textOf(parts) {
-  return parts.filter(Boolean).join('\n')
+function missingBinaryHint(error) {
+  if (error?.code === 'ENOENT') {
+    return '本机没有找到 ssh 客户端。Windows 可在「设置 → 应用 → 可选功能」安装 OpenSSH 客户端，或用 PAPEREAD_SSH_BIN 指定 ssh.exe 路径。'
+  }
+  return ''
+}
+
+function authHint(stderr) {
+  const text = String(stderr || '')
+  if (/Permission denied|Authentication failed|no supported authentication/i.test(text)) {
+    return '\n（认证失败：确认该主机已配置密钥或 ssh-agent（~/.ssh/config 里可写 IdentityFile / IdentityAgent）。密码认证不会开放：明文密码会进入会话历史。）'
+  }
+  if (/Host key verification failed|REMOTE HOST IDENTIFICATION HAS CHANGED/i.test(text)) {
+    return '\n（主机指纹校验失败：先在本机终端 ssh 一次完成确认，或用 ssh config 的 UserKnownHostsFile 指定已信任文件。）'
+  }
+  if (/Could not resolve hostname/i.test(text)) {
+    return '\n（主机名解析失败：检查 ~/.ssh/config 别名或网络。）'
+  }
+  return ''
 }
 
 export function apply(ctx) {
   const sandboxPolicy = ctx.get('sandboxPolicy')
   const sessions = new Map()
-  const transfers = createTransferRegistry()
   let sequence = 0
 
   function policyOf(exec) {
@@ -185,11 +385,26 @@ export function apply(ctx) {
       )
     }
 
-    const transport = transportFor(args)
+    const host = assertHost(args.host)
+    const user = args.user ? String(args.user).trim() : ''
+    const port = assertPort(args.port)
+    const target = buildTarget(host, user)
+    const sshArgs = baseArgs({
+      tty: true,
+      batch: true,
+      port,
+      identity: args.identity ? String(args.identity) : '',
+      target,
+    })
 
     let child
     try {
-      child = transport.spawnShell()
+      const [command, ...prefix] = sshBin()
+      child = spawn(command, [...prefix, ...sshArgs], {
+        windowsHide: true,
+        stdio: ['pipe', 'pipe', 'pipe'],
+        env: process.env,
+      })
     } catch (error) {
       throw new Error(missingBinaryHint(error) || `无法启动 ssh：${error.message}`)
     }
@@ -197,8 +412,8 @@ export function apply(ctx) {
     const id = `ssh${++sequence}`
     const session = {
       id,
-      host: transport.conn.host,
-      target: transport.conn.target,
+      host,
+      target,
       agent,
       child,
       closed: false,
@@ -210,6 +425,7 @@ export function apply(ctx) {
       createdAt: Date.now(),
       waiters: new Set(),
       lastError: '',
+
     }
     sessions.set(id, session)
 
@@ -239,26 +455,29 @@ export function apply(ctx) {
     }
 
     await waitForOutput(session, 2_500)
-    const initial = drain(session, INITIAL_OUTPUT_CHARS)
-    const failure = findFailure(initial.text)
+    const initial = drain(session, 8_000)
+    const failure = initial.text
+      .split('\n')
+      .map((line) => line.trim())
+      .find((line) => SSH_FAILURE_RE.test(line))
 
     if (session.closed || failure) {
       if (!session.closed) {
         await waitForOutput(session, 800)
-        const rest = drain(session, INITIAL_OUTPUT_CHARS)
+        const rest = drain(session, 8_000)
         initial.text += rest.text
       }
-      const detail = initial.text.trim() || session.lastError || (spawnError ? spawnError.message : '')
+      const detail = initial.text.trim() || session.lastError
       closeSession(session)
       throw new Error(
         `SSH 会话未能建立${session.exitCode === null ? '' : `（exit ${session.exitCode}）`}${detail ? `：\n${detail}` : '。'}${authHint(detail)}`,
       )
     }
 
-    return {
+return {
       sessionId: id,
-      host: session.host,
-      target: session.target,
+      host,
+      target,
       pending: !initial.text.trim(),
       initialOutput: initial.text.trim(),
     }
@@ -266,43 +485,126 @@ export function apply(ctx) {
 
   async function execOnHost(exec, args) {
     assertAllowed(exec)
-    const transport = transportFor(args)
-    return transport.exec(args.command, {
-      cwd: args.cwd,
+    const host = assertHost(args.host)
+    const user = args.user ? String(args.user).trim() : ''
+    const port = assertPort(args.port)
+    const target = buildTarget(host, user)
+    const command = String(args.command ?? '').trim()
+    if (!command) throw new Error('command 不能为空。')
+
+    const cwd = args.cwd ? String(args.cwd).trim() : ''
+    const remoteCommand = cwd ? `cd ${shellQuote(cwd)} && ${command}` : command
+    const sshArgs = baseArgs({
       tty: args.tty === true,
+      batch: true,
+      port,
+      identity: args.identity ? String(args.identity) : '',
+      target,
+    })
+    sshArgs.push(remoteCommand)
+
+    const result = await runChild(sshBin(), sshArgs, {
       timeoutMs: args.timeoutMs,
       signal: exec.signal,
     })
+
+    if (result.spawnError) {
+      throw new Error(missingBinaryHint(result.spawnError) || `无法启动 ssh：${result.spawnError.message}`)
+    }
+
+    const stdout = normalizeTerminal(result.stdout)
+    const stderr = normalizeTerminal(result.stderr)
+    const combined = [stdout, stderr].filter(Boolean).join('\n')
+    const clipped = clip(combined)
+    const exitCode = result.exitCode
+
+    return {
+      host,
+      target,
+      command,
+      cwd: cwd || null,
+      exitCode,
+      timedOut: result.timedOut,
+      aborted: result.aborted,
+      overflow: result.overflow,
+      stdout: clip(stdout, MAX_RESULT_CHARS).text,
+      stderr: clip(stderr, MAX_RESULT_CHARS).text,
+      output: clipped.text,
+      truncated: clipped.truncated,
+      hint: exitCode === 255 ? authHint(stderr) : '',
+    }
   }
 
   async function transfer(exec, args) {
     assertAllowed(exec)
+    const direction = args.direction === 'download' ? 'download' : 'upload'
+    const host = assertHost(args.host)
+    const user = args.user ? String(args.user).trim() : ''
+    const port = assertPort(args.port)
+    const target = buildTarget(host, user)
+    const recursive = args.recursive === true
     const localPath = await localPathFor(exec, args.localPath, 'localPath')
-    const transport = transportFor(args)
-    const meta = {
-      direction: args.direction === 'download' ? 'download' : 'upload',
-      host: transport.conn.host,
-      target: transport.conn.target,
-      localPath,
-      remotePath: String(args.remotePath ?? ''),
-      recursive: args.recursive === true,
-      engine: args.engine || 'auto',
+    const remotePath = String(args.remotePath ?? '').trim()
+    if (!remotePath) throw new Error('remotePath 不能为空。')
+
+    const build = (legacy) => {
+      const list = []
+      if (recursive) list.push('-r')
+      if (legacy) list.push('-O')
+      if (port) list.push('-P', String(port))
+      if (args.identity) list.push('-i', String(args.identity))
+      list.push('-o', `ConnectTimeout=${CONNECT_TIMEOUT_SEC}`)
+      const remote = `${target}:${shellQuote(remotePath)}`
+      if (direction === 'upload') list.push(localPath, remote)
+      else list.push(remote, localPath)
+      return list
     }
-    // Every transfer goes through the table, so a failure stays inspectable and
-    // a background copy can be polled instead of holding the turn open.
-    const record = transfers.start({ ...meta, agent: exec.agent }, (signal) =>
-      transport.transfer({
-        ...meta,
-        engine: args.engine,
-        verify: args.verify,
+
+    let result = await runChild(scpBin(), build(false), {
+      timeoutMs: args.timeoutMs,
+      signal: exec.signal,
+    })
+    if (
+      !result.timedOut &&
+      result.exitCode !== 0 &&
+      /subsystem request failed|sftp|protocol error/i.test(result.stderr || '')
+    ) {
+      const legacy = await runChild(scpBin(), build(true), {
         timeoutMs: args.timeoutMs,
-        signal,
-      }),
-    )
-    if (args.background === true) {
-      return { ...transfers.get(record.id, exec.agent), background: true }
+        signal: exec.signal,
+      })
+      if (legacy.exitCode === 0) result = legacy
     }
-    return transfers.wait(record)
+
+    if (result.spawnError) {
+      const hint = missingBinaryHint(result.spawnError)
+      throw new Error(
+        hint ||
+          `无法启动 scp：${result.spawnError.message}。若本机只有 sftp，可用 ssh_exec 跑 base64 传输。`,
+      )
+    }
+
+    const stderr = normalizeTerminal(result.stderr).trim()
+    if (result.exitCode !== 0) {
+      throw new Error(
+        `${direction === 'upload' ? '上传' : '下载'}失败（exit ${result.exitCode ?? '?'}）${stderr ? `：\n${stderr}` : '。'}${authHint(stderr)}`,
+      )
+    }
+
+    return {
+      direction,
+      host,
+      target,
+      localPath,
+      remotePath,
+      recursive,
+
+      output: stderr,
+    }
+  }
+
+  function textOf(parts) {
+    return parts.filter(Boolean).join('\n')
   }
 
   ctx.tools.register(
@@ -371,6 +673,7 @@ export function apply(ctx) {
         user: { type: 'string', description: 'SSH user; omit when host already contains user@.' },
         port: { type: 'number', description: 'SSH port; default from ~/.ssh/config or 22.' },
         identity: { type: 'string', description: 'Private key file path passed as -i.' },
+
       },
       output: {
         schema: { type: 'object', additionalProperties: true },
@@ -427,6 +730,7 @@ export function apply(ctx) {
         sessionId: { type: 'string', required: true, description: 'Session id from ssh_open.' },
         input: { type: 'string', description: 'Text written to the remote terminal; a newline is appended unless newline=false.' },
         newline: { type: 'boolean', description: 'Append a newline, default true.' },
+
         signal: {
           type: 'string',
           enum: ['interrupt', 'eof', 'terminate'],
@@ -670,7 +974,7 @@ export function apply(ctx) {
     defineTool({
       name: 'ssh_transfer',
       description:
-        'Upload a local file/directory to a remote host or download one back, then verify it. Engine auto prefers scp for files and rsync for recursive directories, falling back through rsync/scp/base64 when an engine is unavailable. Verification compares SHA-256 on both sides for a file and the file count for a directory; a mismatch fails the call. Local paths are restricted to the session workspace unless the mode is danger-full-access. Set background=true for a large copy: it returns a taskId for remote_transfers instead of blocking the turn.',
+        'Upload a local file to a remote host or download a remote file over SCP/SFTP. Local paths are restricted to the session workspace unless the mode is danger-full-access. Use recursive=true for directories. Host can be a ~/.ssh/config alias or user@host.',
       parameters: {
         direction: {
           type: 'string',
@@ -685,42 +989,19 @@ export function apply(ctx) {
         port: { type: 'number', description: 'SSH port.' },
         identity: { type: 'string', description: 'Private key file path passed as -i.' },
         recursive: { type: 'boolean', description: 'Transfer directories recursively.' },
-        engine: {
-          type: 'string',
-          enum: ['auto', 'scp', 'rsync', 'base64'],
-          description:
-            'auto (default) = scp for files, rsync for directories, with fallback; base64 is a last resort that works when scp/rsync are missing locally (single files only, <=32MB).',
-        },
-        verify: {
-          type: 'boolean',
-          description:
-            'Verify after transfer (default true). Auto mode records ok=null instead of failing when the far side cannot hash; pass false to skip.',
-        },
-        background: { type: 'boolean', description: 'Return immediately with a taskId; poll it with remote_transfers.' },
         timeoutMs: { type: 'number', description: 'Timeout in ms, default 120000, max 900000.' },
       },
       output: {
         schema: { type: 'object', additionalProperties: true },
         render: (_args, value) => {
           const verb = value?.direction === 'download' ? '下载' : '上传'
-          const arrow =
-            value?.direction === 'download'
-              ? `${value?.target}:${value?.remotePath} → ${value?.localPath}`
-              : `${value?.localPath} → ${value?.target}:${value?.remotePath}`
-          const head = value?.background
-            ? `${verb}已在后台开始（${value?.taskId}，engine=${value?.engine}）`
-            : `${verb}完成（engine=${value?.engine}）：${arrow}`
-          const verify = value?.verify
-          const check =
-            verify === null || verify === undefined
-              ? ''
-              : verify.ok === true
-                ? `\n校验通过（${verify.mode}${verify.via ? `/${verify.via}` : ''}）`
-                : verify.ok === false
-                  ? `\n校验失败（${verify.mode}）：本地 ${verify.local ?? verify.localFiles} ≠ 远端 ${verify.remote ?? verify.remoteFiles}`
-                  : `\n未校验：${verify.reason || '未知原因'}`
-          const body = value?.output ? `\n${value.output}` : ''
-          return [{ type: 'text', text: `${head}${check}${body}` }]
+          const arrow = value?.direction === 'download' ? `${value?.target}:${value?.remotePath} → ${value?.localPath}` : `${value?.localPath} → ${value?.target}:${value?.remotePath}`
+          return [
+            {
+              type: 'text',
+              text: `${verb}完成：${arrow}${value?.output ? `\n${value.output}` : ''}`,
+            },
+          ]
         },
         presentationMeta: (_args, value) => ({
           kind: 'ssh_transfer',
@@ -729,108 +1010,25 @@ export function apply(ctx) {
           target: value?.target ?? null,
           localPath: value?.localPath ?? null,
           remotePath: value?.remotePath ?? null,
-          engine: value?.engine ?? null,
-          bytes: value?.bytes ?? null,
-          taskId: value?.taskId ?? null,
-          status: value?.status ?? null,
-          verifyOk: value?.verify?.ok ?? null,
         }),
       },
       async execute(args, exec) {
         return transfer(exec, args)
       },
       presentCall(args) {
-        const verb = args.direction === 'download' ? 'SSH 下载' : 'SSH 上传'
         return {
           card: 'generic',
           kind: 'ssh_transfer',
-          title: args.background ? `${verb}（后台）` : verb,
+          title: args.direction === 'download' ? 'SSH 下载' : 'SSH 上传',
           rawInput: { host: args.host, localPath: args.localPath, remotePath: args.remotePath },
         }
       },
       presentResult(_args, value) {
-        const verb = value?.direction === 'download' ? '下载' : '上传'
-        const state = value?.background ? '已开始' : '完成'
         return {
           card: 'generic',
-          title: `SSH ${verb}${state}${value?.engine ? ` · ${value.engine}` : ''}`,
+          title: `SSH ${value?.direction === 'download' ? '下载' : '上传'}完成`,
           content: `${value?.localPath} ↔ ${value?.target}:${value?.remotePath}`,
         }
-      },
-    }),
-  )
-
-  ctx.tools.register(
-    defineTool({
-      name: 'remote_transfers',
-      description:
-        'Inspect or cancel transfer tasks started by ssh_transfer. action="list" shows recent transfers with status, engine, bytes and verification result; action="get" shows one task; action="cancel" aborts a running background transfer. Use this instead of re-running a transfer when you only need to know whether it finished.',
-      parameters: {
-        action: {
-          type: 'string',
-          enum: ['list', 'get', 'cancel'],
-          description: 'list = recent tasks (default); get = one task by taskId; cancel = abort a running task.',
-        },
-        taskId: { type: 'string', description: 'Task id such as xfer3, from ssh_transfer or list.' },
-      },
-      output: {
-        schema: { type: 'object', additionalProperties: true },
-        render: (_args, value) => {
-          if (value?.task) {
-            const task = value.task
-            const verify = task.verify
-              ? task.verify.ok === true
-                ? '校验通过'
-                : task.verify.ok === false
-                  ? '校验失败'
-                  : `未校验（${task.verify.reason || '未知'}）`
-              : '未校验'
-            return [
-              {
-                type: 'text',
-                text: `${task.taskId} · ${task.status} · ${task.engine || '?'} · ${task.direction === 'download' ? '下载' : '上传'} ${task.localPath} ↔ ${task.target}:${task.remotePath}\n${verify}${task.error ? `\n错误：${task.error}` : ''}${task.output ? `\n${task.output}` : ''}`,
-              },
-            ]
-          }
-          const tasks = Array.isArray(value?.tasks) ? value.tasks : []
-          if (!tasks.length) return [{ type: 'text', text: '还没有传输任务。' }]
-          const lines = tasks.map(
-            (task) =>
-              `${task.taskId} · ${task.status} · ${task.engine || '?'} · ${task.direction === 'download' ? '下载' : '上传'} ${task.target}:${task.remotePath}${task.verify ? ` · 校验${task.verify.ok === true ? '通过' : task.verify.ok === false ? '失败' : '不可用'}` : ''}${task.error ? ` · ${task.error}` : ''}`,
-          )
-          return [{ type: 'text', text: lines.join('\n') }]
-        },
-        presentationMeta: (_args, value) => ({
-          kind: 'remote_transfers',
-          action: value?.action ?? 'list',
-          count: Array.isArray(value?.tasks) ? value.tasks.length : value?.task ? 1 : 0,
-        }),
-      },
-      async execute(args, exec) {
-        const action = String(args?.action || 'list')
-        if (action === 'list') return { action, tasks: transfers.list(exec.agent) }
-        const taskId = String(args?.taskId || '').trim()
-        if (!taskId) throw new Error('需要 taskId：先用 action="list" 看有哪些传输任务。')
-        if (action === 'cancel') {
-          const task = await transfers.cancel(taskId, exec.agent)
-          if (!task) throw new Error(`没有找到传输任务 ${taskId}。`)
-          return { action, task }
-        }
-        const task = transfers.get(taskId, exec.agent)
-        if (!task) throw new Error(`没有找到传输任务 ${taskId}。`)
-        return { action, task }
-      },
-      presentCall(args) {
-        return {
-          card: 'generic',
-          kind: 'remote_transfers',
-          title: args.action === 'cancel' ? '取消传输' : '传输任务',
-          rawInput: { action: args.action, taskId: args.taskId },
-        }
-      },
-      presentResult(_args, value) {
-        const count = Array.isArray(value?.tasks) ? value.tasks.length : value?.task ? 1 : 0
-        return { card: 'generic', title: '传输任务', content: `${count} 条记录` }
       },
     }),
   )

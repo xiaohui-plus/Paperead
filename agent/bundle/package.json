@@ -9,11 +9,7 @@
     "./tools": "./lib/tools.js",
     "./web-fetch": "./lib/web-fetch.js",
     "./web-search": "./lib/web-search.js",
-    "./ssh": "./lib/ssh.js",
-    "./targets": "./lib/targets.js",
-    "./jobs": "./lib/scheduler.js",
-    "./mcp-hub": "./lib/mcp-hub.js",
-    "./transport": "./lib/transport.js"
+    "./ssh": "./lib/ssh.js"
   },
   "dsh": {
     "bundle": {

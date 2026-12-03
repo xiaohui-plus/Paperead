@@ -201,7 +201,17 @@ export function DualReader({
       align()
     }
 
-    watcher = new MutationObserver(bind)
+    // pdf.js 渲染文本层时会持续插入节点，若直接以 bind 作回调会在渲染期被高频调用
+    // （每个批次都做两次 querySelector）。这里用 rAF 合并到每帧一次，降低重复查询与重绑定。
+    let bindFrame = 0
+    const scheduleBind = () => {
+      if (bindFrame) return
+      bindFrame = window.requestAnimationFrame(() => {
+        bindFrame = 0
+        bind()
+      })
+    }
+    watcher = new MutationObserver(scheduleBind)
     watcher.observe(root, { childList: true, subtree: true })
     bind()
 
@@ -211,6 +221,7 @@ export function DualReader({
       if (frameLeft) window.cancelAnimationFrame(frameLeft)
       if (frameRight) window.cancelAnimationFrame(frameRight)
       if (alignFrame) window.cancelAnimationFrame(alignFrame)
+      if (bindFrame) window.cancelAnimationFrame(bindFrame)
       timers.forEach((id) => window.clearTimeout(id))
       if (boundLeft) boundLeft.removeEventListener('scroll', onLeft)
       if (boundRight) boundRight.removeEventListener('scroll', onRight)

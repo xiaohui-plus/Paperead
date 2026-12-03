@@ -1,3 +1,5 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
+
 import { defineTool } from '@deepseek-ai/dsh-tools'
 
 export const name = 'research-tools'
@@ -5,6 +7,19 @@ export const inject = ['tools', 'sandboxPolicy']
 
 const DEFAULT_BASE = 'http://127.0.0.1:8010'
 const MAX_TEXT = 70000
+
+// 研究工具的统一执行上下文：把 exec.signal 带到 HTTP 桥上，让工具超时和
+// 用户取消能真正中断在途请求，而不是等 Python 侧慢慢返回。
+const callContext = new AsyncLocalStorage()
+
+function researchTool(definition) {
+  const execute = definition.execute
+  // 默认单次调用 3 分钟；检索/导入/导出等长任务在工具定义里单独覆盖。
+  definition.timeoutMs ??= 180000
+  definition.execute = (args, exec) =>
+    callContext.run({ signal: exec?.signal }, () => execute(args, exec))
+  return defineTool(definition)
+}
 
 function asText(value) {
   const text = typeof value === 'string' ? value : JSON.stringify(value, null, 2)
@@ -54,6 +69,8 @@ export function apply(ctx, config = {}) {
       }
     }
     const init = { headers: token ? { 'x-internal-token': token } : {} }
+    const signal = callContext.getStore()?.signal
+    if (signal) init.signal = signal
     if (options.method && options.method !== 'GET') {
       init.method = options.method
       init.headers['content-type'] = 'application/json'
@@ -83,7 +100,7 @@ export function apply(ctx, config = {}) {
   }
 
   ctx.tools.register(
-    defineTool({
+    researchTool({
       name: 'library_search',
       description:
         'Search the user local paper library (titles, abstracts and parsed full text). Results are reranked by concept coverage, field hits and evidence quality, and each result carries the best page plus up to three matching pages, so you can cite a page without a separate lookup. The library is mostly English papers, so prefer short English keywords (e.g. "diffusion", "dual-target"); Chinese queries usually return nothing.',
@@ -159,7 +176,7 @@ export function apply(ctx, config = {}) {
   )
 
   ctx.tools.register(
-    defineTool({
+    researchTool({
       name: 'citation_check',
       description:
         'Audit a markdown review draft against the target review standard. Returns page-level citation ratio, unresolved paperIds, out-of-range pages, uncited claims, per-section source coverage, low-overlap citations, plus standard.gaps / standard.actions describing what is still missing (sections, evidence, citations) versus a full review. Run it after drafting, fetch whatever standard.actions asks for, revise, then run it again until standard.passed is true (max 3 rounds).',
@@ -232,7 +249,7 @@ export function apply(ctx, config = {}) {
   )
 
   ctx.tools.register(
-    defineTool({
+    researchTool({
 
       name: 'paper_read',
       description:
@@ -298,8 +315,9 @@ export function apply(ctx, config = {}) {
   )
 
   ctx.tools.register(
-    defineTool({
+    researchTool({
       name: 'academic_search',
+      timeoutMs: 300000,
       description:
         'Search external scholarly databases (arXiv, PubMed, OpenAlex, Europe PMC, preprints, Semantic Scholar, CORE) and return a batch of results WITH ABSTRACTS for screening. Defaults to abstractOnly=true, so records without abstracts are filtered out. Use 40-60 results per batch, and run several batches with different keywords to cover a topic broadly; only use paper_import when the user explicitly asks to read full text.',
       parameters: {
@@ -370,8 +388,9 @@ export function apply(ctx, config = {}) {
   )
 
   ctx.tools.register(
-    defineTool({
+    researchTool({
       name: 'paper_import',
+      timeoutMs: 900000,
       description:
         'Download the open-access PDF of one academic_search result into the local library, and also copy it into the current project workspace so the user can see the file in the project folder. The default subfolder is "papers/"; pass folder only when the user explicitly asks for another subfolder INSIDE the opened project folder (absolute paths and paths escaping it are rejected). Pass the paper id exactly as returned. Prefer using abstracts from academic_search first; only import when full text is needed.',
       parameters: {
@@ -431,7 +450,7 @@ export function apply(ctx, config = {}) {
   )
 
   ctx.tools.register(
-    defineTool({
+    researchTool({
       name: 'project_read',
       description:
         'Read the current research project context: name, kind, research question, instructions, project files, artifacts and recent sessions. Call it before planning or writing so you use the real project instead of guessing.',
@@ -469,7 +488,7 @@ export function apply(ctx, config = {}) {
   )
 
   ctx.tools.register(
-    defineTool({
+    researchTool({
       name: 'project_update',
       description:
         'Update the current research project profile: name, description, main research question, standing instructions or writing template. This does not write files; use write/edit for workspace files and artifact_write for deliverables.',
@@ -514,7 +533,7 @@ export function apply(ctx, config = {}) {
   )
 
   ctx.tools.register(
-    defineTool({
+    researchTool({
       name: 'artifact_write',
       description:
         'Save a versioned deliverable (review draft, report, deck outline, notes) into the current project artifacts. Same title/filename revises the existing artifact and bumps its version; the file is visible in the product artifact list. Use write for ordinary workspace files.',
@@ -577,7 +596,7 @@ export function apply(ctx, config = {}) {
   )
 
   ctx.tools.register(
-    defineTool({
+    researchTool({
 
       name: 'docx_read',
       description:
@@ -632,8 +651,9 @@ export function apply(ctx, config = {}) {
   )
 
   ctx.tools.register(
-    defineTool({
+    researchTool({
       name: 'docx_edit',
+      timeoutMs: 300000,
       description:
         'Edit a Word (.docx) in place while keeping its existing styles. Call docx_read first and pass paragraph/table index values from that result; inside one call every paragraph index still refers to the original paragraph list even if you also insert or delete. operations is a JSON array, each item is one of: ' +
         'TEXT: {"op":"replace","find":"旧文字","replace":"新文字"}; {"op":"set_paragraph","index":3,"text":"整段新文字"}; {"op":"insert_paragraph","after":3,"text":"新段落","style":"Heading 2"}; {"op":"delete_paragraph","index":3}; {"op":"append_paragraph","text":"...","style":"Normal"}; ' +
@@ -719,7 +739,7 @@ export function apply(ctx, config = {}) {
   )
 
   ctx.tools.register(
-    defineTool({
+    researchTool({
       name: 'artifact_read',
       description:
         'List the artifacts of the current project (reports, decks, notes), or read one artifact by id when artifactId is given.',
@@ -765,7 +785,7 @@ export function apply(ctx, config = {}) {
   )
 
   ctx.tools.register(
-    defineTool({
+    researchTool({
       name: 'library_tag',
       description:
         'List local library papers with their tags, or tag one paper. Pass paperId + tags to tag; omit both to list papers so you can deduplicate and cluster them.',
@@ -823,8 +843,9 @@ export function apply(ctx, config = {}) {
   )
 
   ctx.tools.register(
-    defineTool({
+    researchTool({
       name: 'export_document',
+      timeoutMs: 900000,
       description:
         'Export a project document: DOCX (pandoc), BibTeX, LaTeX (.tex), PDF (compile .tex with the local TeX engine) or PPTX (16:9 slide deck). Use format=latex to turn a markdown draft into a compilable .tex (Chinese defaults to ctexart), format=pdf to compile an existing .tex or a markdown draft into PDF, and format=pptx with deck to build a real .pptx for group meetings. Always writes real files into the project tree; never claim a file exists without this tool.',
       parameters: {
@@ -984,7 +1005,7 @@ export function apply(ctx, config = {}) {
   )
 
   ctx.tools.register(
-    defineTool({
+    researchTool({
       name: 'notes_search',
       description:
         'Search the in-app notes square (external paper notes grouped by conference/field). Returns note titles, docs/ paths, conference/field labels and a Chinese summary. Use it for note-based background, then notes_read on a promising path. Notes are third-party content under CC BY-NC-SA 4.0: cite the note path and conference.',
@@ -1054,7 +1075,7 @@ export function apply(ctx, config = {}) {
   )
 
   ctx.tools.register(
-    defineTool({
+    researchTool({
       name: 'notes_read',
       description:
         'Read one note from the notes square by its docs/ path (from notes_search). Returns the note as Markdown, capped for context. Prefer this over re-searching when you need the method or experiment section.',
@@ -1100,7 +1121,7 @@ export function apply(ctx, config = {}) {
   )
 
   ctx.tools.register(
-    defineTool({
+    researchTool({
       name: 'echo',
       description:
         'Echo the given text back verbatim. Used by the Paperead research host spike to prove the tool pipeline and card projection.',

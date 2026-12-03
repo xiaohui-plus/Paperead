@@ -141,20 +141,52 @@ def engine_home() -> Path | None:
     return None
 
 
+def engine_cache_home(home: Path | None = None) -> Path:
+    """引擎进程的「用户主目录」。
+
+    BabelDOC 0.7.1 的 ``const.py`` 把缓存固定写成 ``Path.home()/.cache/babeldoc``，
+    完全不读 ``BABELDOC_CACHE_DIR``。Windows 上用户主目录可能被 ACL 限制为只读，
+    sqlite 建不了 ``-wal/-shm`` 时会在模块导入期直接 ``unable to open database file``
+    退出。因此给引擎一个数据目录内的可写 home，子进程用 ``USERPROFILE`` / ``HOME``
+    指过去，缓存与数据库都落在数据目录里。
+    """
+    resolved = home if home is not None else engine_home()
+    root = resolved.parent if resolved is not None else engine_root()
+    return root / "home"
+
+
 def cache_dir(home: Path | None = None) -> Path:
-    """BabelDOC 的模型/字体缓存目录（首启下载一次，之后离线可用）。"""
+    """BabelDOC 实际使用的缓存目录（= 引擎 home 下的 ``.cache/babeldoc``）。"""
     env = os.environ.get("BABELDOC_CACHE_DIR", "").strip()
     if env:
         return Path(env).expanduser()
-    home = home or engine_home()
-    if home is not None:
-        sibling = home.parent / "cache"
-        if sibling.is_dir():
-            return sibling
-    dev = _repo_root().parent / ".refs" / "spike" / "cache"
-    if dev.is_dir():
-        return dev
-    return (home.parent if home is not None else engine_root()) / "cache"
+    return engine_cache_home(home) / ".cache" / "babeldoc"
+
+
+def _seed_engine_cache(target: Path) -> None:
+    """把旧版写在用户主目录里的模型/字体缓存搬进可写目录，避免首次重新下载。
+
+    只搬只读资源（``fonts`` / ``models`` / ``tiktoken``），不搬 ``cache.v1.db``：
+    旧库所在目录可能只读、也可能残留只读 WAL，目标目录里让 BabelDOC 重建即可。
+    """
+    legacy = Path.home() / ".cache" / "babeldoc"
+    if not legacy.is_dir():
+        return
+    try:
+        if legacy.resolve() == target.resolve():
+            return
+    except OSError:
+        pass
+    target.mkdir(parents=True, exist_ok=True)
+    for name in ("fonts", "models", "tiktoken"):
+        src = legacy / name
+        dst = target / name
+        if not src.is_dir() or dst.exists():
+            continue
+        try:
+            shutil.copytree(src, dst)
+        except OSError as exc:  # noqa: BLE001 - 迁移失败只影响首次下载速度
+            log.warning("迁移 BabelDOC 缓存 %s 失败（将重新下载）：%s", name, exc)
 
 
 def status() -> dict[str, Any]:
@@ -723,13 +755,26 @@ async def run(
 
     cache = cache_dir(home)
     cache.mkdir(parents=True, exist_ok=True)
+    # 迁移旧版缓存的模型/字体（一次性）；放线程里做，不阻塞事件循环。
+    await asyncio.to_thread(_seed_engine_cache, cache)
 
-    work_root = Path(tempfile.mkdtemp(prefix="paperead-babeldoc-"))
+    # 临时目录也放数据目录内：从 git-bash 启动的服务端会把 TEMP/TMP 继承成
+    # Windows 下并不存在的 /tmp，引擎写中间文件时会直接失败。
+    work_parent = cache.parent.parent / "work"
+    work_parent.mkdir(parents=True, exist_ok=True)
+    for old in work_parent.glob("paperead-babeldoc-*"):
+        try:
+            if time.time() - old.stat().st_mtime > 24 * 3600:
+                shutil.rmtree(old, ignore_errors=True)
+        except OSError:
+            pass
+    work_root = Path(tempfile.mkdtemp(prefix="paperead-babeldoc-", dir=str(work_parent)))
     out_dir = work_root / "out"
     work_dir = work_root / "work"
     out_dir.mkdir(parents=True, exist_ok=True)
     work_dir.mkdir(parents=True, exist_ok=True)
 
+    engine_user_home = engine_cache_home(home)
     env = {
         **os.environ,
         "PYTHONIOENCODING": "utf-8",
@@ -737,6 +782,12 @@ async def run(
         # 便携 Python 不该读用户目录里的 site-packages，避免版本串味。
         "PYTHONNOUSERSITE": "1",
         "BABELDOC_CACHE_DIR": str(cache),
+        # BabelDOC 只认 Path.home()：把 home 指到数据目录内的可写位置，
+        # 用户主目录只读时也不会再因 sqlite 建不了 WAL 而启动失败。
+        "USERPROFILE": str(engine_user_home),
+        "HOME": str(engine_user_home),
+        "TEMP": str(work_root),
+        "TMP": str(work_root),
     }
     key = str(cfg.get("api_key") or "")
     command = _build_command(launcher_cmd, pdf, out_dir, work_dir, cfg, qps=qps, pages=pages)

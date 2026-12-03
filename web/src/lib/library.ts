@@ -1270,9 +1270,12 @@ export type AnnotationColor = 'yellow' | 'green' | 'blue' | 'pink'
 
 /**
  * highlight：荧光笔，正文填色，进「批注」栏与「阅读重点」；
- * comment：批注，正文彩色下划线，进左侧「批注」栏。
+ * comment：批注，正文彩色线（下划线 / 波浪线），进左侧「批注」栏。
  */
 export type AnnotationKind = 'highlight' | 'comment'
+
+/** 批注线型：下划线与波浪线都属于批注，只改渲染样式。 */
+export type AnnotationLineStyle = 'underline' | 'wavy'
 
 /** 标注在另一侧文本上的对应片段（原文 ↔ 译文）。 */
 export interface AnnotationPair {
@@ -1300,6 +1303,8 @@ export interface Annotation {
   color: AnnotationColor
   note: string
   kind: AnnotationKind
+  /** 批注线型；旧数据 / 荧光笔为空时按普通下划线处理 */
+  line_style?: AnnotationLineStyle | null
   /** 另一侧（原文 / 译文）的对应片段；没译文或旧数据时为空 */
   pair?: AnnotationPair | null
   /** 原版 PDF 标注的页码（1 起）；重排段落标注为空 */
@@ -1329,6 +1334,7 @@ export async function addAnnotation(
     quote: string
     color: AnnotationColor
     kind?: AnnotationKind
+    line_style?: AnnotationLineStyle | null
     note?: string
     pair?: AnnotationPair | null
     page?: number
@@ -1352,6 +1358,8 @@ export async function updateAnnotation(
     start?: number
     end?: number
     pair?: AnnotationPair
+    /** 批注线型：下划线 / 波浪线（仅批注有效） */
+    line_style?: AnnotationLineStyle | null
   },
 ): Promise<Annotation> {
   return jsonFetch(`/api/papers/${paperId}/annotations/${annotationId}`, {

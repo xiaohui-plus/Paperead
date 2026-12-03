@@ -3,6 +3,7 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  type CSSProperties,
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
@@ -12,6 +13,7 @@ import type {
   Annotation,
   AnnotationColor,
   AnnotationKind,
+  AnnotationLineStyle,
   AnnotationPair,
   HighlightCategory,
   PdfRect,
@@ -30,10 +32,14 @@ import { canRunLocally, serverReachable } from '../lib/connectivity'
 import { streamLocalChat } from '../lib/localLlm'
 import {
   IconChat,
-  IconComment,
+  IconChevronDown,
+
+  IconHand,
   IconHighlighter,
   IconPin,
   IconTranslate,
+  IconUnderline,
+  IconWavy,
 } from './icons'
 import { MathText } from './MathText'
 
@@ -63,6 +69,8 @@ export interface AnnotationActions {
     quote: string
     color: AnnotationColor
     kind: AnnotationKind
+    /** 批注线型：下划线 / 波浪线；荧光笔为空 */
+    line_style?: AnnotationLineStyle | null
     pair?: AnnotationPair | null
     /** 原版 PDF 标注：页码 + 页内归一化矩形 */
     page?: number
@@ -72,7 +80,12 @@ export interface AnnotationActions {
   }) => Promise<Annotation | void>
   update: (
     id: string,
-    patch: { color?: AnnotationColor; note?: string; pair?: AnnotationPair },
+    patch: {
+      color?: AnnotationColor
+      note?: string
+      pair?: AnnotationPair
+      line_style?: AnnotationLineStyle | null
+    },
   ) => Promise<void>
   remove: (id: string) => Promise<void>
 }
@@ -363,6 +376,7 @@ export function RichText({
       const annotation = span.annotation
       const spanText = text.slice(span.start, span.end)
       const isComment = annotation.kind === 'comment'
+      const isWavy = isComment && annotation.line_style === 'wavy'
       const isMirror = Boolean(span.mirror)
       const ownLabel = annotation.source === 'en' ? '原文' : '译文'
       const title = isMirror
@@ -398,7 +412,7 @@ export function RichText({
         isComment ? (
           <span
             key={`h${span.start}`}
-            className={`cm cm-${annotation.color}${isMirror ? ' cm-pair' : ''}`}
+            className={`cm cm-${annotation.color}${isWavy ? ' cm-wavy' : ''}${isMirror ? ' cm-pair' : ''}`}
             data-aid={annotation.id}
             data-pair={isMirror ? '1' : undefined}
             title={title}
@@ -495,7 +509,7 @@ function clampPosition(value: number, min: number, max: number): number {
 }
 
 /** 可交互/可选中区域不参与拖动，避免抢掉点击、输入与复制译文。 */
-const DRAG_IGNORE = 'button, a, input, textarea, select, .hl-translate-text'
+const DRAG_IGNORE = 'button, a, input, textarea, select, .hl-translate-text, .hl-translate-resize'
 
 /**
  * 浮层拖动：与划词工具条同一套规则（4px 阈值、zoom 换算、视口钳制、拖完抑制 click）。
@@ -644,10 +658,12 @@ export interface PinnedTranslate {
   id: string
   value: string
   target: string
-  /** 固定时的卡片位置与宽度（布局坐标，视口基准） */
+  /** 固定时的卡片位置与宽度（布局坐标，视口基准；宽度为缩放前基准值） */
   left: number
   top: number
   width: number
+  /** 用户调整过高度时的基准高度（缩放前） */
+  height?: number
 }
 
 const TOOLBAR_HEIGHT = 38
@@ -686,7 +702,8 @@ function findScrollContainer(
   return null
 }
 
-/** 划词后浮在选区上方的工具条：荧光笔 / 批注 / 翻译，有提问入口时再多一个「提问」。 */
+/** 划词后浮在选区上方的工具条：荧光笔 / 划线 / 波浪线 / 翻译，有提问入口时再多一个「提问」。
+ *  划线与波浪线都属于批注（kind = comment），只是线型不同。 */
 export function SelectionToolbar({
   rect,
   text,
@@ -694,17 +711,20 @@ export function SelectionToolbar({
   onComment,
   onAsk,
   onPinCard,
+  pageZoom = 1,
   onClose,
 }: {
   rect: DOMRect
   /** 选中的原文；有值时提供划词翻译 */
   text?: string
   onPick: (color: AnnotationColor) => void
-  onComment: (color: AnnotationColor) => void
+  onComment: (color: AnnotationColor, lineStyle: AnnotationLineStyle) => void
   /** 把选中的文字作为引用带到左侧问答面板 */
   onAsk?: () => void
   /** 固定翻译卡片：卡片交给视图层保存，工具条随即收起，可继续选下一段 */
   onPinCard?: (card: Omit<PinnedTranslate, 'id'>) => void
+  /** 当前 PDF 页面放大倍率：翻译卡片整体尺寸随之缩放 */
+  pageZoom?: number
   onClose: () => void
 }) {
   useEffect(() => {
@@ -734,14 +754,18 @@ export function SelectionToolbar({
     return () => document.removeEventListener('keydown', onKey)
   }, [translation.status, onClose])
 
-  const apply = (kind: 'highlight' | 'comment', color: AnnotationColor) => {
+  const apply = (
+    kind: 'highlight' | 'comment',
+    color: AnnotationColor,
+    lineStyle: AnnotationLineStyle = 'underline',
+  ) => {
     rememberAnnotationColor(kind, color)
     if (kind === 'highlight') {
       setHlColor(color)
       onPick(color)
     } else {
       setCmColor(color)
-      onComment(color)
+      onComment(color, lineStyle)
     }
   }
 
@@ -966,11 +990,18 @@ export function SelectionToolbar({
           onChoose={(color) => apply('highlight', color)}
         />
         <ToolAction
-          icon={<IconComment />}
-          label="批注"
+          icon={<IconUnderline />}
+          label="划线批注"
           color={cmColor}
-          onUse={() => apply('comment', cmColor)}
-          onChoose={(color) => apply('comment', color)}
+          onUse={() => apply('comment', cmColor, 'underline')}
+          onChoose={(color) => apply('comment', color, 'underline')}
+        />
+        <ToolAction
+          icon={<IconWavy />}
+          label="波浪线批注"
+          color={cmColor}
+          onUse={() => apply('comment', cmColor, 'wavy')}
+          onChoose={(color) => apply('comment', color, 'wavy')}
         />
         {text && (
           <button
@@ -1003,6 +1034,7 @@ export function SelectionToolbar({
           target={targetName}
           resetKey={rectKey}
           pinned={false}
+          pageZoom={pageZoom}
           onPin={
             onPinCard
               ? (pos) => {
@@ -1012,6 +1044,7 @@ export function SelectionToolbar({
                     left: pos.left,
                     top: pos.top,
                     width: pos.width,
+                    height: pos.height,
                   })
                   // 固定即把卡片交给视图层：当前工具条收起，可直接划下一段
                   setTranslation({ status: 'idle' })
@@ -1030,7 +1063,138 @@ export function SelectionToolbar({
   )
 }
 
-/** 划词翻译结果卡片：刻意用统一浅底 + 细线，颜色只落在语言标签与操作文字上。 */
+export type PdfMarkTool = 'highlight' | 'underline' | 'wavy'
+export type PdfTool = 'hand' | PdfMarkTool
+
+const PDF_TOOLS: { key: PdfTool; label: string }[] = [
+  { key: 'hand', label: '手型工具：按住页面拖动平移' },
+  { key: 'highlight', label: '高亮：选中文字直接完成高亮' },
+  { key: 'underline', label: '下划线批注：选中文字直接添加下划线' },
+  { key: 'wavy', label: '波浪线批注：选中文字直接添加波浪线' },
+]
+
+/**
+ * PDF 页右键工具条（类似常见 PDF 阅读器）。
+ *
+ * 只负责选工具：手型工具交给外层切换平移；高亮 / 下划线 / 波浪线进入
+ * 「标注模式」，之后在页面上选中文字就直接落标注，不再弹划词浮层。
+ */
+export function PdfToolPalette({
+  point,
+  activeTool,
+  onPick,
+  onClose,
+}: {
+  /** 右键时的视口坐标（getBoundingClientRect 坐标系） */
+  point: { x: number; y: number }
+  activeTool: PdfTool | null
+  onPick: (tool: PdfTool) => void
+  onClose: () => void
+}) {
+  const ref = useRef<HTMLDivElement>(null)
+  const [width, setWidth] = useState(0)
+  useLayoutEffect(() => {
+    const el = ref.current
+    if (!el) return
+    const next = el.offsetWidth
+    setWidth((prev) => (prev === next ? prev : next))
+  })
+
+  const zoom = uiZoom()
+  const pad = VIEWPORT_PAD / zoom
+  const left = clampPosition(
+    point.x / zoom - width / 2,
+    pad,
+    Math.max(pad, window.innerWidth / zoom - width - pad),
+  )
+  const below = point.y / zoom + 8 / zoom
+  const maxTop = window.innerHeight / zoom - TOOLBAR_HEIGHT - pad
+  const top =
+    below <= maxTop
+      ? below
+      : clampPosition(
+          point.y / zoom - TOOLBAR_HEIGHT - 8 / zoom,
+          pad,
+          Math.max(pad, maxTop),
+        )
+
+  const closeRef = useRef(onClose)
+  closeRef.current = onClose
+  useEffect(() => {
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as HTMLElement
+      if (!target.closest('.pdf-tool-palette')) closeRef.current()
+    }
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') closeRef.current()
+    }
+    document.addEventListener('pointerdown', onPointerDown)
+    document.addEventListener('keydown', onKey)
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown)
+      document.removeEventListener('keydown', onKey)
+    }
+  }, [])
+
+  useEffect(() => {
+    const scroller = findScrollContainer(ref.current, { x: point.x, y: point.y })
+    if (!scroller) return
+    const start = scroller.scrollTop
+    const onScroll = () => {
+      if (Math.abs(scroller.scrollTop - start) > 24) closeRef.current()
+    }
+    scroller.addEventListener('scroll', onScroll, { passive: true })
+    return () => scroller.removeEventListener('scroll', onScroll)
+  }, [point.x, point.y])
+
+  const hlColor = lastAnnotationColor('highlight')
+  const cmColor = lastAnnotationColor('comment')
+
+  return (
+    <div
+      ref={ref}
+      className="hl-toolbar pdf-tool-palette"
+      style={{ left, top }}
+      onPointerDown={(event) => event.stopPropagation()}
+      onContextMenu={(event) => {
+        event.preventDefault()
+        event.stopPropagation()
+      }}
+    >
+      {PDF_TOOLS.map((tool) => {
+        const active = activeTool === tool.key
+        const color = tool.key === 'highlight' ? hlColor : cmColor
+        return (
+          <button
+            key={tool.key}
+            type="button"
+            className="hl-tool-btn pdf-tool-btn"
+            data-active={active}
+            aria-pressed={active}
+            title={tool.label}
+            aria-label={tool.label}
+            onClick={() => onPick(tool.key)}
+          >
+            {tool.key === 'hand' ? (
+              <IconHand />
+            ) : tool.key === 'highlight' ? (
+              <IconHighlighter />
+            ) : tool.key === 'underline' ? (
+              <IconUnderline />
+            ) : (
+              <IconWavy />
+            )}
+            {tool.key !== 'hand' && (
+              <span className={`hl-tool-current hl-${color}`} aria-hidden />
+            )}
+          </button>
+        )
+      })}
+    </div>
+  )
+}
+
+/** 划词翻译结果卡片：统一浅底 + 细线；可折叠成小告示牌、可调整大小，并随 PDF 缩放。 */
 export function TranslateCard({
   anchor,
   fixedPosition,
@@ -1038,6 +1202,7 @@ export function TranslateCard({
   target,
   resetKey,
   pinned,
+  pageZoom = 1,
   onPin,
   onTogglePin,
   onClose,
@@ -1045,47 +1210,85 @@ export function TranslateCard({
 }: {
   /** 工具条当前所在位置：卡片默认贴在工具条下方，工具条拖动后跟随 */
   anchor: { left: number; top: number; width: number }
-  /** 已固定卡片由视图层指定位置（固定瞬间的卡片坐标） */
-  fixedPosition?: { left: number; top: number; width: number }
+  /** 已固定卡片由视图层指定位置（固定瞬间的卡片基准坐标） */
+  fixedPosition?: { left: number; top: number; width: number; height?: number }
   state: TranslateState
   target: string
   /** 选区变化时丢弃手动拖到的位置 */
   resetKey?: string
   /** 固定到 PDF 内容：卡片停在此处，随页面滚动上移；不再自动消失 */
   pinned: boolean
-  /** 非固定卡片：点击图钉交给视图层保存 */
-  onPin?: (pos: { left: number; top: number; width: number }) => void
+  /** 当前 PDF 页面放大倍率：卡片整体尺寸随之缩放 */
+  pageZoom?: number
+  /** 非固定卡片：点击图钉交给视图层保存（宽度/高度为缩放前基准值） */
+  onPin?: (pos: { left: number; top: number; width: number; height?: number }) => void
   /** 已固定卡片取消固定 */
   onTogglePin?: (next: boolean) => void
   onClose: () => void
   onRetry?: () => void
 }) {
   const [copied, setCopied] = useState(false)
+  const [collapsed, setCollapsed] = useState(false)
+  // 用户拖右下角调整过的尺寸；存的是「缩放前」的基准值，论文放大缩小时按比例跟随
+  const [customSize, setCustomSize] = useState<{ width: number; height?: number } | null>(null)
+  const [resizing, setResizing] = useState(false)
+  const resizeRef = useRef<{
+    pointerId: number
+    startX: number
+    startY: number
+    startWidth: number
+    startHeight: number
+  } | null>(null)
+
   const zoom = uiZoom()
-  const width =
-    fixedPosition?.width ??
-    Math.min(328, window.innerWidth / zoom - (VIEWPORT_PAD * 2) / zoom)
+  const pageScale = Number.isFinite(pageZoom)
+    ? Math.min(2.2, Math.max(1, pageZoom))
+    : 1
   const pad = VIEWPORT_PAD / zoom
+  const viewportWidth = window.innerWidth / zoom
+  const viewportHeight = window.innerHeight / zoom
+  const maxWidth = Math.max(208, viewportWidth - pad * 2)
+  const baseWidth =
+    customSize?.width ?? fixedPosition?.width ?? Math.min(328, maxWidth)
+  const width = collapsed
+    ? Math.min(46 * pageScale, maxWidth)
+    : Math.max(208, Math.min(baseWidth * pageScale, maxWidth))
+  const baseHeight = customSize?.height ?? fixedPosition?.height
+  const height =
+    collapsed || !baseHeight
+      ? undefined
+      : Math.max(120, Math.min(baseHeight * pageScale, viewportHeight - pad * 2))
+  // 标题/操作区约占 96px，其余留给译文；高度不定时沿用旧的最大高度口径
+  const textMaxHeight = height
+    ? Math.max(56, height - 96)
+    : Math.max(120, 220 * pageScale)
+
   const left = clampPosition(
     anchor.left + (anchor.width - width) / 2,
     pad,
-    window.innerWidth / zoom - width - pad,
+    Math.max(pad, viewportWidth - width - pad),
   )
   // 成果卡片高度随内容变化，这里用保守估计决定放下方还是翻到上方
-  const estimated = state.status === 'done' ? 240 : 140
+  const estimated = collapsed
+    ? 46 * pageScale
+    : (state.status === 'done' ? 240 : 140) * pageScale
   const below = anchor.top + TOOLBAR_HEIGHT + FLOAT_GAP / zoom
-  const maxTop = window.innerHeight / zoom - estimated - pad
+  const maxTop = viewportHeight - estimated - pad
   const top =
     below <= maxTop
       ? below
-      : clampPosition(anchor.top - estimated - FLOAT_GAP / zoom, pad, maxTop)
+      : clampPosition(
+          anchor.top - estimated - FLOAT_GAP / zoom,
+          pad,
+          Math.max(pad, maxTop),
+        )
 
   const [pinBase, setPinBase] = useState<{ left: number; top: number } | null>(null)
   const [scrollShift, setScrollShift] = useState(0)
   const pinRef = useRef<{ top: number; scroll: number; scroller: HTMLElement | null } | null>(null)
 
   const base = fixedPosition
-    ? { ...fixedPosition }
+    ? { left: fixedPosition.left, top: fixedPosition.top, width }
     : pinned && pinBase
       ? { ...pinBase, width }
       : { left, top, width }
@@ -1098,6 +1301,11 @@ export function TranslateCard({
       setScrollShift(0)
     },
   })
+
+  // 换新选区时回到展开态；用户调过的尺寸继续沿用，避免每段译文都要重调
+  useEffect(() => {
+    setCollapsed(false)
+  }, [resetKey])
 
   // 阅读页的滚动发生在 `.main-scroll` 内部，不是 window。固定后监听真实
   // 滚动容器，按滚动量把卡片往上推，视觉上就与 PDF 正文一起滑动。
@@ -1130,8 +1338,56 @@ export function TranslateCard({
       return
     }
     // 未固定卡片：把当前位置交给视图层，由那边重新挂载固定卡片，
-    // 当前工具条随即收起，新选区可以继续翻译。
-    onPin?.({ left: drag.left, top: drag.top, width })
+    // 当前工具条随即收起，新选区可以继续翻译。宽度/高度传缩放前基准值。
+    onPin?.({ left: drag.left, top: drag.top, width: baseWidth, height: baseHeight })
+  }
+
+  /** 右下角拖拽调整大小：存基准值，论文缩放时按同一比例跟随 */
+  const onResizeStart = (event: ReactPointerEvent<HTMLSpanElement>) => {
+    if (event.button !== 0 || collapsed) return
+    event.preventDefault()
+    event.stopPropagation()
+    const el = drag.ref.current
+    resizeRef.current = {
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      startWidth: customSize?.width ?? baseWidth,
+      startHeight: customSize?.height ?? (el ? el.offsetHeight / pageScale : 180),
+    }
+    setResizing(true)
+    try {
+      event.currentTarget.setPointerCapture(event.pointerId)
+    } catch {
+      // 指针已失效时忽略，仍可继续用 move 调整
+    }
+  }
+
+  const onResizeMove = (event: ReactPointerEvent<HTMLSpanElement>) => {
+    const current = resizeRef.current
+    if (!current || current.pointerId !== event.pointerId) return
+    const dx = (event.clientX - current.startX) / zoom / pageScale
+    const dy = (event.clientY - current.startY) / zoom / pageScale
+    const nextWidth = clampPosition(
+      current.startWidth + dx,
+      208 / pageScale,
+      maxWidth / pageScale,
+    )
+    const nextHeight = clampPosition(
+      current.startHeight + dy,
+      120 / pageScale,
+      (viewportHeight - pad * 2) / pageScale,
+    )
+    setCustomSize({ width: nextWidth, height: nextHeight })
+  }
+
+  const onResizeEnd = (event: ReactPointerEvent<HTMLSpanElement>) => {
+    if (resizeRef.current?.pointerId !== event.pointerId) return
+    resizeRef.current = null
+    setResizing(false)
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId)
+    }
   }
 
   const copy = async () => {
@@ -1158,18 +1414,70 @@ export function TranslateCard({
   }
 
   const renderedTop = drag.top - (pinned ? scrollShift : 0)
+  // 折叠或随缩放变宽后，非固定卡片的左边界要重新收进视口
+  const shownLeft = pinned
+    ? drag.left
+    : clampPosition(drag.left, pad, Math.max(pad, viewportWidth - width - pad))
+  const cardStyle = {
+    left: shownLeft,
+    top: renderedTop,
+    width,
+    height,
+    fontSize: `${13 * pageScale}px`,
+    '--hl-zoom': pageScale,
+    '--hl-text-max': `${textMaxHeight}px`,
+  } as CSSProperties
+
+  if (collapsed) {
+    return (
+      <div
+        ref={drag.ref}
+        className={`hl-translate is-collapsed${pinned ? ' is-pinned' : ''}`}
+        style={cardStyle}
+        onMouseDown={(e) => e.stopPropagation()}
+        {...drag.handlers}
+      >
+        <span
+          className="hl-translate-badge"
+          role="button"
+          tabIndex={0}
+          title={`展开翻译（${target}）`}
+          aria-label="展开翻译"
+          onClick={() => setCollapsed(false)}
+          onKeyDown={(event) => {
+            if (event.key !== 'Enter' && event.key !== ' ') return
+            event.preventDefault()
+            setCollapsed(false)
+          }}
+        >
+          <IconTranslate />
+        </span>
+      </div>
+    )
+  }
 
   return (
     <div
       ref={drag.ref}
-      className={`hl-translate${drag.dragging ? ' is-dragging' : ''}${pinned ? ' is-pinned' : ''}`}
-      style={{ left: drag.left, top: renderedTop, width }}
+      className={`hl-translate${drag.dragging ? ' is-dragging' : ''}${
+        resizing ? ' is-resizing' : ''
+      }${pinned ? ' is-pinned' : ''}`}
+      style={cardStyle}
       onMouseDown={(e) => e.stopPropagation()}
       {...drag.handlers}
     >
       <div className="hl-translate-head">
         <span className="hl-translate-lang">EN → {target}</span>
         <span className="hl-translate-head-actions">
+          <button
+            type="button"
+            className="icon-btn hl-translate-collapse"
+            title="收起为小告示牌"
+            aria-label="收起翻译卡片"
+            onClick={() => setCollapsed(true)}
+          >
+            <IconChevronDown />
+          </button>
           {!pinned && onPin && state.status === 'done' && (
             <button
               type="button"
@@ -1226,6 +1534,17 @@ export function TranslateCard({
           </button>
         </div>
       )}
+
+      <span
+        className={`hl-translate-resize${resizing ? ' is-resizing' : ''}`}
+        role="separator"
+        aria-label="调整翻译卡片大小"
+        title="拖动调整卡片大小"
+        onPointerDown={onResizeStart}
+        onPointerMove={onResizeMove}
+        onPointerUp={onResizeEnd}
+        onPointerCancel={onResizeEnd}
+      />
     </div>
   )
 }
@@ -1287,12 +1606,19 @@ export function AnnotationPopover({
   rect: DOMRect
   /** 新建标注时自动聚焦输入；单击已有标注查看时不抢焦点 */
   autoFocus?: boolean
-  onSave: (patch: { color: AnnotationColor; note: string }) => void
+  onSave: (patch: {
+    color: AnnotationColor
+    note: string
+    line_style?: AnnotationLineStyle | null
+  }) => void
   onDelete: () => void
   onClose: () => void
 }) {
   const [color, setColor] = useState<AnnotationColor>(annotation.color)
   const [note, setNote] = useState(annotation.note)
+  const [lineStyle, setLineStyle] = useState<AnnotationLineStyle>(
+    annotation.line_style ?? 'underline',
+  )
   const isComment = annotation.kind === 'comment'
 
   useEffect(() => {
@@ -1359,6 +1685,30 @@ export function AnnotationPopover({
           />
         ))}
       </div>
+      {isComment && (
+        <div className="hl-editor-lines" role="group" aria-label="批注线型">
+          <button
+            type="button"
+            className="hl-line-option"
+            data-active={lineStyle === 'underline'}
+            title="下划线批注"
+            onClick={() => setLineStyle('underline')}
+          >
+            <IconUnderline />
+            <span>划线</span>
+          </button>
+          <button
+            type="button"
+            className="hl-line-option"
+            data-active={lineStyle === 'wavy'}
+            title="波浪线批注"
+            onClick={() => setLineStyle('wavy')}
+          >
+            <IconWavy />
+            <span>波浪线</span>
+          </button>
+        </div>
+      )}
       <textarea
         className="hl-editor-note"
         value={note}
@@ -1376,7 +1726,7 @@ export function AnnotationPopover({
         <button
           type="button"
           className="btn small primary"
-          onClick={() => onSave({ color, note })}
+          onClick={() => onSave({ color, note, line_style: isComment ? lineStyle : null })}
         >
           保存
         </button>

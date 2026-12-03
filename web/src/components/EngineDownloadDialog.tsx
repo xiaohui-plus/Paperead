@@ -61,23 +61,39 @@ export function EngineDownloadDialog({
   const readyRef = useRef(onReady)
   readyRef.current = onReady
 
-  // 打开即接上后台下载：已在下载会直接返回当前进度，未开始则启动。
+  // 打开即接上后台下载：先读一次真实状态，引擎已就绪时不再走下载分支。
+  // 旧版 POST 接口只回下载字段（缺 installed/ready），直接拿它的结果判断会把
+  // 「引擎其实可用」误显示成「启动文件校验未通过」，所以下载后必须再用 GET 补全。
   useEffect(() => {
     if (!open) return
     let alive = true
     setFailed('')
-    void startEngineDownload()
-      .then((data) => {
-        if (alive) setState(data)
+    const apply = (data: EngineDownloadStatus) => {
+      if (alive) setState(data)
+    }
+    const startDownload = () =>
+      startEngineDownload()
+        .then(() => getEngineStatus())
+        .then(apply)
+        .catch((e) => {
+          if (alive) setFailed(e instanceof Error ? e.message : '启动下载失败')
+        })
+
+    void getEngineStatus()
+      .then((current) => {
+        if (!alive) return
+        apply(current)
+        if (current.ready || current.installed) return
+        return startDownload()
       })
-      .catch((e) => {
-        if (alive) setFailed(e instanceof Error ? e.message : '启动下载失败')
+      .catch(() => {
+        // 状态接口暂时不可用时退回直接启动下载，避免窗口空白。
+        void startDownload()
       })
+
     const timer = window.setInterval(() => {
       void getEngineStatus()
-        .then((data) => {
-          if (alive) setState(data)
-        })
+        .then(apply)
         .catch(() => {
           /* 网络抖动不打断进度展示 */
         })

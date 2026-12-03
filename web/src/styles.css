@@ -561,6 +561,7 @@ textarea {
   grid-template-columns: var(--panel-w) 6px minmax(0, 1fr);
   height: calc(var(--app-h) - var(--topbar-h));
   overflow: hidden;
+  position: relative;
 }
 
 .workspace.is-panel-collapsed {
@@ -6889,6 +6890,13 @@ html[data-sidebar='collapsed'] .library {
   cursor: inherit;
 }
 
+/* 右键工具条进入标注模式：鼠标切到文本选择，选中即完成高亮/批注 */
+.pdf-view.is-marking,
+.pdf-view.is-marking .pdf-pages,
+.pdf-view.is-marking .pdf-pages * {
+  cursor: text;
+}
+
 .pdf-pages {
   display: flex;
   flex-direction: column;
@@ -7104,6 +7112,41 @@ html[data-sidebar='collapsed'] .library {
   background: #fff;
 }
 
+/* 渲染尺度与显示尺度解耦：画布按固定渲染宽度绘制，外层用 CSS 缩放跟随容器宽度，
+   容器连续变化（拖动分隔条 / 展开侧栏 / 窗口缩放）时不再逐帧重绘 canvas。 */
+.pdf-page-canvas {
+  position: relative;
+  background: #fff;
+}
+
+.pdf-page-canvas .react-pdf__Page {
+  margin: 0;
+}
+
+/* 译文侧：页面视觉用后端渲染的图片（栅格化快且清晰），pdf.js 只叠加透明文字层负责划词；
+   不画 canvas，避免逐字符文本 PDF 每页 20–50ms 的 canvas 光栅化卡顿。 */
+.pdf-page-canvas > .pdf-zh-page-img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: fill;
+  z-index: 0;
+  pointer-events: none;
+  user-select: none;
+}
+
+.pdf-page-canvas > .react-pdf__Page.pdf-zh-textpage {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 100%;
+  height: 100%;
+  /* 必须 !important：react-pdf 的 Page 用内联 background-color 默认白色，会盖住底层图片 */
+  background: transparent !important;
+  z-index: 1;
+}
+
 /* 原生选区高亮隐藏，改由 .pdf-selection-layer 统一绘制。
    pdf.js 的 ::selection 是按 span 逐块画的：单词之间留缝、span 重叠处叠成深色，
    看起来「一段一段」。标准 PDF 阅读器的选区是每行一条连续矩形。 */
@@ -7151,10 +7194,61 @@ html[data-sidebar='collapsed'] .library {
   pointer-events: none;
 }
 
+/* 原文 PDF 的自动阅读重点：按「研究目标 / 研究方法 / 主要结论」三类颜色
+   画半透明底色，不拦截文本选择；透明度对齐荧光笔，不压住 PDF 字形。 */
+.pdf-auto-hl-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+}
+
+.pdf-auto-hl {
+  position: absolute;
+  border-radius: 2px;
+  mix-blend-mode: multiply;
+}
+
+.pdf-auto-hl.pdf-auto-objective {
+  background: rgba(90, 160, 235, 0.2);
+}
+
+.pdf-auto-hl.pdf-auto-method {
+  background: rgba(94, 211, 133, 0.2);
+}
+
+.pdf-auto-hl.pdf-auto-conclusion {
+  background: rgba(255, 150, 90, 0.22);
+}
+
 .pdf-annot {
   position: absolute;
   border-radius: 2px;
   box-decoration-break: clone;
+}
+
+/* 备注 → 原文聚焦：点备注卡片后，对应标注矩形闪两下提示位置 */
+.pdf-annot-focus-layer {
+  z-index: 2;
+}
+
+.pdf-annot-focus {
+  position: absolute;
+  border-radius: 3px;
+  background: rgba(51, 106, 182, 0.16);
+  animation: pdf-annot-focus-pulse 0.75s ease-in-out 2;
+}
+
+@keyframes pdf-annot-focus-pulse {
+  0%,
+  100% {
+    opacity: 0;
+    box-shadow: 0 0 0 0 rgba(51, 106, 182, 0);
+  }
+  50% {
+    opacity: 1;
+    box-shadow: 0 0 0 3px rgba(51, 106, 182, 0.9);
+  }
 }
 
 .pdf-annot-highlight {
@@ -7186,19 +7280,37 @@ html[data-sidebar='collapsed'] .library {
 }
 
 .pdf-annot-comment.pdf-annot-yellow {
+  --annot-ink: #d4a200;
   background-image: linear-gradient(#d4a200, #d4a200);
 }
 
 .pdf-annot-comment.pdf-annot-green {
+  --annot-ink: #3f9e63;
   background-image: linear-gradient(#3f9e63, #3f9e63);
 }
 
 .pdf-annot-comment.pdf-annot-blue {
+  --annot-ink: #1E5A99;
   background-image: linear-gradient(#1E5A99, #1E5A99);
 }
 
 .pdf-annot-comment.pdf-annot-pink {
+  --annot-ink: #e0558c;
   background-image: linear-gradient(#e0558c, #e0558c);
+}
+
+/* 波浪线批注：与下划线共用颜色，用波浪形遮罩代替直线背景 */
+.pdf-annot-comment.pdf-annot-line-wavy {
+  background-image: none;
+  background-color: var(--annot-ink, #d4a200);
+  -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='6' viewBox='0 0 12 6'%3E%3Cpath d='M0 5Q3 1 6 5T12 5' fill='none' stroke='%23000' stroke-width='1.4'/%3E%3C/svg%3E");
+  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='6' viewBox='0 0 12 6'%3E%3Cpath d='M0 5Q3 1 6 5T12 5' fill='none' stroke='%23000' stroke-width='1.4'/%3E%3C/svg%3E");
+  -webkit-mask-repeat: repeat-x;
+  mask-repeat: repeat-x;
+  -webkit-mask-position: 0 100%;
+  mask-position: 0 100%;
+  -webkit-mask-size: 12px 6px;
+  mask-size: 12px 6px;
 }
 
 .pdf-page figcaption {
@@ -9314,6 +9426,12 @@ html[data-sidebar='collapsed'] .library {
   background: rgba(47, 85, 128, 0.07);
 }
 
+/* 重排正文里的波浪线批注（数据来自 PDF 侧时也能正确显示线型） */
+.cm.cm-wavy {
+  text-decoration-style: wavy;
+  text-underline-offset: 4px;
+}
+
 /* 侧栏里表示下划线颜色的小横条 */
 .cm-swatch {
   display: inline-block;
@@ -9360,6 +9478,16 @@ html[data-sidebar='collapsed'] .library {
 .hl-toolbar.is-dragging {
   cursor: grabbing;
   box-shadow: 0 8px 24px rgba(17, 24, 39, 0.16);
+}
+
+/* PDF 页右键工具条：位置由鼠标点决定，固定不可拖，激活工具有浅蓝底 */
+.pdf-tool-palette {
+  cursor: default;
+}
+
+.pdf-tool-palette .pdf-tool-btn[data-active='true'] {
+  background: var(--blue-soft);
+  color: var(--blue-ink);
 }
 
 .hl-toolbar button {
@@ -9420,6 +9548,8 @@ html[data-sidebar='collapsed'] .library {
 .hl-translate {
   position: fixed;
   z-index: 81;
+  display: flex;
+  flex-direction: column;
   padding: 12px 14px;
   border: 1px solid var(--line-2);
   border-radius: var(--radius);
@@ -9427,6 +9557,63 @@ html[data-sidebar='collapsed'] .library {
   box-shadow: 0 12px 32px rgba(15, 23, 42, 0.12);
   font-size: 13px;
   animation: hl-translate-in 0.18s ease-out;
+}
+
+/* 折叠成小翻译告示牌：只留一个图标按钮，点开恢复完整卡片 */
+.hl-translate.is-collapsed {
+  padding: 3px;
+  border-radius: 10px;
+}
+
+.hl-translate-badge {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 30px;
+  margin: auto;
+  border-radius: 8px;
+  color: var(--blue);
+  cursor: pointer;
+  user-select: none;
+}
+
+.hl-translate-badge:hover,
+.hl-translate-badge:focus-visible {
+  background: var(--blue-soft);
+  color: var(--blue-ink);
+  outline: 0;
+}
+
+/* 右下角调整大小热区：不抢正文选中，拖动时按当前倍率换算 */
+.hl-translate-resize {
+  position: absolute;
+  right: 2px;
+  bottom: 2px;
+  width: 15px;
+  height: 15px;
+  border-radius: 0 0 var(--radius) 0;
+  cursor: nwse-resize;
+  touch-action: none;
+  opacity: 0.7;
+  background-image: linear-gradient(
+    135deg,
+    transparent 0 45%,
+    var(--line-2) 45% 55%,
+    transparent 55% 68%,
+    var(--line-2) 68% 78%,
+    transparent 78%
+  );
+}
+
+.hl-translate-resize:hover,
+.hl-translate-resize.is-resizing {
+  opacity: 1;
+}
+
+.hl-translate.is-resizing {
+  user-select: none;
+  animation: none;
+  box-shadow: 0 16px 40px rgba(15, 23, 42, 0.18);
 }
 
 /* 翻译卡片与笔记框可按住拖动；拖拽中给一点浮起反馈 */
@@ -9484,17 +9671,18 @@ html[data-sidebar='collapsed'] .library {
   border-radius: 99px;
   background: var(--blue-soft);
   color: var(--blue);
-  font-size: 10.5px;
+  font-size: calc(10.5px * var(--hl-zoom, 1));
   line-height: 16px;
   letter-spacing: 0.02em;
 }
 
 .hl-translate-text {
+  flex: 1 1 auto;
   margin: 0;
-  max-height: 220px;
+  max-height: var(--hl-text-max, 220px);
   overflow-y: auto;
   color: var(--ink);
-  font-size: 13.5px;
+  font-size: calc(13.5px * var(--hl-zoom, 1));
   line-height: 1.7;
   white-space: pre-wrap;
   word-break: break-word;
@@ -9578,7 +9766,7 @@ html[data-sidebar='collapsed'] .library {
   gap: 8px;
   margin: 0;
   color: var(--danger, #b42318);
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--hl-zoom, 1));
   line-height: 1.6;
 }
 
@@ -9593,7 +9781,7 @@ html[data-sidebar='collapsed'] .library {
 
 .hl-translate-note {
   color: var(--faint);
-  font-size: 10.5px;
+  font-size: calc(10.5px * var(--hl-zoom, 1));
 }
 
 /* 按钮右下角的当前默认色点 */
@@ -9701,6 +9889,39 @@ html[data-sidebar='collapsed'] .library {
   margin-bottom: 8px;
 }
 
+/* 批注线型切换：划线与波浪线都属于同一条批注，只改渲染样式 */
+.hl-editor-lines {
+  display: flex;
+  gap: 6px;
+  margin: 0 0 8px;
+}
+
+.hl-line-option {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border: 1px solid var(--line-2);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.2;
+  cursor: pointer;
+}
+
+.hl-line-option svg {
+  width: 14px;
+  height: 14px;
+}
+
+.hl-line-option[data-active='true'] {
+  color: var(--blue-ink);
+  border-color: var(--blue);
+  background: rgba(76, 156, 232, 0.08);
+}
+
 .hl-editor-note {
   width: 100%;
   resize: vertical;
@@ -9758,6 +9979,145 @@ html[data-sidebar='collapsed'] .library {
   gap: 10px;
 }
 
+/* ── 对照模式右侧浮动「备注」面板 ────────────────────── */
+.notes-dock-tab {
+  position: absolute;
+  top: 50%;
+  right: 0;
+  transform: translateY(-50%);
+  z-index: 40;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 11px 7px;
+  border: 1px solid var(--line);
+  border-right: 0;
+  border-radius: 8px 0 0 8px;
+  background: var(--bg);
+  color: var(--ink-2);
+  cursor: grab;
+  touch-action: none;
+  box-shadow: -2px 2px 10px rgba(17, 24, 39, 0.08);
+}
+
+.notes-dock-tab.is-left {
+  left: 0;
+  right: auto;
+  border-right: 1px solid var(--line);
+  border-left: 0;
+  border-radius: 0 8px 8px 0;
+  box-shadow: 2px 2px 10px rgba(17, 24, 39, 0.08);
+}
+
+.notes-dock-tab.is-dragging {
+  cursor: grabbing;
+  z-index: 45;
+  box-shadow: 0 6px 22px rgba(17, 24, 39, 0.22);
+  opacity: 0.95;
+}
+
+.notes-dock-tab:hover {
+  color: var(--blue);
+  border-color: var(--line-2);
+}
+
+.notes-dock-tab-label {
+  writing-mode: vertical-rl;
+  letter-spacing: 2px;
+  font-size: 12px;
+}
+
+.notes-dock-badge {
+  position: absolute;
+  top: -6px;
+  left: -6px;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 9px;
+  background: var(--blue);
+  color: #fff;
+  font-size: 10px;
+  line-height: 16px;
+  text-align: center;
+}
+
+.notes-dock {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  bottom: 12px;
+  z-index: 40;
+  width: 340px;
+  max-width: calc(100% - 24px);
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  box-shadow: 0 8px 30px rgba(17, 24, 39, 0.16);
+  overflow: hidden;
+}
+
+.notes-dock.is-left {
+  left: 12px;
+  right: auto;
+}
+
+.notes-dock-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--line);
+  flex: none;
+}
+
+.notes-dock-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.notes-dock-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.notes-dock-close:hover {
+  background: var(--line);
+  color: var(--ink);
+}
+
+.notes-dock-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 12px;
+}
+
+/* 面板自带标题已显示条数，去掉批注栏内部重复的说明段 */
+.notes-dock-scroll .notes-intro {
+  display: none;
+}
+
+@media (max-width: 860px) {
+  .notes-dock {
+    width: min(88%, 340px);
+  }
+}
+
 .notes-head {
   display: flex;
   align-items: center;
@@ -9786,6 +10146,11 @@ html[data-sidebar='collapsed'] .library {
 
 .note-card:hover {
   border-color: var(--line-2);
+}
+
+/* 可点击定位的备注卡片（备注 ↔ 原文双向对应） */
+.note-card.is-linked {
+  cursor: pointer;
 }
 
 /* 双击正文标注后，批注栏里对应卡片闪两下，提醒已定位到这里 */
@@ -12255,17 +12620,6 @@ html[data-scanning='1'] #root .scan-overlay * {
   box-shadow: 0 1px 3px rgba(15, 23, 42, 0.08);
 }
 
-.zotero-login {
-  display: grid;
-  gap: 8px;
-}
-
-.zotero-login-row {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
-}
 
 .zotero-login-who {
   display: inline-flex;
@@ -12282,29 +12636,6 @@ html[data-scanning='1'] #root .scan-overlay * {
   color: var(--green);
 }
 
-.zotero-login-hint {
-  font-size: 10.5px;
-  line-height: 1.6;
-  color: var(--faint);
-}
-
-.file-sync-config {
-  padding: 0 10px;
-  border: 1px solid var(--line);
-  border-radius: 9px;
-  background: #fafbfd;
-}
-
-.file-sync-config summary {
-  padding: 8px 0;
-  font-size: 11.5px;
-  color: var(--muted);
-  cursor: pointer;
-}
-
-.file-sync-config .zotero-web-form {
-  padding-bottom: 10px;
-}
 
 .file-sync-toolbar {
   display: flex;
@@ -15554,65 +15885,6 @@ button.reward-tile {
   cursor: default;
 }
 
-.notes-chip-toggle svg[data-flip='true'] {
-  transform: rotate(180deg);
-}
-
-.notes-hero {
-  display: flex;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: 20px;
-  margin: 6px 0 18px;
-}
-
-.notes-hero-text h1 {
-  margin: 0;
-  font-size: 26px;
-  font-weight: 700;
-  letter-spacing: -0.3px;
-}
-
-.notes-hero-text p {
-  margin: 6px 0 0;
-  color: var(--muted);
-  font-size: 13px;
-}
-
-.notes-stats {
-  display: flex;
-  align-items: center;
-  gap: 18px;
-}
-
-.notes-stat {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.notes-stat > svg {
-  color: var(--blue);
-  opacity: 0.8;
-  flex-shrink: 0;
-}
-
-.notes-stat-body {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-}
-
-.notes-stat strong {
-  font-size: 22px;
-  color: var(--blue);
-  line-height: 1.1;
-}
-
-.notes-stat span {
-  font-size: 11.5px;
-  color: var(--muted);
-}
 
 .notes-search {
   display: flex;
@@ -15646,111 +15918,6 @@ button.reward-tile {
   color: inherit;
 }
 
-.notes-conf-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
-  gap: 16px;
-  align-items: start;
-}
-
-.notes-conf-card {
-  border: 1px solid var(--line);
-  border-radius: 14px;
-  background: #fff;
-  padding: 14px 16px 6px;
-}
-
-.notes-conf-head {
-  display: flex;
-  align-items: baseline;
-  gap: 10px;
-  margin-bottom: 6px;
-}
-
-.notes-conf-name {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  border: 0;
-  background: transparent;
-  padding: 0;
-  font-size: 16px;
-  font-weight: 700;
-  color: var(--blue-ink);
-  cursor: pointer;
-}
-
-.notes-conf-name svg {
-  color: var(--blue);
-  opacity: 0.9;
-}
-
-.notes-conf-name:hover {
-  color: var(--blue);
-  text-decoration: underline;
-}
-
-.notes-conf-meta {
-  font-size: 11.5px;
-  color: var(--muted);
-}
-
-.notes-group {
-  padding: 8px 0;
-  border-top: 1px dashed var(--line);
-}
-
-.notes-group:first-of-type {
-  border-top: 0;
-}
-
-.notes-group h3 {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin: 0 0 7px;
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--muted);
-  letter-spacing: 0.2px;
-}
-
-.notes-group h3 svg {
-  color: var(--blue);
-  opacity: 0.75;
-}
-
-.notes-field-chips {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-}
-
-.notes-field-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 4px 9px;
-  border: 1px solid var(--blue-line);
-  border-radius: 999px;
-  background: var(--blue-soft);
-  color: var(--blue-ink);
-  font-size: 11.5px;
-  cursor: pointer;
-}
-
-.notes-field-chip:hover {
-  background: var(--blue);
-  border-color: var(--blue);
-  color: #fff;
-}
-
-.notes-field-chip em {
-  font-style: normal;
-  font-size: 10.5px;
-  opacity: 0.72;
-}
 
 .notes-list-head {
   display: flex;
@@ -15829,8 +15996,9 @@ button.reward-tile {
 
 .notes-field {
   display: grid;
-  grid-template-columns: 220px minmax(0, 1fr);
-  gap: 26px;
+  grid-template-columns: 200px minmax(0, 820px) 156px;
+  justify-content: center;
+  gap: 20px;
   align-items: start;
 }
 
@@ -15912,13 +16080,114 @@ button.reward-tile {
   color: var(--muted);
 }
 
+/* 右侧会议切换栏：沿用左侧领域树的白底、细描边与图标语义 */
+.notes-conferences {
+  position: sticky;
+  top: 10px;
+  max-height: calc(100vh - 120px);
+  overflow-y: auto;
+  padding-left: 8px;
+  border-left: 1px solid var(--line);
+}
+
+.notes-conferences-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 6px;
+  padding: 0 10px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+  letter-spacing: 0.2px;
+}
+
+.notes-conferences-head svg {
+  color: var(--blue);
+  opacity: 0.7;
+}
+
+.notes-conferences-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.notes-conferences-item > svg {
+  flex: none;
+  color: var(--blue);
+  opacity: 0.72;
+}
+
+.notes-conferences-item:hover {
+  background: var(--bg-soft);
+}
+
+.notes-conferences-item[data-active='true'] {
+  background: var(--blue-soft);
+  color: var(--blue-ink);
+  font-weight: 600;
+}
+
+.notes-conferences-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.notes-conferences-same {
+  flex: none;
+  color: var(--blue);
+  opacity: 0.75;
+}
+
+.notes-conferences-item em {
+  flex: none;
+  font-style: normal;
+  font-size: 11px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
 .notes-field-main {
   min-width: 0;
   max-width: 820px;
 }
 
 .notes-field-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
   margin-bottom: 10px;
+}
+
+.notes-field-title {
+  min-width: 0;
+}
+
+.notes-field-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.notes-boot {
+  display: flex;
+  justify-content: center;
+  margin-top: 18vh;
 }
 
 .notes-field-head h1 {
@@ -15975,6 +16244,11 @@ button.reward-tile {
   background: var(--bg-soft);
   color: var(--muted);
   font-size: 11.5px;
+}
+
+/* 宽屏用右侧会议栏切换，横向「同领域跨会议」只在右栏折叠时补位 */
+.notes-across-inline {
+  display: none;
 }
 
 .notes-paper-list {
@@ -16095,24 +16369,127 @@ button.reward-tile {
   }
 }
 
-@media (max-width: 1100px) {
+/* 窄屏按优先级折叠：先最左领域树 → 再右侧会议栏 → 最后应用侧栏，核心保留中间论文列表 */
+.notes-nav-toggle,
+.notes-conferences-toggle {
+  display: none;
+}
+
+.notes-drawer-mask {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  background: rgba(15, 23, 42, 0.18);
+}
+
+@media (max-width: 1440px) {
   .notes-field {
-    grid-template-columns: minmax(0, 1fr);
+    grid-template-columns: minmax(0, 820px) 156px;
+    justify-content: center;
   }
 
   .notes-nav {
-    position: static;
-    max-height: none;
-    border-right: 0;
-    border-bottom: 1px solid var(--line);
-    padding-bottom: 10px;
+    display: none;
   }
 
-  .notes-nav-group {
-    display: inline-block;
-    vertical-align: top;
-    min-width: 150px;
-    margin-right: 12px;
+  .notes-nav-toggle {
+    display: inline-flex;
+  }
+
+  .notes-field[data-nav-open='true'] .notes-nav {
+    display: block;
+    position: fixed;
+    top: 76px;
+    left: calc(var(--library-side-w) + 14px);
+    width: 252px;
+    max-height: 72vh;
+    overflow-y: auto;
+    padding: 12px;
+    background: #fff;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    box-shadow: 0 12px 32px rgba(15, 23, 42, 0.16);
+    z-index: 60;
+  }
+}
+
+@media (max-width: 1180px) {
+  .notes-field {
+    grid-template-columns: minmax(0, 820px);
+    justify-content: center;
+  }
+
+  .notes-conferences {
+    display: none;
+  }
+
+  .notes-conferences-toggle {
+    display: inline-flex;
+  }
+
+  .notes-field[data-conf-open='true'] .notes-conferences {
+    display: block;
+    position: fixed;
+    top: 76px;
+    right: 16px;
+    width: 208px;
+    max-height: 72vh;
+    overflow-y: auto;
+    padding: 12px;
+    background: #fff;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    box-shadow: 0 12px 32px rgba(15, 23, 42, 0.16);
+    z-index: 60;
+  }
+
+  .notes-across-inline {
+    display: flex;
+  }
+}
+
+@media (max-width: 980px) {
+  .library:has(.notes-field) {
+    --library-side-w: 64px;
+  }
+
+  .library:has(.notes-field) .library-side {
+    padding: 16px 8px 14px;
+  }
+
+  .library:has(.notes-field) .library-side .brand-name,
+  .library:has(.notes-field) .library-side .library-nav-item span,
+  .library:has(.notes-field) .library-side .library-nav-item em,
+  .library:has(.notes-field) .library-side .library-folders,
+  .library:has(.notes-field) .library-side .library-settings span,
+  .library:has(.notes-field) .library-side .library-update span {
+    display: none;
+  }
+
+  .library:has(.notes-field) .library-side .library-brand {
+    flex-direction: column;
+    gap: 8px;
+    padding: 4px 0 14px;
+  }
+
+  .library:has(.notes-field) .library-side .library-collapse {
+    margin-left: 0;
+  }
+
+  .library:has(.notes-field) .library-side .library-collapse svg {
+    transform: none;
+  }
+
+  .library:has(.notes-field) .library-side .library-nav-item {
+    justify-content: center;
+    gap: 0;
+    padding: 9px 0;
+  }
+
+  .library:has(.notes-field) .library-side .library-settings,
+  .library:has(.notes-field) .library-side .library-update {
+    justify-content: center;
+    padding: 10px 0;
   }
 }
 .md-mermaid {
@@ -16503,4 +16880,303 @@ button.reward-tile {
 @keyframes dep-rise {
   from { opacity: 0; transform: translateY(4px); }
   to { opacity: 1; transform: translateY(0); }
+}
+
+/* ── Zotero 同步：操作导向的弹窗结构 ─────────────────────────
+   标题区 → 模式切换 → 登录区 → 步骤 → 操作条 → 文献列表 */
+.zotero-sync-pane {
+  gap: 14px;
+}
+
+.zotero-tab-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: -2px;
+}
+
+.zotero-tab-desc {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+
+.zotero-tab-line .file-sync-status {
+  flex: none;
+}
+
+/* 登录区：唯一的明显描边容器，主流程只有一个按钮 */
+.zotero-connect {
+  display: grid;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: #fff;
+  overflow: hidden;
+}
+
+.zotero-connect-main {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 14px 16px;
+}
+
+.zotero-connect-main.is-connected {
+  padding: 10px 14px;
+  background: var(--bg-soft);
+  border-bottom: 1px solid var(--line);
+}
+
+.zotero-connect-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.zotero-connect-copy b {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.zotero-connect-copy span {
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+
+.zotero-connect-main .btn.primary {
+  flex: none;
+  min-width: 116px;
+  height: 34px;
+  padding: 0 16px;
+  border-radius: 8px;
+  font-size: 12.5px;
+}
+
+.zotero-connected-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: none;
+}
+
+.zotero-connected-actions .link-btn {
+  font-size: 11.5px;
+}
+
+/* 高级方式：次级文字入口，默认收起 */
+.zotero-connect-advanced {
+  border-top: 1px solid var(--line);
+}
+
+.zotero-advanced-toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 9px 16px;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11.5px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.zotero-advanced-toggle:hover {
+  color: var(--ink);
+  background: var(--bg-soft);
+}
+
+.zotero-advanced-toggle > svg {
+  width: 12px;
+  height: 12px;
+  color: var(--faint);
+}
+
+.zotero-advanced-toggle > svg:last-child {
+  margin-left: auto;
+  transition: transform 0.15s ease;
+}
+
+.zotero-advanced-toggle[aria-expanded='true'] > svg:last-child {
+  transform: rotate(180deg);
+}
+
+.zotero-advanced-body {
+  padding: 2px 16px 14px;
+}
+
+.zotero-advanced-body .zotero-web-form {
+  padding: 0;
+}
+
+.zotero-dev-note {
+  margin: 10px 0 0;
+  padding-top: 10px;
+  border-top: 1px dashed var(--line);
+  font-size: 10.5px;
+  line-height: 1.6;
+  color: var(--faint);
+}
+
+/* 拉取页未登录：只给一条轻量提示，不抢列表 */
+.zotero-login-strip {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  border: 1px dashed var(--line-2);
+  border-radius: 9px;
+  background: var(--bg-soft);
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+/* 步骤：横向一行，不再占整块 */
+.zotero-steps {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  flex-wrap: wrap;
+  padding: 0 2px;
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
+.zotero-steps span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.zotero-steps em {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 17px;
+  height: 17px;
+  border: 1px solid var(--line-2);
+  border-radius: 50%;
+  color: var(--faint);
+  font-size: 9.5px;
+  font-style: normal;
+}
+
+/* 操作条：与文献列表明显分层 */
+.zotero-action-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--bg-soft);
+}
+
+.zotero-selected {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.zotero-selected b {
+  font-size: 15px;
+  color: var(--ink);
+}
+
+.zotero-action-buttons {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.zotero-action-buttons .btn {
+  height: 32px;
+  padding: 0 14px;
+  font-size: 12px;
+}
+
+/* 品牌红只用于登录与主操作按钮 */
+.zotero-sync-pane .btn.primary,
+.zotero-connect-main .btn.primary {
+  background: var(--sync-accent, #c8102e);
+  border-color: var(--sync-accent, #c8102e);
+  color: #fff;
+}
+
+.zotero-sync-pane .btn.primary:hover:not(:disabled),
+.zotero-connect-main .btn.primary:hover:not(:disabled) {
+  background: #a70d26;
+  border-color: #a70d26;
+}
+
+.zotero-sync-pane .btn:not(.primary) {
+  background: #fff;
+  color: var(--ink);
+  border-color: var(--line-2);
+}
+
+.zotero-list-toolbar {
+  margin-top: 2px;
+}
+
+.zotero-list-toolbar .file-sync-search {
+  max-width: 420px;
+}
+
+.zotero-sync-pane .file-sync-list {
+  gap: 10px;
+}
+
+.zotero-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin: 0;
+  font-size: 10.5px;
+  color: var(--faint);
+}
+
+.zotero-report-inline {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  padding: 8px 2px;
+  font-size: 10.5px;
+  color: var(--muted);
+}
+
+.zotero-report-inline span {
+  white-space: nowrap;
+}
+
+.zotero-report-inline b {
+  margin-right: 3px;
+  color: var(--ink);
+  font-size: 12px;
+}
+
+@media (max-width: 860px) {
+  .zotero-connect-main {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+  .zotero-connect-main .btn.primary {
+    width: 100%;
+  }
+  .zotero-action-buttons {
+    width: 100%;
+  }
+  .zotero-action-buttons .btn {
+    flex: 1;
+  }
 }

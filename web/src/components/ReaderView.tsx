@@ -66,6 +66,7 @@ import { TopBar } from './TopBar'
 import { IconBack } from './icons'
 import { LeftPanel, PANEL_TABS, type TabKey } from './LeftPanel'
 import { MobileDock } from './MobileDock'
+import { NotesDock } from './NotesDock'
 import { Reader } from './Reader'
 import { DualReader } from './DualReader'
 
@@ -210,6 +211,8 @@ export function ReaderView({ paperId, onBack }: Props) {
   } | null>(null)
   // 整篇翻译引擎未就绪时打开下载弹窗（带进度），下载完成后自动继续翻译
   const [engineDialogOpen, setEngineDialogOpen] = useState(false)
+  // 同一篇论文内引擎未就绪只自动弹一次下载窗；之后改用顶部提示，避免反复遮挡阅读。
+  const enginePromptedRef = useRef(false)
   const manifestStatus = useMemo(
     () =>
       new Map(
@@ -298,10 +301,15 @@ export function ReaderView({ paperId, onBack }: Props) {
   const [targetLang, setTargetLang] = useState(loadTargetLang)
   const [translatedPdfReady, setTranslatedPdfReady] = useState(false)
   const [translatedPdfVersion, setTranslatedPdfVersion] = useState(0)
+  // 该论文是否已产出译文 PDF：决定原文页顶栏是「PDF 翻译」入口还是「原文 / 译文 / 对照」三态。
+  // null = 探测中（避免入口先闪一下再切换）。
+  const [hasTranslatedPdf, setHasTranslatedPdf] = useState<boolean | null>(null)
   const [pdfBuilding, setPdfBuilding] = useState(false)
   // 双栏：左原文栏默认显示、滚动默认联动；关掉原文后译文占满
   const [dualShowSource, setDualShowSource] = useState(true)
   const [dualSync, setDualSync] = useState(true)
+  // 对照模式下右侧浮动的「备注」面板是否展开（进入双栏时默认展开）
+  const [notesDockOpen, setNotesDockOpen] = useState(false)
   // 双栏左右栏各自的页面放大倍率：1 = 适配列宽；参考独立 PDF 阅读器，左右可分别调整
   const [dualZoomLeft, setDualZoomLeft] = useState(1)
   const [dualZoomRight, setDualZoomRight] = useState(1)
@@ -317,6 +325,17 @@ export function ReaderView({ paperId, onBack }: Props) {
     paperId !== 'demo'
       ? `/api/papers/${encodeURIComponent(paperId)}/translated-pdf?lang=${encodeURIComponent(targetLang)}&v=${translatedPdfVersion}`
       : ''
+  // 译文侧页面视觉走后端预渲染图片（栅格化快、清晰），文字层仍由 pdf.js 叠加提供划词/批注。
+  const translatedPageUrls = useMemo(() => {
+    const map: Record<number, string> = {}
+    const count = Math.max(1, paper?.page_count || 1)
+    for (let n = 1; n <= count; n += 1) {
+      map[n] = mediaUrl(
+        `/api/papers/${encodeURIComponent(paperId)}/translated-page/${n}.png?lang=${encodeURIComponent(targetLang)}&v=${translatedPdfVersion}`,
+      )
+    }
+    return map
+  }, [paper?.page_count, paperId, targetLang, translatedPdfVersion])
   // 当前论文原文语种：中文文献打开时默认关掉自动翻译
   const [paperLang, setPaperLang] = useState<PaperLang>('unknown')
   // 示例数据没有后端，标注/进度只在真实论文上启用
@@ -442,6 +461,36 @@ export function ReaderView({ paperId, onBack }: Props) {
     void refreshTranslationManifest()
   }, [paperId, targetLang, refreshTranslationManifest])
 
+  // 探测该论文是否已有译文 PDF：已翻译的原文页直接展示「原文 / 译文 / 对照」三态，
+  // 不必先点一次「PDF 翻译」。产物为空（含离线 / 无 PDF 副本）时回退到原有入口。
+  const paperLoaded = paper !== null
+  useEffect(() => {
+    if (!paperLoaded || paperId === 'demo' || localKind === 'storyreader') {
+      setHasTranslatedPdf(false)
+      return
+    }
+    let alive = true
+    setHasTranslatedPdf(null)
+    fetch(
+      `/api/papers/${encodeURIComponent(paperId)}/translated-pdf?lang=${encodeURIComponent(targetLang)}`,
+      { method: 'HEAD' },
+    )
+      .then((res) => {
+        if (alive) setHasTranslatedPdf(res.ok)
+      })
+      .catch(() => {
+        if (alive) setHasTranslatedPdf(false)
+      })
+    return () => {
+      alive = false
+    }
+  }, [paperLoaded, paperId, targetLang, localKind])
+
+  // 本次会话内翻译产出译文 PDF 后，原文页也同步显示三态（无需重新探测）。
+  useEffect(() => {
+    if (translatedPdfReady) setHasTranslatedPdf(true)
+  }, [translatedPdfReady])
+
   /** 确认译文 PDF 是否已由全局翻译引擎产出；缺失时服务端会要求重新发起全文翻译 */
   const buildTranslatedPdf = useCallback(async () => {
     if (paperId === 'demo') return
@@ -461,8 +510,17 @@ export function ReaderView({ paperId, onBack }: Props) {
         // 依赖（翻译引擎）还没下载好：这不是翻译失败，打开带进度的下载弹窗，
         // 装好后会自动继续，避免只给一行「译文 PDF 生成失败」。
         if (res.headers.get('X-Translation-Code') === 'engine_missing') {
-          setTranslationNotice(null)
-          setEngineDialogOpen(true)
+          if (!enginePromptedRef.current) {
+            enginePromptedRef.current = true
+            setTranslationNotice(null)
+            setEngineDialogOpen(true)
+          } else {
+            setTranslationNotice({
+              tone: 'warn',
+              text: '翻译引擎仍未就绪，可在设置 → 依赖中重新安装后重试。',
+              action: 'settings',
+            })
+          }
           return
         }
         setTranslationNotice({
@@ -601,8 +659,17 @@ export function ReaderView({ paperId, onBack }: Props) {
           } else if (terminal === 'failed') {
             // 引擎依赖没装好不是翻译失败：弹下载进度窗，装好后自动接着翻译。
             if (lastError?.code === 'engine_missing') {
-              setTranslationNotice(null)
-              setEngineDialogOpen(true)
+              if (!enginePromptedRef.current) {
+                enginePromptedRef.current = true
+                setTranslationNotice(null)
+                setEngineDialogOpen(true)
+              } else {
+                setTranslationNotice({
+                  tone: 'warn',
+                  text: '翻译引擎仍未就绪，可在设置 → 依赖中重新安装后重试。',
+                  action: 'settings',
+                })
+              }
             } else {
               setTranslationNotice({
                 tone: 'error',
@@ -698,8 +765,17 @@ export function ReaderView({ paperId, onBack }: Props) {
         const engine = await getEngineStatus()
         if (!engine.installed) {
           setTranslateStarting(false)
-          setTranslationNotice(null)
-          setEngineDialogOpen(true)
+          if (!enginePromptedRef.current) {
+            enginePromptedRef.current = true
+            setTranslationNotice(null)
+            setEngineDialogOpen(true)
+          } else {
+            setTranslationNotice({
+              tone: 'warn',
+              text: '翻译引擎仍未就绪，可在设置 → 依赖中重新安装后重试。',
+              action: 'settings',
+            })
+          }
           return
         }
         // 引擎本体装好但模型/字体缓存还没下过：翻译能开始，只是首篇会慢一些。
@@ -931,8 +1007,17 @@ export function ReaderView({ paperId, onBack }: Props) {
       setTranslateStarting(false)
       // 引擎未就绪不是失败：打开带进度的下载弹窗，装好后自动继续翻译。
       if (e instanceof ApiError && e.code === 'engine_missing') {
-        setTranslationNotice(null)
-        setEngineDialogOpen(true)
+        if (!enginePromptedRef.current) {
+          enginePromptedRef.current = true
+          setTranslationNotice(null)
+          setEngineDialogOpen(true)
+        } else {
+          setTranslationNotice({
+            tone: 'warn',
+            text: '翻译引擎仍未就绪，可在设置 → 依赖中重新安装后重试。',
+            action: 'settings',
+          })
+        }
         return
       }
       const msg = e instanceof Error ? e.message : String(e)
@@ -1015,6 +1100,11 @@ export function ReaderView({ paperId, onBack }: Props) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [dualMode])
 
+  // 进入对照模式时默认展开右侧「备注」面板；用户手动收起后不再自动弹出
+  useEffect(() => {
+    if (dualMode) setNotesDockOpen(true)
+  }, [dualMode])
+
   // 进入双栏前先确认译文 PDF 是否存在，避免 pdf.js 去加载 404
   const autoPdfBuildRef = useRef(false)
   useEffect(() => {
@@ -1032,9 +1122,11 @@ export function ReaderView({ paperId, onBack }: Props) {
         const hasTranslation = Boolean(
           paperRef.current?.blocks.some((b) => (b.translated ?? '').trim()),
         )
-        if (hasTranslation) {
+        if (hasTranslation && configured) {
           autoPdfBuildRef.current = true
-          void buildTranslatedPdf()
+          // 这里不能再调 buildTranslatedPdf：它只重排「已有的引擎产物」，没有成品时会直接失败，
+          // 右栏就会永远停在「译文 PDF 尚未生成」。必须走全文翻译任务，由引擎真正生成 PDF。
+          void translateAll('enter')
         }
       })
       .catch(() => {
@@ -1043,7 +1135,7 @@ export function ReaderView({ paperId, onBack }: Props) {
     return () => {
       alive = false
     }
-  }, [dualMode, translatedPdfUrl, buildTranslatedPdf])
+  }, [dualMode, translatedPdfUrl, translateAll, configured])
 
   // ── 阅读助手宽度：拖动中间分隔线调整 ───────────────────
   const maxPanelWidth = () => {
@@ -1918,6 +2010,13 @@ export function ReaderView({ paperId, onBack }: Props) {
   }, [paper, pdfMode])
 
   const jump = (id: string, page?: number) => {
+    if (page && dualMode) {
+      // 对照模式的备注面板：直接让左栏（原文 PDF）滚到该页，右栏按滚动联动跟随
+      jumpSeq.current += 1
+      setPdfJump({ page, token: jumpSeq.current })
+      setPdfPage(page)
+      return
+    }
     if (page) {
       // 批注栏里的 PDF 标注：即使当前在重排视图也切回原版并滚到该页
       if (!pdfMode) {
@@ -1942,12 +2041,16 @@ export function ReaderView({ paperId, onBack }: Props) {
     node?.scrollIntoView({ behavior: 'smooth', block: 'start' })
   }
 
-  /** 双击正文里的荧光笔/批注：左侧切到「批注」，并高亮对应卡片。 */
+  /** 双击正文里的荧光笔/批注：左侧切到「批注」，并高亮对应卡片；对照模式则展开右侧备注面板。 */
   const openAnnotation = useCallback((annotation: Annotation) => {
-    setPanelCollapsed(false)
-    setPanelTab('comments')
+    if (dualMode) {
+      setNotesDockOpen(true)
+    } else {
+      setPanelCollapsed(false)
+      setPanelTab('comments')
+    }
     setFocusAnnotation({ id: annotation.id, at: Date.now() })
-  }, [])
+  }, [dualMode])
 
   /** 双击自动阅读重点：左侧切到「阅读重点」，并定位对应条目。 */
   const openHighlight = useCallback((highlight: ReadingHighlight) => {
@@ -1982,6 +2085,19 @@ export function ReaderView({ paperId, onBack }: Props) {
     window.history.replaceState({}, '', url)
   }, [])
 
+  /** 已产出译文 PDF 时直接进入双栏，不经过「模型配置 / 引擎预检」——已翻译的论文本就能直接看。 */
+  const enterDualFromExisting = (showSource: boolean) => {
+    setDualShowSource(showSource)
+    setTranslatedPdfReady(true)
+    setTranslateStarting(false)
+    setDualMode(true)
+    setDualCollapsed(true)
+    setPdfMode(false)
+    const url = new URL(window.location.href)
+    url.searchParams.set('view', 'dual')
+    window.history.replaceState({}, '', url)
+  }
+
   /** PDF 视图 / 双栏的「原文 · 译文 · 对照」切换（顶栏组件）。 */
   const setPdfReadingMode = (next: 'source' | 'zh' | 'dual') => {
     if (next === 'source') {
@@ -1989,7 +2105,13 @@ export function ReaderView({ paperId, onBack }: Props) {
       if (dualMode) void translateAll('toggle')
       return
     }
-    setDualShowSource(next === 'dual')
+    const showSource = next === 'dual'
+    if (hasTranslatedPdf || translatedPdfReady) {
+      // 已翻译：原文页即可在三态间直接切换，无需重新翻译
+      enterDualFromExisting(showSource)
+      return
+    }
+    setDualShowSource(showSource)
     if (!dualMode) void translateAll('enter')
   }
 
@@ -2158,6 +2280,7 @@ export function ReaderView({ paperId, onBack }: Props) {
         autoTranslate={autoTranslate}
         onToggleAutoTranslate={toggleAutoTranslate}
         dualMode={dualMode}
+        hasTranslatedPdf={hasTranslatedPdf ?? undefined}
         onDualViewMode={setPdfReadingMode}
         onEnterReflow={enterReflow}
         dualShowSource={dualShowSource}
@@ -2355,6 +2478,7 @@ focusAnnotation={focusAnnotation}
                   width={pdfWidth}
                   zoom={dualZoomLeft}
                   pan={pdfPan}
+                  onPanChange={setPdfPan}
                   onZoomWheel={zoomDualLeftByWheel}
                   jump={pdfJump}
                   onPageChange={setPdfPage}
@@ -2367,6 +2491,8 @@ focusAnnotation={focusAnnotation}
                   reviewMode={false}
                   focusAnnotation={focusAnnotation}
                   pdfSide="source"
+                  highlights={highlights}
+                  onOpenHighlight={openHighlight}
                 />
               </Suspense>
             }
@@ -2389,9 +2515,10 @@ focusAnnotation={focusAnnotation}
                     width={pdfWidth}
                     zoom={dualZoomRight}
                     pan={pdfPan}
+                    onPanChange={setPdfPan}
                     onZoomWheel={zoomDualRightByWheel}
                     onPageChange={setDualPageRight}
-                    pageUrls={{}}
+                    pageUrls={translatedPageUrls}
                     pdfUrl={translatedPdfUrl}
                     annotations={annotations}
                     annotationActions={annotationActions}
@@ -2442,6 +2569,7 @@ focusAnnotation={focusAnnotation}
               width={pdfWidth}
               zoom={pdfZoom}
               pan={pdfPan}
+              onPanChange={setPdfPan}
               onZoomWheel={zoomByWheel}
               jump={pdfJump}
               onPageChange={setPdfPage}
@@ -2453,6 +2581,8 @@ focusAnnotation={focusAnnotation}
               onAskQuote={addQuote}
               reviewMode={pdfReview && !narrowLayout}
               focusAnnotation={focusAnnotation}
+              highlights={highlights}
+              onOpenHighlight={openHighlight}
             />
           </Suspense>
         ) : (
@@ -2491,6 +2621,21 @@ hint={
             onAskQuote={addQuote}
             onOpenAnnotation={openAnnotation}
             onOpenHighlight={openHighlight}
+          />
+        )}
+        {dualMode && (
+          <NotesDock
+            open={notesDockOpen}
+            count={annotations.length}
+            paper={paper}
+            annotations={annotations}
+            onOpen={() => setNotesDockOpen(true)}
+            onClose={() => setNotesDockOpen(false)}
+            onJump={jump}
+            onUpdate={annotationActions?.update ?? (async () => {})}
+            onDelete={annotationActions?.remove ?? (async () => {})}
+            focusAnnotation={focusAnnotation}
+            onFocus={(item) => setFocusAnnotation({ id: item.id, at: Date.now() })}
           />
         )}
       </div>

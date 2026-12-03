@@ -563,6 +563,7 @@ class LibraryStore:
             "quote": data.get("quote") or "",
             "color": data.get("color") or "yellow",
             "kind": data.get("kind") or "highlight",
+            "line_style": data.get("line_style") or None,
             "note": data.get("note") or "",
             "pair": data.get("pair") or None,
             "page": int(data["page"]) if data.get("page") else None,
@@ -580,7 +581,7 @@ class LibraryStore:
     def update_annotation(
         self, paper_id: str, annotation_id: str, patch: dict[str, Any]
     ) -> dict[str, Any] | None:
-        allowed = {"color", "note", "quote", "start", "end", "pair"}
+        allowed = {"color", "note", "quote", "start", "end", "pair", "line_style"}
         with self._lock:
             rows = self.list_annotations(paper_id)
             for row in rows:

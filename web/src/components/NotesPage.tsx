@@ -57,7 +57,7 @@ import {
 } from '../lib/notes'
 
 const PAGE_SIZE = 60
-const CHIP_LIMIT = 5
+
 
 type IconComponent = ComponentType<{ size?: number; className?: string }>
 
@@ -88,6 +88,53 @@ function conferenceIcon(name: string): IconComponent {
 
 function groupIcon(name: string): IconComponent {
   return GROUP_ICONS[name] || IconLayers
+}
+
+/** 默认落点：会议下体量最大的领域，直接作为笔记广场首页展示。 */
+function largestField(card: CatalogCard): CatalogFieldItem | null {
+  let best: CatalogFieldItem | null = null
+  for (const group of card.groups) {
+    for (const item of group.fields) {
+      if (!best || item.count > best.count) best = item
+    }
+  }
+  return best
+}
+
+/** 领域名切成可比较的词：slug 用下划线/连字符，中文标签用空格分隔。 */
+function fieldTokens(value: string): string[] {
+  return value
+    .toLowerCase()
+    .split(/[\s_\-/]+/)
+    .map((token) => token.trim())
+    .filter((token) => token.length >= 2)
+}
+
+/**
+ * 目标会议没有当前领域时，挑最接近的一个：
+ * 先看同一大类，再看领域名共享的词，最后取该大类里体量最大的领域。
+ */
+function relatedFieldOf(
+  card: CatalogCard,
+  field: string,
+  label: string,
+  groupName?: string,
+): CatalogFieldItem | null {
+  const sameGroup = groupName
+    ? card.groups.find((group) => group.name === groupName)
+    : undefined
+  const pool = sameGroup ? sameGroup.fields : card.groups.flatMap((group) => group.fields)
+  if (!pool.length) return null
+  const wanted = new Set([...fieldTokens(field), ...fieldTokens(label)])
+  const ranked = pool
+    .map((item) => {
+      const tokens = new Set([...fieldTokens(item.name), ...fieldTokens(item.label)])
+      let hits = 0
+      for (const token of tokens) if (wanted.has(token)) hits += 1
+      return { item, hits }
+    })
+    .sort((left, right) => right.hits - left.hits || right.item.count - left.item.count)
+  return ranked[0]?.item ?? null
 }
 
 const META_ICONS: Record<string, IconComponent> = {
@@ -261,9 +308,7 @@ interface Props {
 export function NotesPage({ onNav, onOpenPaper }: Props) {
   const initial = new URLSearchParams(window.location.search)
   const [overview, setOverview] = useState<CatalogOverview | null>(null)
-  const [mode, setMode] = useState<'overview' | 'list'>(
-    initial.get('conference') || initial.get('field') ? 'list' : 'overview',
-  )
+
   const [conference, setConference] = useState(initial.get('conference') || '')
   const [field, setField] = useState(initial.get('field') || '')
   const [fieldLabel, setFieldLabel] = useState('')
@@ -276,11 +321,13 @@ export function NotesPage({ onNav, onOpenPaper }: Props) {
   const [matched, setMatched] = useState(0)
   const [plan, setPlan] = useState<CatalogQueryPlan | null>(null)
   const [loading, setLoading] = useState(false)
-  const [expanded, setExpanded] = useState<Record<string, boolean>>({})
   const [detail, setDetail] = useState<NoteDetail | null>(null)
   const [detailLoading, setDetailLoading] = useState(false)
   const [paperBusy, setPaperBusy] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
+  // 窄屏下左右两栏折叠为抽屉，仍可展开切换领域/会议。
+  const [navOpen, setNavOpen] = useState(false)
+  const [confOpen, setConfOpen] = useState(false)
   const [overviewError, setOverviewError] = useState('')
   const [notice, setNotice] = useState<{ text: string; kind: 'ok' | 'err' } | null>(null)
 
@@ -329,7 +376,7 @@ export function NotesPage({ onNav, onOpenPaper }: Props) {
     if (!state) return
     const previous = lastCatalogState.current
     lastCatalogState.current = state
-    if (previous && previous !== 'ready' && state === 'ready' && mode === 'list') {
+    if (previous && previous !== 'ready' && state === 'ready') {
       if (field) void loadField(0)
       else void reload(0)
     }
@@ -410,14 +457,13 @@ export function NotesPage({ onNav, onOpenPaper }: Props) {
   }
 
   useEffect(() => {
-    if (mode !== 'list') return
     if (field) {
       void loadField(0)
       return
     }
     const timer = window.setTimeout(() => void reload(0), query ? 320 : 0)
     return () => window.clearTimeout(timer)
-  }, [mode, conference, field, query])
+  }, [conference, field, query])
 
   useEffect(() => {
     const noteId = new URLSearchParams(window.location.search).get('note')
@@ -438,13 +484,11 @@ export function NotesPage({ onNav, onOpenPaper }: Props) {
 
   const openConference = (name: string) => {
     const card = overview?.conferences.find((item) => item.name === name)
-    const first = card?.groups[0]?.fields[0]
+    const first = card ? largestField(card) : null
     setQuery('')
-    setExpanded({})
     setItems([])
     setFieldItems([])
     setPlan(null)
-    setMode('list')
     if (card && first) {
       setMatched(first.count)
       setConference(name)
@@ -468,7 +512,8 @@ export function NotesPage({ onNav, onOpenPaper }: Props) {
     setItems([])
     setFieldItems([])
     setPlan(null)
-    setMode('list')
+    setNavOpen(false)
+    setConfOpen(false)
     setFilterUrl(card.name, item.name)
   }
 
@@ -477,33 +522,55 @@ export function NotesPage({ onNav, onOpenPaper }: Props) {
     setQuery('')
     setFieldItems([])
     setPlan(null)
+    setConfOpen(false)
     setFilterUrl(name, field)
   }
 
-  const backToOverview = () => {
-    setFilterUrl('', '')
-    setMode('overview')
+  // 笔记广场不再有独立的广场首页：默认就停在「分类树 + 论文列表」领域页。
+  const resetToDefault = () => {
+    if (!overview?.conferences.length) return
+    const card =
+      overview.conferences.find((item) => item.name === conference) ?? overview.conferences[0]
+    openConference(card.name)
+  }
+
+  const openSearch = () => {
     setConference('')
     setField('')
     setFieldLabel('')
     setQuery('')
     setItems([])
+    setFieldItems([])
     setMatched(0)
     setPlan(null)
+    setFilterUrl('', '')
   }
 
-  // 深链只带会议时，自动落到该会议的第一个领域，与点会议名保持一致。
+  // 首次进入（或深链只带会议）时补全默认落点：会议 + 最大领域。
+  const bootstrapped = useRef(false)
   useEffect(() => {
-    if (mode !== 'list' || field || !conference || !overview) return
-    const card = overview.conferences.find((item) => item.name === conference)
-    const first = card?.groups[0]?.fields[0]
-    if (first) {
-      setMatched(first.count)
-      setField(first.name)
-      setFieldLabel(first.label)
-      setFilterUrl(conference, first.name)
+    if (bootstrapped.current) return
+    if (!overview || overview.conferences.length === 0) return
+    bootstrapped.current = true
+    const card =
+      overview.conferences.find((item) => item.name === conference) ?? overview.conferences[0]
+    const existing = field
+      ? card.groups.flatMap((group) => group.fields).find((item) => item.name === field)
+      : undefined
+    const target = existing ?? largestField(card)
+    setConference(card.name)
+    if (target) {
+      setField(target.name)
+      setFieldLabel(target.label)
+      setMatched(target.count)
+      setFilterUrl(card.name, target.name)
+    } else {
+      setField('')
+      setFieldLabel('')
+      setFilterUrl(card.name, '')
     }
-  }, [mode, field, conference, overview])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [overview])
 
   const openNote = async (item: CatalogItem) => {
     setDetailLoading(true)
@@ -571,6 +638,29 @@ export function NotesPage({ onNav, onOpenPaper }: Props) {
     [overview, conference],
   )
 
+  // 右侧会议栏：目标会议有当前领域就原地切会议；没有就落到最接近的领域。
+  const jumpToConference = (name: string) => {
+    if (!name || name === conference) return
+    const target = overview?.conferences.find((item) => item.name === name)
+    if (!target) return
+    const sameField = target.groups
+      .flatMap((group) => group.fields)
+      .find((item) => item.name === field)
+    if (sameField) {
+      switchConference(name)
+      return
+    }
+    const currentGroup = activeCard?.groups.find((group) =>
+      group.fields.some((item) => item.name === field),
+    )
+    const next = relatedFieldOf(target, field, fieldLabel, currentGroup?.name)
+    if (next) {
+      openField(target, next)
+      return
+    }
+    switchConference(name)
+  }
+
   const noteMeta = useMemo(() => splitNoteMeta(detail?.blocks ?? []), [detail])
 
   // 标题里高亮本次实际命中的英文候选；摘要里补上查询的中文原词。
@@ -603,6 +693,45 @@ export function NotesPage({ onNav, onOpenPaper }: Props) {
           : '正在构建笔记目录'
   const busyState = state === 'loading' || state === 'idle'
 
+  // 目录构建进度与失败提示：领域页与搜索结果页共用，不再有独立首页承载。
+  const catalogStatus = (
+    <>
+      {busyState && (
+        <div className="notes-state notes-building" role="status" aria-live="polite">
+          <span className="notes-building-text">
+            {catalogPhaseText}
+            {overview?.total ? `（已有 ${overview.total} 篇）` : ''}
+            {catalogPercent > 0 ? ` · ${catalogPercent}%` : ''}
+          </span>
+          {catalogPercent > 0 && (
+            <div
+              className="notes-progress"
+              role="progressbar"
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={catalogPercent}
+            >
+              <span style={{ width: `${catalogPercent}%` }} />
+            </div>
+          )}
+        </div>
+      )}
+      {state === 'error' && (
+        <div className="notes-state notes-state-error">
+          目录暂时不可用：{overview?.status.error || '请检查网络'}
+        </div>
+      )}
+      {state === 'ready' && overview?.status.error && (
+        <div className="notes-state notes-state-error">
+          目录更新失败，正在使用上次缓存：{overview.status.error}
+        </div>
+      )}
+      {overviewError && (
+        <div className="notes-state notes-state-error">目录加载失败：{overviewError}</div>
+      )}
+    </>
+  )
+
   return (
     <div className="library">
       <Sidebar
@@ -617,7 +746,7 @@ export function NotesPage({ onNav, onOpenPaper }: Props) {
           <div className="notes-reading">
             <header className="library-head">
               <div className="library-title">
-                <button className="notes-icon-btn" onClick={closeNote} title="返回笔记广场">
+                <button className="notes-icon-btn" onClick={closeNote} title="返回论文列表">
                   <IconBack />
                 </button>
                 <h1>{detail.title}</h1>
@@ -677,178 +806,20 @@ export function NotesPage({ onNav, onOpenPaper }: Props) {
               )}
             </div>
           </div>
-        ) : mode === 'overview' ? (
-          <>
-            <header className="notes-hero">
-              <div className="notes-hero-text">
-                <h1>笔记广场</h1>
-                <p>按会议与领域浏览 AI 顶会论文解读，点开即读。</p>
-              </div>
-              <div className="notes-stats">
-                <div className="notes-stat">
-                  <IconBook />
-                  <div className="notes-stat-body">
-                    <strong>{overview?.total ?? '—'}</strong>
-                    <span>篇笔记</span>
-                  </div>
-                </div>
-                <div className="notes-stat">
-                  <IconCalendarDays size={15} />
-                  <div className="notes-stat-body">
-                    <strong>{overview?.conferenceCount ?? '—'}</strong>
-                    <span>个会议</span>
-                  </div>
-                </div>
-                <div className="notes-stat">
-                  <IconLayers size={15} />
-                  <div className="notes-stat-body">
-                    <strong>{overview?.fieldCount ?? '—'}</strong>
-                    <span>个领域</span>
-                  </div>
-                </div>
-                <button
-                  className="notes-icon-btn"
-                  title="刷新目录"
-                  onClick={() => void doRefreshCatalog()}
-                >
-                  <IconRefresh />
-                </button>
-              </div>
-            </header>
-
-            <div className="notes-search">
-              <IconSearch />
-              <input
-                value={query}
-                placeholder="搜索标题、领域或关键词（支持中文）"
-                onChange={(event) => {
-                  setQuery(event.target.value)
-                  if (event.target.value.trim()) setMode('list')
-                }}
-              />
-              {query && (
-                <button
-                  className="notes-icon-btn"
-                  title="清除搜索"
-                  onClick={() => {
-                    setQuery('')
-                    setMode('overview')
-                  }}
-                >
-                  <IconClose />
-                </button>
-              )}
+        ) : !overview && !overviewError ? (
+          <div className="notes-boot">
+            <div className="notes-state notes-building" role="status" aria-live="polite">
+              <span className="notes-building-text">正在加载笔记目录…</span>
             </div>
-
-            {notice && <div className={'library-notice ' + notice.kind}>{notice.text}</div>}
-
-            {busyState && (
-              <div className="notes-state notes-building" role="status" aria-live="polite">
-                <span className="notes-building-text">
-                  {catalogPhaseText}
-                  {overview?.total ? `（已有 ${overview.total} 篇）` : ''}
-                  {catalogPercent > 0 ? ` · ${catalogPercent}%` : ''}
-                </span>
-                {catalogPercent > 0 && (
-                  <div
-                    className="notes-progress"
-                    role="progressbar"
-                    aria-valuemin={0}
-                    aria-valuemax={100}
-                    aria-valuenow={catalogPercent}
-                  >
-                    <span style={{ width: `${catalogPercent}%` }} />
-                  </div>
-                )}
-              </div>
-            )}
-            {state === 'error' && (
-              <div className="notes-state notes-state-error">
-                目录暂时不可用：{overview?.status.error || '请检查网络'}
-              </div>
-            )}
-            {state === 'ready' && overview?.status.error && (
-              <div className="notes-state notes-state-error">
-                目录更新失败，正在使用上次缓存：{overview.status.error}
-              </div>
-            )}
-            {overviewError && (
-              <div className="notes-state notes-state-error">目录加载失败：{overviewError}</div>
-            )}
-
-            {overview && overview.conferences.length > 0 ? (
-              <div className="notes-conf-grid">
-                {overview.conferences.map((card) => {
-                  const ConfIcon = conferenceIcon(card.name)
-                  return (
-                  <article key={card.name} className="notes-conf-card">
-                    <header className="notes-conf-head">
-                      <button
-                        className="notes-conf-name"
-                        onClick={() => openConference(card.name)}
-                        title={`查看 ${card.name} 全部笔记`}
-                      >
-                        <ConfIcon size={15} />
-                        <span>{card.name}</span>
-                      </button>
-                      <span className="notes-conf-meta">
-                        {card.count.toLocaleString()} 篇 · {card.fieldCount} 领域
-                      </span>
-                    </header>
-
-                    {card.groups.map((group) => {
-                      const key = `${card.name}:${group.name}`
-                      const open = expanded[key] === true
-                      const fields = open ? group.fields : group.fields.slice(0, CHIP_LIMIT)
-                      const rest = group.fields.length - fields.length
-                      const GroupIcon = groupIcon(group.name)
-                      return (
-                        <section key={key} className="notes-group">
-                          <h3>
-                            <GroupIcon size={12} />
-                            {group.name}
-                          </h3>
-                          <div className="notes-field-chips">
-                            {fields.map((item) => (
-                              <button
-                                key={item.name}
-                                className="notes-field-chip"
-                                title={`${item.label} · ${item.count} 篇`}
-                                onClick={() => openField(card, item)}
-                              >
-                                {item.label}
-                                <em>{item.count}</em>
-                              </button>
-                            ))}
-                            {(rest > 0 || open) && (
-                              <button
-                                className="notes-icon-btn notes-chip-toggle"
-                                title={open ? '收起' : `展开其余 ${rest} 个领域`}
-                                onClick={() =>
-                                  setExpanded((prev) => ({ ...prev, [key]: !open }))
-                                }
-                              >
-                                <IconChevronDown data-flip={open} />
-                              </button>
-                            )}
-                          </div>
-                        </section>
-                      )
-                    })}
-                  </article>
-                  )
-                })}
-              </div>
-            ) : (
-              !busyState &&
-              state !== 'error' &&
-              !overviewError && <div className="library-empty notes-empty"><IconInbox size={18} />还没有可浏览的笔记。</div>
-            )}
-          </>
+          </div>
         ) : field && activeCard ? (
-          <div className="notes-field">
+          <div className="notes-field" data-nav-open={navOpen} data-conf-open={confOpen}>
             <aside className="notes-nav">
-              <button className="notes-nav-back" onClick={backToOverview} title="返回笔记广场">
+              <button
+                className="notes-nav-back"
+                onClick={resetToDefault}
+                title={`回到 ${conference || '当前会议'} 默认领域`}
+              >
                 <IconBack />
                 <span>{conference}</span>
               </button>
@@ -878,14 +849,44 @@ export function NotesPage({ onNav, onOpenPaper }: Props) {
 
             <section className="notes-field-main">
               <header className="notes-field-head">
-                <h1>{fieldLabel || field}</h1>
-                <span>
-                  {conference} · {matched.toLocaleString()} 篇论文解读
-                </span>
+                <div className="notes-field-title">
+                  <h1>{fieldLabel || field}</h1>
+                  <span>
+                    {conference} · {matched.toLocaleString()} 篇论文解读
+                  </span>
+                </div>
+                <div className="notes-field-actions">
+                  <button
+                    className="notes-icon-btn notes-nav-toggle"
+                    title="领域目录"
+                    onClick={() => setNavOpen((value) => !value)}
+                  >
+                    <IconLayers />
+                  </button>
+                  <button
+                    className="notes-icon-btn notes-conferences-toggle"
+                    title="切换会议"
+                    onClick={() => setConfOpen((value) => !value)}
+                  >
+                    <IconCalendarDays />
+                  </button>
+                  <button className="notes-icon-btn" title="搜索笔记" onClick={openSearch}>
+                    <IconSearch />
+                  </button>
+                  <button
+                    className="notes-icon-btn"
+                    title="刷新目录"
+                    onClick={() => void doRefreshCatalog()}
+                  >
+                    <IconRefresh />
+                  </button>
+                </div>
               </header>
 
+              {catalogStatus}
+
               {across.length > 1 && (
-                <div className="notes-across">
+                <div className="notes-across notes-across-inline">
                   <span className="notes-across-label"><IconGlobe size={12} />同领域跨会议</span>
                   {across
                     .filter((item) => item.name !== conference)
@@ -948,11 +949,54 @@ export function NotesPage({ onNav, onOpenPaper }: Props) {
                 <div className="library-empty notes-empty"><IconLoader size={15} className="notes-spin" />正在加载论文摘要…</div>
               )}
             </section>
+
+            <aside className="notes-conferences" aria-label="切换会议">
+              <h4 className="notes-conferences-head">
+                <IconCalendarDays size={12} />
+                <span>会议</span>
+              </h4>
+              {overview?.conferences.map((card) => {
+                const ConfIcon = conferenceIcon(card.name)
+                const owned = card.groups
+                  .flatMap((group) => group.fields)
+                  .find((item) => item.name === field)
+                return (
+                  <button
+                    key={card.name}
+                    className="notes-conferences-item"
+                    data-active={card.name === conference}
+                    title={
+                      card.name === conference
+                        ? `${card.name} · 当前会议 · ${owned?.count ?? card.count} 篇`
+                        : owned
+                          ? `${card.name} · 同领域 ${owned.count} 篇`
+                          : `${card.name} · 无此领域，切换到最接近的领域`
+                    }
+                    onClick={() => jumpToConference(card.name)}
+                  >
+                    <ConfIcon size={13} />
+                    <span className="notes-conferences-name">{card.name}</span>
+                    {owned && <IconGlobe size={11} className="notes-conferences-same" />}
+                    <em>{owned?.count ?? card.count}</em>
+                  </button>
+                )
+              })}
+            </aside>
+
+            {(navOpen || confOpen) && (
+              <div
+                className="notes-drawer-mask"
+                onClick={() => {
+                  setNavOpen(false)
+                  setConfOpen(false)
+                }}
+              />
+            )}
           </div>
         ) : (
           <>
             <header className="notes-list-head">
-              <button className="notes-icon-btn" title="返回笔记广场" onClick={backToOverview}>
+              <button className="notes-icon-btn" title="返回领域页" onClick={resetToDefault}>
                 <IconBack />
               </button>
               <div className="notes-list-title">
@@ -968,11 +1012,13 @@ export function NotesPage({ onNav, onOpenPaper }: Props) {
               </button>
             </header>
 
+            {catalogStatus}
+
             <div className="notes-search">
               <IconSearch />
               <input
                 value={query}
-                placeholder="在当前结果中搜索（支持中文）"
+                placeholder="搜索全部笔记（支持中文）"
                 onChange={(event) => setQuery(event.target.value)}
               />
               {query && (

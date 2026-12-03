@@ -1687,7 +1687,12 @@ async def start_translation_job(paper_id: str, req: TranslationJobIn) -> dict:
         return _job_payload(job)
 
     existing = _active_job(paper_id, target)
-    if existing is not None:
+    # 「只出成品」（rebuild_pdf）遇到上次 paused 的任务时必须允许重新发起：
+    # paused 仍算 active，直接复用会永远返回旧的 engine_failed，界面永远停在
+    # 「译文 PDF 尚未生成」，点多少次都不会真正重跑。
+    if existing is not None and not (
+        req.rebuild_pdf and existing.get("status") == "paused"
+    ):
         return _job_payload(existing)
 
     manifest = build_manifest(blocks, paper_id, target)
@@ -1888,6 +1893,69 @@ async def paper_page(paper_id: str, page: int, width: int = 1400) -> Response:
         content=data,
         media_type="image/png",
         headers={"Cache-Control": "public, max-age=3600"},
+    )
+
+
+def _render_translated_page_png(
+    paper_id: str, lang: str, pdf_path: Path, page: int, width: int
+) -> bytes | None:
+    """把译文 PDF 的第 N 页渲染成 PNG 并缓存。
+
+    译文 PDF 由引擎逐字符绘制文字，浏览器 pdf.js 光栅化一页要 20–50ms、建文本层
+    又要 3000+ 节点，滚动/预览会卡；服务端 PyMuPDF 渲染只要 6–20ms，前端直接显示
+    图片即可做到像看普通 PDF 一样流畅。缓存按译文文件 mtime 失效，译文重建后自动
+    重新渲染。
+    """
+    width = max(480, min(int(width or 1400), 1600))
+    try:
+        src_mtime = int(pdf_path.stat().st_mtime)
+    except OSError:
+        return None
+    cache_dir = DATA_DIR / "translated-page-cache" / f"{paper_id}_{lang}"
+    cached = cache_dir / f"p{page:04d}@{width}.png"
+    try:
+        if cached.exists() and int(cached.stat().st_mtime) >= src_mtime:
+            return cached.read_bytes()
+    except OSError:
+        pass
+    doc = pymupdf.open(str(pdf_path))
+    try:
+        if page < 1 or page > len(doc):
+            return None
+        target = doc[page - 1]
+        zoom = width / target.rect.width if target.rect.width else 1.0
+        pix = target.get_pixmap(matrix=pymupdf.Matrix(zoom, zoom), alpha=False)
+        data = pix.tobytes("png")
+    finally:
+        doc.close()
+    try:
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        cached.write_bytes(data)
+    except OSError:
+        pass
+    return data
+
+
+@app.get("/api/papers/{paper_id}/translated-page/{page}.png")
+async def translated_page_png(
+    paper_id: str, page: int, lang: str = "zh-Hans", width: int = 1400
+) -> Response:
+    """译文 PDF 的单页图：双栏右侧按图片预览，避开逐字符文本层造成的卡顿。"""
+    if not store.get(paper_id):
+        raise HTTPException(status_code=404, detail="论文不存在")
+    target_lang = _norm_lang(lang)
+    engine = _engine_pdf_meta(paper_id, target_lang)
+    if engine is None:
+        raise HTTPException(status_code=404, detail="译文 PDF 尚未生成")
+    data = await asyncio.to_thread(
+        _render_translated_page_png, paper_id, target_lang, engine["path"], page, width
+    )
+    if data is None:
+        raise HTTPException(status_code=404, detail="这一页不存在")
+    return Response(
+        content=data,
+        media_type="image/png",
+        headers={"Cache-Control": "public, max-age=86400"},
     )
 
 
@@ -2130,8 +2198,9 @@ async def block_provenance(paper_id: str, block_id: str) -> dict:
 # ── 标注 / 笔记 ──────────────────────────────────────────
 
 ANNOTATION_COLORS = {"yellow", "green", "blue", "pink"}
-# highlight = 荧光笔填色；comment = 彩色下划线批注
+# highlight = 荧光笔填色；comment = 彩色线批注（下划线 / 波浪线）
 ANNOTATION_KINDS = {"highlight", "comment"}
+ANNOTATION_LINE_STYLES = {"underline", "wavy"}
 
 
 class AnnotationPairIn(BaseModel):
@@ -2164,6 +2233,8 @@ class AnnotationIn(BaseModel):
     quote: str = Field("", max_length=4000)
     color: str = Field("yellow", max_length=20)
     kind: str = Field("highlight", max_length=20)
+    # 批注线型：underline = 下划线，wavy = 波浪线；荧光笔为空
+    line_style: str | None = Field(None, pattern="^(underline|wavy)$")
     note: str = Field("", max_length=5000)
     pair: AnnotationPairIn | None = None
     # 原版 PDF 标注：page 从 1 起，rects 是页内归一化矩形
@@ -2180,6 +2251,8 @@ class AnnotationPatch(BaseModel):
     start: int | None = Field(None, ge=0)
     end: int | None = Field(None, ge=0)
     pair: AnnotationPairIn | None = None
+    # 批注线型：下划线 / 波浪线；荧光笔忽略该字段
+    line_style: str | None = Field(None, pattern="^(underline|wavy)$")
 
 
 def _annotation_text(blocks: list[dict], block_id: str, source: str) -> str:
@@ -2223,6 +2296,11 @@ async def add_annotation(paper_id: str, req: AnnotationIn) -> dict:
         raise HTTPException(status_code=404, detail="论文不存在")
     color = req.color if req.color in ANNOTATION_COLORS else "yellow"
     kind = req.kind if req.kind in ANNOTATION_KINDS else "highlight"
+    line_style = (
+        req.line_style
+        if kind == "comment" and req.line_style in ANNOTATION_LINE_STYLES
+        else None
+    )
     blocks = store.read_blocks(paper_id) or []
 
     # 原版 PDF：锚点是页码 + 归一化矩形，不走段落文本偏移校验
@@ -2242,6 +2320,7 @@ async def add_annotation(paper_id: str, req: AnnotationIn) -> dict:
                 "quote": req.quote,
                 "color": color,
                 "kind": kind,
+                "line_style": line_style,
                 "note": req.note,
                 "pair": None,
                 "page": req.page,
@@ -2265,6 +2344,7 @@ async def add_annotation(paper_id: str, req: AnnotationIn) -> dict:
             "quote": req.quote,
             "color": color,
             "kind": kind,
+            "line_style": line_style,
             "note": req.note,
             "pair": pair,
         },
@@ -2280,11 +2360,15 @@ async def update_annotation(
     patch = req.model_dump(exclude_none=True)
     if "color" in patch and patch["color"] not in ANNOTATION_COLORS:
         raise HTTPException(status_code=400, detail="不支持的颜色")
+    rows = store.list_annotations(paper_id)
+    row = next((r for r in rows if r.get("id") == annotation_id), None)
+    if row is None:
+        raise HTTPException(status_code=404, detail="标注不存在")
+    # 线型只属于批注；荧光笔收到 line_style 时直接忽略
+    if "line_style" in patch:
+        if row.get("kind") != "comment" or patch["line_style"] not in ANNOTATION_LINE_STYLES:
+            patch.pop("line_style", None)
     if "pair" in patch:
-        rows = store.list_annotations(paper_id)
-        row = next((r for r in rows if r.get("id") == annotation_id), None)
-        if row is None:
-            raise HTTPException(status_code=404, detail="标注不存在")
         pair_req = req.pair
         if pair_req is None:
             patch.pop("pair", None)

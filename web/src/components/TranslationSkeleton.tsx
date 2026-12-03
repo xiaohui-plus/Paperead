@@ -44,8 +44,8 @@ export function TranslationSkeleton({
       : phase === 'building'
         ? '正在排版每一页，完成后自动显示'
         : done > 0
-          ? '译文已就绪，点顶部「全文翻译」重新生成'
-          : '配好模型后，点顶部「全文翻译」即可开始'
+          ? `正文段落已翻译完成（${done}${total > 0 ? ` / ${total}` : ''} 段），但译文 PDF 还没生成；点顶部「全文翻译」生成`
+          : '还没有译文；配好模型后，点顶部「全文翻译」即可开始'
 
   return (
     <div className="dual-skeleton" role="status" aria-live="polite">

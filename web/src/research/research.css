@@ -1274,7 +1274,7 @@ body.is-resizing-rail {
 
 .project-empty {
   margin: auto;
-  width: min(720px, 90%);
+  width: min(760px, 92%);
   display: flex;
   flex-direction: column;
   text-align: center;
@@ -1282,15 +1282,15 @@ body.is-resizing-rail {
 }
 
 .project-empty-hero {
-  margin-bottom: 26px;
+  margin-bottom: 30px;
 }
 
 .project-empty-title {
   margin: 0;
   color: var(--ink);
-  font-size: clamp(26px, 3.4vw, 38px);
-  font-weight: 650;
-  letter-spacing: -0.02em;
+  font-size: clamp(30px, 3.6vw, 42px);
+  font-weight: 700;
+  letter-spacing: -0.025em;
   line-height: 1.2;
 }
 
@@ -1303,9 +1303,9 @@ body.is-resizing-rail {
 }
 
 .project-empty-sub {
-  margin: 12px 0 0;
+  margin: 14px 0 0;
   color: var(--faint);
-  font-size: 13px;
+  font-size: 13.5px;
   line-height: 1.7;
 }
 
@@ -1313,29 +1313,31 @@ body.is-resizing-rail {
   display: flex;
   flex-wrap: wrap;
   justify-content: center;
-  gap: 8px;
-  margin-top: 20px;
+  gap: 10px;
+  margin-top: 26px;
 }
 
 .project-empty-chip {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
-  padding: 8px 15px;
+  gap: 8px;
+  padding: 10px 18px;
   border: 1px solid var(--line-2);
   border-radius: 999px;
   background: var(--bg);
   color: var(--ink-2);
   font: inherit;
-  font-size: 12.5px;
+  font-size: 13px;
   line-height: 1;
+  box-shadow: 0 1px 2px rgba(17, 24, 39, 0.03);
   cursor: pointer;
-  transition: border-color 0.15s ease, color 0.15s ease, background 0.15s ease;
+  transition: border-color 0.15s ease, color 0.15s ease, background 0.15s ease,
+    box-shadow 0.15s ease;
 }
 
 .project-empty-chip svg {
-  width: 15px;
-  height: 15px;
+  width: 16px;
+  height: 16px;
   color: var(--blue);
 }
 
@@ -1343,6 +1345,7 @@ body.is-resizing-rail {
   border-color: var(--blue-line);
   background: var(--bg-soft);
   color: var(--ink);
+  box-shadow: 0 2px 8px rgba(20, 80, 140, 0.08);
 }
 
 .project-composer {

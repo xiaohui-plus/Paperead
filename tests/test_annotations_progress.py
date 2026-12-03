@@ -368,3 +368,124 @@ def test_pdf_page_annotation_api(monkeypatch, tmp_path: Path):
         listed = client.get("/api/papers/p1/annotations")
         assert len(listed.json()["annotations"]) == 1
 
+
+
+def test_annotation_line_style_persists(tmp_path: Path):
+    store = _store(tmp_path)
+
+    wavy = store.add_annotation(
+        "p1",
+        {
+            "block_id": "b0001",
+            "source": "en",
+            "start": 4,
+            "end": 9,
+            "quote": "model",
+            "color": "green",
+            "kind": "comment",
+            "line_style": "wavy",
+        },
+    )
+    assert wavy["line_style"] == "wavy"
+    assert store.list_annotations("p1")[0]["line_style"] == "wavy"
+
+    # 不传线型的批注仍按普通下划线处理
+    plain = store.add_annotation(
+        "p1",
+        {
+            "block_id": "b0001",
+            "source": "en",
+            "start": 0,
+            "end": 3,
+            "quote": "The",
+            "color": "blue",
+            "kind": "comment",
+        },
+    )
+    assert plain["line_style"] is None
+
+
+def test_pdf_annotation_line_style_api(monkeypatch, tmp_path: Path):
+    import importlib
+
+    from fastapi.testclient import TestClient
+
+    _store(tmp_path)
+    monkeypatch.setenv("PAPEREAD_DATA", str(tmp_path / "lib"))
+    monkeypatch.setenv("PAPEREAD_MOCK", "1")
+    monkeypatch.setenv("PAPEREAD_PORT", "8139")
+    monkeypatch.delenv("PAPEREAD_TOKEN", raising=False)
+
+    import server.main as main
+
+    importlib.reload(main)
+
+    rects = [{"x": 0.1, "y": 0.2, "w": 0.3, "h": 0.02}]
+    with TestClient(main.app) as client:
+        wavy = client.post(
+            "/api/papers/p1/annotations",
+            json={
+                "quote": "The model achieves strong results.",
+                "source": "en",
+                "color": "green",
+                "kind": "comment",
+                "line_style": "wavy",
+                "page": 1,
+                "rects": rects,
+            },
+        )
+        assert wavy.status_code == 201, wavy.text
+        assert wavy.json()["line_style"] == "wavy"
+
+        underline = client.post(
+            "/api/papers/p1/annotations",
+            json={
+                "quote": "The model achieves strong results.",
+                "source": "en",
+                "color": "blue",
+                "kind": "comment",
+                "page": 1,
+                "rects": rects,
+            },
+        )
+        assert underline.status_code == 201, underline.text
+        assert underline.json()["line_style"] is None
+
+        bad = client.post(
+            "/api/papers/p1/annotations",
+            json={
+                "quote": "x",
+                "kind": "comment",
+                "line_style": "dotted",
+                "page": 1,
+                "rects": rects,
+            },
+        )
+        assert bad.status_code == 422
+        # 已有批注可在下划线 / 波浪线之间切换
+        switched = client.patch(
+            f"/api/papers/p1/annotations/{wavy.json()['id']}",
+            json={"line_style": "underline"},
+        )
+        assert switched.status_code == 200, switched.text
+        assert switched.json()["line_style"] == "underline"
+
+        # 荧光笔不属于批注，line_style 会被忽略而不是写进数据
+        highlight = client.post(
+            "/api/papers/p1/annotations",
+            json={
+                "quote": "The model achieves strong results.",
+                "source": "en",
+                "color": "yellow",
+                "kind": "highlight",
+                "page": 1,
+                "rects": rects,
+            },
+        )
+        assert highlight.status_code == 201, highlight.text
+        ignored = client.patch(
+            f"/api/papers/p1/annotations/{highlight.json()['id']}",
+            json={"line_style": "wavy"},
+        )
+        assert ignored.status_code == 200, ignored.text
+        assert ignored.json()["line_style"] is None

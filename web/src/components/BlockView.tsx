@@ -14,6 +14,7 @@ import {
   type Annotation,
   type AnnotationColor,
   type AnnotationKind,
+  type AnnotationLineStyle,
   type ProvenanceCitation,
   type ProvenanceResult,
   type ReadingHighlight,
@@ -197,7 +198,11 @@ export function BlockView({
     }, 0)
   }
 
-  const applyHighlight = async (color: AnnotationColor, kind: AnnotationKind) => {
+  const applyHighlight = async (
+    color: AnnotationColor,
+    kind: AnnotationKind,
+    lineStyle: AnnotationLineStyle = 'underline',
+  ) => {
     if (!selection || !annotationActions) return
     const current = selection
     setSelection(null)
@@ -216,6 +221,7 @@ export function BlockView({
         quote: current.quote,
         color,
         kind,
+        line_style: kind === 'comment' ? lineStyle : null,
         pair,
       })
       // 荧光笔和批注建好后都打开编辑框：用户可以顺手写一句，也可以直接关掉
@@ -435,7 +441,7 @@ export function BlockView({
           rect={selection.rect}
           text={selection.quote}
           onPick={(color) => void applyHighlight(color, 'highlight')}
-          onComment={(color) => void applyHighlight(color, 'comment')}
+          onComment={(color, lineStyle) => void applyHighlight(color, 'comment', lineStyle)}
           onPinCard={(card) =>
             setPinnedTranslations((prev) => [
               ...prev,

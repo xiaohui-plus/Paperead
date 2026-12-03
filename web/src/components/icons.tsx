@@ -349,6 +349,26 @@ export function IconHighlighter() {
   )
 }
 
+/** 阅读：PDF 右键工具条里的下划线批注 */
+export function IconUnderline() {
+  return (
+    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
+      <path d="M7 4v7a5 5 0 0 0 10 0V4" />
+      <path d="M5 20h14" />
+    </svg>
+  )
+}
+
+/** 阅读：PDF 右键工具条里的波浪线批注 */
+export function IconWavy() {
+  return (
+    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
+      <path d="M3 15c2.4-5.2 4.8-5.2 7.2 0s4.8 5.2 7.2 0" />
+      <path d="M3 8h18" opacity=".4" />
+    </svg>
+  )
+}
+
 export function IconAutoHighlight() {
   return (
     <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">

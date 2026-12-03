@@ -298,11 +298,6 @@ try {
     'ssh_close',
     'ssh_list',
     'ssh_transfer',
-    'remote_targets',
-    'remote_jobs',
-    'remote_transfers',
-    'mcp_search',
-    'mcp_call',
   ]
   const missing = required.filter((name) => !inventory.includes(name))
   check(missing.length === 0, 'full tool inventory reaches the model', missing.join(','))

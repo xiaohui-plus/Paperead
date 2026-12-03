@@ -450,26 +450,29 @@ def start(force: bool = False) -> dict[str, Any]:
     with _LOCK:
         if not force and _ready():
             _STATE.update(status="done", phase="done", percent=100, error="")
-            return dict(_STATE)
-        if _THREAD is not None and _THREAD.is_alive():
-            return dict(_STATE)
-        if _STATE.get("status") == "running":
-            # 线程已退出但状态仍停在 running：重置后允许重新开始。
-            _STATE.update(status="error", error="下载线程已退出，请重试。", phase="error")
-        _STATE.update(
-            status="running",
-            phase="manifest",
-            percent=0,
-            bytes=0,
-            total=0,
-            source="",
-            attempt=0,
-            error="",
-            startedAt=int(time.time()),
-            finishedAt=0,
-        )
-        _THREAD = threading.Thread(target=_run, daemon=True, name="babeldoc-install")
-        _THREAD.start()
+        elif _THREAD is not None and _THREAD.is_alive():
+            # 下载线程还在跑：直接返回当前进度，不要重复启动。
+            pass
+        else:
+            if _STATE.get("status") == "running":
+                # 线程已退出但状态仍停在 running：重置后允许重新开始。
+                _STATE.update(status="error", error="下载线程已退出，请重试。", phase="error")
+            _STATE.update(
+                status="running",
+                phase="manifest",
+                percent=0,
+                bytes=0,
+                total=0,
+                source="",
+                attempt=0,
+                error="",
+                startedAt=int(time.time()),
+                finishedAt=0,
+            )
+            _THREAD = threading.Thread(target=_run, daemon=True, name="babeldoc-install")
+            _THREAD.start()
+    # 统一走 status()：补全 installed/ready/version 等字段。直接返回 _STATE 会缺这些字段，
+    # 前端会把「引擎其实已就绪」误判成「下载完成但启动文件校验未通过」。
     return status()
 
 

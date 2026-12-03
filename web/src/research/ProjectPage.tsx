@@ -135,14 +135,14 @@ function errorText(error: unknown): string {
 /** 首屏空状态下的紧凑快捷入口，参考 TRAE 底部那排图标胶囊。 */
 const EMPTY_SHORTCUTS = {
   research: [
-    { label: 'Find Literature', icon: IconSearch, prompt: RESEARCH_EXAMPLES[0].text },
-    { label: 'Frame a Question', icon: IconLightbulb, prompt: RESEARCH_EXAMPLES[1].text },
-    { label: 'Design a Study', icon: IconTarget, prompt: RESEARCH_EXAMPLES[2].text },
+    { label: '找文献', icon: IconSearch, prompt: RESEARCH_EXAMPLES[0].text },
+    { label: '提问题', icon: IconLightbulb, prompt: RESEARCH_EXAMPLES[1].text },
+    { label: '设计研究', icon: IconTarget, prompt: RESEARCH_EXAMPLES[2].text },
   ],
   review: [
-    { label: 'Outline', icon: IconList, prompt: REVIEW_EXAMPLES[0].text },
-    { label: 'Gather Evidence', icon: IconFileText, prompt: REVIEW_EXAMPLES[1].text },
-    { label: 'First Draft', icon: IconEdit, prompt: REVIEW_EXAMPLES[2].text },
+    { label: '列大纲', icon: IconList, prompt: REVIEW_EXAMPLES[0].text },
+    { label: '找证据', icon: IconFileText, prompt: REVIEW_EXAMPLES[1].text },
+    { label: '写初稿', icon: IconEdit, prompt: REVIEW_EXAMPLES[2].text },
   ],
 } as const
 
@@ -1406,6 +1406,7 @@ export function ProjectPage({
               </header>
               <Composer
                 autoFocus
+                variant="home"
                 running={false}
                 kind={emptyKind}
                 projectId={projectId}
