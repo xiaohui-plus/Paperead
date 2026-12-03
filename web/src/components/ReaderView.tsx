@@ -325,7 +325,7 @@ export function ReaderView({ paperId, onBack }: Props) {
     paperId !== 'demo'
       ? `/api/papers/${encodeURIComponent(paperId)}/translated-pdf?lang=${encodeURIComponent(targetLang)}&v=${translatedPdfVersion}`
       : ''
-  // 译文侧页面视觉走后端预渲染图片（栅格化快、清晰），文字层仍由 pdf.js 叠加提供划词/批注。
+  // 译文 PDF 加载失败时，用译文页图保留页面预览。
   const translatedPageUrls = useMemo(() => {
     const map: Record<number, string> = {}
     const count = Math.max(1, paper?.page_count || 1)
@@ -350,7 +350,7 @@ export function ReaderView({ paperId, onBack }: Props) {
   )
   // 用户在窄屏手动展开过：直到窗口重新变宽前都不再自动收起
   const narrowPanelOverride = useRef(false)
-  const panelHidden = panelCollapsed || autoCollapsed || dualCollapsed
+  const panelHidden = panelCollapsed || autoCollapsed || (dualCollapsed && dualShowSource)
   const [panelTab, setPanelTab] = useState<TabKey>(readInitialTab)
   // 双击正文高亮后要聚焦的批注条：at 让连续双击同一条也能重新滚动
   const [focusAnnotation, setFocusAnnotation] = useState<{
@@ -530,19 +530,7 @@ export function ReaderView({ paperId, onBack }: Props) {
         return
       }
       if (!data.cached) setTranslatedPdfVersion((v) => v + 1)
-      if (data.status === 'partial') {
-        const pct = Math.round((data.coverage ?? 0) * 100)
-        // 翻译流本身已经报错时，不要把「为什么失败」覆盖成覆盖率提示。
-        setTranslationNotice((prev) =>
-          prev?.tone === 'error'
-            ? prev
-            : {
-                tone: 'warn',
-                text: `译文 PDF 已生成，但正文覆盖率只有 ${pct}%，未翻部分保留原文。`,
-                action: 'retry',
-              },
-        )
-      }
+      // 译文 PDF 已成功生成即视为完成：个别页/块覆盖率不足属设计保留原文，不再提示问题
     } catch (e) {
       setTranslationNotice({
         tone: 'error',
@@ -650,7 +638,10 @@ export function ReaderView({ paperId, onBack }: Props) {
           fullRunning.current = false
           setTranslating(false)
 
-          if (terminal === 'paused') {
+          if ((report?.translated ?? 0) > 0) {
+            // 只要译文已生成成功，就不再提示任何失败块 / 覆盖率 / 保留原文等“问题”
+            setTranslationNotice(null)
+          } else if (terminal === 'paused') {
             setTranslationNotice({
               tone: 'warn',
               text: lastError?.message || '翻译任务已暂停，进度已保存。',
@@ -693,13 +684,7 @@ export function ReaderView({ paperId, onBack }: Props) {
                 text: `正文翻译完成 0/${report.total}，${report.failed} 块失败；已跳过生成空译文 PDF。`,
                 action: report.failed ? 'retry' : undefined,
               })
-            } else if (report.failed > 0 || report.coverage < 1) {
-              const pct = Math.round(report.coverage * 100)
-              setTranslationNotice({
-                tone: 'warn',
-                text: `已译 ${report.translated}/${report.total}（${pct}%），${report.failed} 块失败；未翻部分保留原文。`,
-                action: 'retry',
-              })
+
             } else {
               setTranslationNotice(null)
             }
@@ -839,12 +824,14 @@ export function ReaderView({ paperId, onBack }: Props) {
     if (manifest && manifest.eligible_total === 0) {
       setTranslateStarting(false)
       const refs = manifest.excluded?.reference ?? 0
-      setTranslationNotice({
-        tone: 'error',
-        text: refs
-          ? `本篇有 ${refs} 条参考文献，但没有可翻译的正文块；参考文献按设计保留原文。`
-          : '本篇没有可翻译的正文块（可能是扫描版或解析未完成），不会生成译文 PDF。',
-      })
+      // 纯参考文献论文按设计保留原文，属正常结果，不提示问题；
+      // 只有「完全找不到可译正文（疑似扫描版/解析未完成）」才提示。
+      if (refs === 0) {
+        setTranslationNotice({
+          tone: 'error',
+          text: '本篇没有可翻译的正文块（可能是扫描版或解析未完成），不会生成译文 PDF。',
+        })
+      }
       return
     }
     if (!pending) {
@@ -1100,10 +1087,10 @@ export function ReaderView({ paperId, onBack }: Props) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [dualMode])
 
-  // 进入对照模式时默认展开右侧「备注」面板；用户手动收起后不再自动弹出
+  // 进入对照模式（左原文 + 右译文）时默认展开右侧固定批注栏；译文单栏走审阅模式，不需要它
   useEffect(() => {
-    if (dualMode) setNotesDockOpen(true)
-  }, [dualMode])
+    if (dualMode && dualShowSource) setNotesDockOpen(true)
+  }, [dualMode, dualShowSource])
 
   // 进入双栏前先确认译文 PDF 是否存在，避免 pdf.js 去加载 404
   const autoPdfBuildRef = useRef(false)
@@ -1254,8 +1241,8 @@ export function ReaderView({ paperId, onBack }: Props) {
 
   const togglePanel = () => {
     if (readingLayoutWidth() < AUTO_COLLAPSE_WIDTH) narrowPanelOverride.current = true
-    // 双栏/PDF 阅读器左上角图标：双栏默认折叠，点一下＝展开阅读侧栏
-    if (dualCollapsed) {
+    // 对照双栏左上角图标：对照默认折叠，点一下＝展开阅读侧栏；译文单栏按普通侧栏开关处理
+    if (dualCollapsed && dualShowSource) {
       setDualCollapsed(false)
       setAutoCollapsed(false)
       setPanelCollapsed(false)
@@ -2041,16 +2028,17 @@ export function ReaderView({ paperId, onBack }: Props) {
     node?.scrollIntoView({ behavior: 'smooth', block: 'start' })
   }
 
-  /** 双击正文里的荧光笔/批注：左侧切到「批注」，并高亮对应卡片；对照模式则展开右侧备注面板。 */
+  /** 双击/单击正文里的荧光笔/批注：拉起右侧固定批注栏或左侧批注列表，并高亮对应卡片。 */
   const openAnnotation = useCallback((annotation: Annotation) => {
-    if (dualMode) {
+    if (dualMode && dualShowSource && !narrowLayout) {
+      // 对照模式：展开右侧固定批注栏并定位（点哪一侧批注，侧栏会自动切到该侧）
       setNotesDockOpen(true)
     } else {
       setPanelCollapsed(false)
       setPanelTab('comments')
     }
     setFocusAnnotation({ id: annotation.id, at: Date.now() })
-  }, [dualMode])
+  }, [dualMode, dualShowSource, narrowLayout])
 
   /** 双击自动阅读重点：左侧切到「阅读重点」，并定位对应条目。 */
   const openHighlight = useCallback((highlight: ReadingHighlight) => {
@@ -2091,7 +2079,8 @@ export function ReaderView({ paperId, onBack }: Props) {
     setTranslatedPdfReady(true)
     setTranslateStarting(false)
     setDualMode(true)
-    setDualCollapsed(true)
+    // 只有对照（左右双栏）默认折叠阅读助手；译文单栏保持侧栏现状，不主动收起
+    setDualCollapsed(showSource)
     setPdfMode(false)
     const url = new URL(window.location.href)
     url.searchParams.set('view', 'dual')
@@ -2132,6 +2121,15 @@ export function ReaderView({ paperId, onBack }: Props) {
       localStorage.setItem(PDF_REVIEW_KEY, next ? '1' : '0')
     } catch {
       // 写不了就只在本次会话生效
+    }
+  }
+
+  /** 顶栏「审阅」图标统一入口：对照模式展开/收起右侧批注栏，单栏切换页面右侧审阅卡片。 */
+  const toggleReviewEntry = () => {
+    if (dualMode && dualShowSource) {
+      setNotesDockOpen((open) => !open)
+    } else {
+      togglePdfReview()
     }
   }
 
@@ -2269,9 +2267,9 @@ export function ReaderView({ paperId, onBack }: Props) {
         pdfHref={pdfHref}
         pdfExpanded={pdfExpanded}
         onTogglePdfExpand={togglePdfExpand}
-        pdfReview={pdfReview}
+        pdfReview={dualMode && dualShowSource ? notesDockOpen : pdfReview}
         narrow={narrowLayout}
-        onTogglePdfReview={togglePdfReview}
+        onTogglePdfReview={toggleReviewEntry}
         panelCollapsed={panelHidden}
         onTogglePanel={togglePanel}
         showPanelToggle={!(pdfMode && pdfExpanded)}
@@ -2439,6 +2437,7 @@ focusAnnotation={focusAnnotation}
           </>
         )}
         {dualMode ? (
+          <div className="reader-split">
           <DualReader
             showSource={dualShowSource}
             syncEnabled={dualSync}
@@ -2488,6 +2487,7 @@ focusAnnotation={focusAnnotation}
                   annotationActions={annotationActions}
                   onOpenAnnotation={openAnnotation}
                   onAskQuote={addQuote}
+                  clickOpensSidebar
                   reviewMode={false}
                   focusAnnotation={focusAnnotation}
                   pdfSide="source"
@@ -2524,9 +2524,11 @@ focusAnnotation={focusAnnotation}
                     annotationActions={annotationActions}
                     onOpenAnnotation={openAnnotation}
                     onAskQuote={addQuote}
+                    clickOpensSidebar={dualShowSource}
                     focusAnnotation={focusAnnotation}
                     pdfSide="zh"
-                    reviewMode={false}
+                    layoutBlocks={paper.blocks}
+                    reviewMode={pdfReview && !dualShowSource && !narrowLayout}
                   />
                 </Suspense>
               ) : (
@@ -2551,6 +2553,23 @@ focusAnnotation={focusAnnotation}
               )
             }
           />
+          {dualShowSource && (
+            <NotesDock
+              open={notesDockOpen}
+              count={annotations.length}
+              paper={paper}
+              annotations={annotations}
+              onOpen={() => setNotesDockOpen(true)}
+              onClose={() => setNotesDockOpen(false)}
+              onJump={jump}
+              onUpdate={annotationActions?.update ?? (async () => {})}
+              onDelete={annotationActions?.remove ?? (async () => {})}
+              focusAnnotation={focusAnnotation}
+              onFocus={(item) => setFocusAnnotation({ id: item.id, at: Date.now() })}
+              defaultSide="source"
+            />
+          )}
+          </div>
         ) : pdfMode ? (
           <Suspense
             fallback={
@@ -2623,21 +2642,7 @@ hint={
             onOpenHighlight={openHighlight}
           />
         )}
-        {dualMode && (
-          <NotesDock
-            open={notesDockOpen}
-            count={annotations.length}
-            paper={paper}
-            annotations={annotations}
-            onOpen={() => setNotesDockOpen(true)}
-            onClose={() => setNotesDockOpen(false)}
-            onJump={jump}
-            onUpdate={annotationActions?.update ?? (async () => {})}
-            onDelete={annotationActions?.remove ?? (async () => {})}
-            focusAnnotation={focusAnnotation}
-            onFocus={(item) => setFocusAnnotation({ id: item.id, at: Date.now() })}
-          />
-        )}
+
       </div>
 
       {(!(pdfMode && pdfExpanded) || narrowLayout) && (

@@ -21,6 +21,7 @@ import {
 } from '../lib/library'
 import {
   AnnotationPopover,
+  AnnotationToolbar,
   RichText,
   SelectionToolbar,
   TranslateCard,
@@ -95,6 +96,11 @@ export function BlockView({
   // 已固定的划词翻译卡片可多张并存；固定后脱离选区，继续选下一段不会把它收掉
   const [pinnedTranslations, setPinnedTranslations] = useState<PinnedTranslate[]>([])
   const [editing, setEditing] = useState<{ annotation: Annotation; rect: DOMRect } | null>(null)
+  // 单击已有批注/荧光笔：弹出「翻译/复制/注释/样式/链接/删除」小组件
+  const [annToolbar, setAnnToolbar] = useState<{
+    annotation: Annotation
+    rect: DOMRect
+  } | null>(null)
   const [citePopup, setCitePopup] = useState<{
     marker: string
     rect: DOMRect
@@ -225,7 +231,10 @@ export function BlockView({
         pair,
       })
       // 荧光笔和批注建好后都打开编辑框：用户可以顺手写一句，也可以直接关掉
-      if (row) setEditing({ annotation: row, rect: current.rect })
+      if (row) {
+        setAnnToolbar(null)
+        setEditing({ annotation: row, rect: current.rect })
+      }
     } catch (err) {
       console.warn('添加标注失败：', err)
     }
@@ -390,9 +399,13 @@ export function BlockView({
           inlineMath={b.inline_math}
           className="para-en"
           onCite={openCite}
-          onAnnotationClick={(annotation, rect) => setEditing({ annotation, rect })}
+          onAnnotationClick={(annotation, rect) => {
+            setEditing(null)
+            setAnnToolbar({ annotation, rect })
+          }}
           onAnnotationOpen={(annotation) => {
             setEditing(null)
+            setAnnToolbar(null)
             onOpenAnnotation?.(annotation)
           }}
           onHighlightOpen={onOpenHighlight}
@@ -408,9 +421,13 @@ export function BlockView({
               inlineMath={zhInlineMath}
               className="para-zh"
               onCite={openCite}
-              onAnnotationClick={(annotation, rect) => setEditing({ annotation, rect })}
+              onAnnotationClick={(annotation, rect) => {
+                setEditing(null)
+                setAnnToolbar({ annotation, rect })
+              }}
               onAnnotationOpen={(annotation) => {
                 setEditing(null)
+                setAnnToolbar(null)
                 onOpenAnnotation?.(annotation)
               }}
               onHighlightOpen={onOpenHighlight}
@@ -498,6 +515,15 @@ export function BlockView({
             setEditing(null)
           }}
           onClose={() => setEditing(null)}
+        />
+      )}
+
+      {annToolbar && annotationActions && (
+        <AnnotationToolbar
+          annotation={annToolbar.annotation}
+          rect={annToolbar.rect}
+          actions={annotationActions}
+          onClose={() => setAnnToolbar(null)}
         />
       )}
 

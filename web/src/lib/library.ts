@@ -1313,6 +1313,10 @@ export interface Annotation {
   rects?: PdfRect[] | null
   /** PDF 标注所在侧：原文 PDF 为 source，译文 PDF 为 zh；重排段落标注为空 */
   pdf_side?: 'source' | 'zh' | null
+  /** 批注关联的外部链接（可选） */
+  url?: string | null
+  /** 批注关联的文档内页码（可选） */
+  link_page?: number | null
   created_at: number
   updated_at: number
 }
@@ -1340,6 +1344,8 @@ export async function addAnnotation(
     page?: number
     rects?: PdfRect[]
     pdf_side?: 'source' | 'zh'
+    url?: string | null
+    link_page?: number | null
   },
 ): Promise<Annotation> {
   return jsonFetch(`/api/papers/${paperId}/annotations`, {
@@ -1360,6 +1366,10 @@ export async function updateAnnotation(
     pair?: AnnotationPair
     /** 批注线型：下划线 / 波浪线（仅批注有效） */
     line_style?: AnnotationLineStyle | null
+    /** 批注关联的外部链接 */
+    url?: string | null
+    /** 批注关联的文档内页码 */
+    link_page?: number | null
   },
 ): Promise<Annotation> {
   return jsonFetch(`/api/papers/${paperId}/annotations/${annotationId}`, {

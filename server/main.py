@@ -1906,7 +1906,9 @@ def _render_translated_page_png(
     图片即可做到像看普通 PDF 一样流畅。缓存按译文文件 mtime 失效，译文重建后自动
     重新渲染。
     """
-    width = max(480, min(int(width or 1400), 1600))
+    # 译文页图会被前端按「显示宽度 × 整站缩放 × 设备像素比」请求，这里放宽上限，
+    # 避免高分屏下位图被放大发虚（原文侧由 pdf.js 按 DPR 绘制，天然清晰）。
+    width = max(480, min(int(width or 1400), 3200))
     try:
         src_mtime = int(pdf_path.stat().st_mtime)
     except OSError:
@@ -2242,6 +2244,9 @@ class AnnotationIn(BaseModel):
     rects: list[PdfRectIn] | None = Field(None, max_length=200)
     # PDF 标注所在侧：source = 原文 PDF，zh = 译文 PDF（为空按原文处理）
     pdf_side: str | None = Field(None, pattern="^(source|zh)$")
+    # 批注关联的外部链接 / 文档内页码（二选一）
+    url: str | None = Field(None, max_length=2000)
+    link_page: int | None = Field(None, ge=1, le=100000)
 
 
 class AnnotationPatch(BaseModel):
@@ -2253,6 +2258,9 @@ class AnnotationPatch(BaseModel):
     pair: AnnotationPairIn | None = None
     # 批注线型：下划线 / 波浪线；荧光笔忽略该字段
     line_style: str | None = Field(None, pattern="^(underline|wavy)$")
+    # 批注关联的外部链接 / 文档内页码（传 null 可清空）
+    url: str | None = Field(None, max_length=2000)
+    link_page: int | None = Field(None, ge=1, le=100000)
 
 
 def _annotation_text(blocks: list[dict], block_id: str, source: str) -> str:
@@ -2326,6 +2334,8 @@ async def add_annotation(paper_id: str, req: AnnotationIn) -> dict:
                 "page": req.page,
                 "rects": rects,
                 "pdf_side": req.pdf_side or "source",
+                "url": req.url,
+                "link_page": req.link_page,
             },
         )
 
@@ -2347,6 +2357,8 @@ async def add_annotation(paper_id: str, req: AnnotationIn) -> dict:
             "line_style": line_style,
             "note": req.note,
             "pair": pair,
+            "url": req.url,
+            "link_page": req.link_page,
         },
     )
 

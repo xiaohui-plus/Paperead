@@ -569,6 +569,8 @@ class LibraryStore:
             "page": int(data["page"]) if data.get("page") else None,
             "rects": data.get("rects") or None,
             "pdf_side": data.get("pdf_side") or None,
+            "url": data.get("url") or None,
+            "link_page": int(data["link_page"]) if data.get("link_page") else None,
             "created_at": now,
             "updated_at": now,
         }
@@ -581,15 +583,27 @@ class LibraryStore:
     def update_annotation(
         self, paper_id: str, annotation_id: str, patch: dict[str, Any]
     ) -> dict[str, Any] | None:
-        allowed = {"color", "note", "quote", "start", "end", "pair", "line_style"}
+        allowed = {
+            "color",
+            "note",
+            "quote",
+            "start",
+            "end",
+            "pair",
+            "line_style",
+            "url",
+            "link_page",
+        }
         with self._lock:
             rows = self.list_annotations(paper_id)
             for row in rows:
                 if row.get("id") != annotation_id:
                     continue
                 for key, value in patch.items():
-                    if key in allowed and value is not None:
-                        row[key] = value
+                    if key in allowed:
+                        # 链接/页码允许显式清空（传 null），其余字段忽略空值
+                        if value is not None or key in {"url", "link_page"}:
+                            row[key] = value
                 row["updated_at"] = time.time()
                 self._write_annotations(paper_id, rows)
                 return row

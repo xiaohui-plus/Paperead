@@ -32,12 +32,17 @@ import { canRunLocally, serverReachable } from '../lib/connectivity'
 import { streamLocalChat } from '../lib/localLlm'
 import {
   IconChat,
+  IconCheck,
   IconChevronDown,
+  IconComment,
+  IconCopy,
 
+  IconExternalLink,
   IconHand,
   IconHighlighter,
   IconPin,
   IconTranslate,
+  IconTrash,
   IconUnderline,
   IconWavy,
 } from './icons'
@@ -85,6 +90,8 @@ export interface AnnotationActions {
       note?: string
       pair?: AnnotationPair
       line_style?: AnnotationLineStyle | null
+      url?: string | null
+      link_page?: number | null
     },
   ) => Promise<void>
   remove: (id: string) => Promise<void>
@@ -709,6 +716,7 @@ export function SelectionToolbar({
   text,
   onPick,
   onComment,
+  onCopy,
   onAsk,
   onPinCard,
   pageZoom = 1,
@@ -719,6 +727,7 @@ export function SelectionToolbar({
   text?: string
   onPick: (color: AnnotationColor) => void
   onComment: (color: AnnotationColor, lineStyle: AnnotationLineStyle) => void
+  onCopy?: () => void
   /** 把选中的文字作为引用带到左侧问答面板 */
   onAsk?: () => void
   /** 固定翻译卡片：卡片交给视图层保存，工具条随即收起，可继续选下一段 */
@@ -1003,6 +1012,11 @@ export function SelectionToolbar({
           onUse={() => apply('comment', cmColor, 'wavy')}
           onChoose={(color) => apply('comment', color, 'wavy')}
         />
+        {onCopy && (
+          <button type="button" className="hl-tool-btn" title="复制选中的文字" aria-label="复制选中的文字" onClick={onCopy}>
+            <IconCopy />
+          </button>
+        )}
         {text && (
           <button
             type="button"
@@ -1590,6 +1604,413 @@ function ToolAction({
         ))}
       </div>
     </div>
+  )
+}
+
+/**
+ * 点击已有批注 / 荧光笔时弹出的操作小组件：
+ * 翻译 / 复制 / 注释 / 样式 / 链接或网址 / 删除。
+ *
+ * 与划词工具条同一套浮层定位与拖拽；翻译卡片、备注编辑、链接输入都在工具条旁展开。
+ */
+export function AnnotationToolbar({
+  annotation,
+  rect,
+  pageZoom = 1,
+  actions,
+  onClose,
+}: {
+  annotation: Annotation
+  rect: DOMRect
+  pageZoom?: number
+  actions: AnnotationActions
+  onClose: () => void
+}) {
+  const isComment = annotation.kind === 'comment'
+  const [translation, setTranslation] = useState<TranslateState>({ status: 'idle' })
+  const [noteOpen, setNoteOpen] = useState(false)
+  const [linkOpen, setLinkOpen] = useState(false)
+  const [styleOpen, setStyleOpen] = useState(false)
+  const [linkTab, setLinkTab] = useState<'url' | 'page'>('url')
+  const [linkUrl, setLinkUrl] = useState(annotation.url ?? '')
+  const [linkPage, setLinkPage] = useState(
+    annotation.link_page ? String(annotation.link_page) : '',
+  )
+  const [note, setNote] = useState(annotation.note)
+  const [color, setColor] = useState<AnnotationColor>(annotation.color)
+  const [lineStyle, setLineStyle] = useState<AnnotationLineStyle>(
+    annotation.line_style ?? 'underline',
+  )
+  const [copied, setCopied] = useState(false)
+  const targetName = langLabel(loadTargetLang())
+
+  const barRef = useRef<HTMLDivElement>(null)
+  const [barWidth, setBarWidth] = useState(0)
+  useLayoutEffect(() => {
+    const el = barRef.current
+    if (!el) return
+    const next = el.offsetWidth
+    setBarWidth((prev) => (prev === next ? prev : next))
+  })
+
+  useEffect(() => {
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as HTMLElement
+      if (target.closest('.hl-ann-toolbar, .hl-ann-note, .hl-link-panel, .hl-translate')) {
+        return
+      }
+      onClose()
+    }
+    document.addEventListener('pointerdown', onPointerDown)
+    return () => document.removeEventListener('pointerdown', onPointerDown)
+  }, [onClose])
+
+  const zoom = uiZoom()
+  const anchorRect = layoutRect(rect, zoom)
+  const pad = VIEWPORT_PAD / zoom
+  const width = barWidth || 210
+  const baseLeft = clampPosition(
+    anchorRect.left + anchorRect.width / 2 - width / 2,
+    pad,
+    window.innerWidth / zoom - width - pad,
+  )
+  const below = anchorRect.bottom + FLOAT_GAP / zoom
+  const maxTop = window.innerHeight / zoom - TOOLBAR_HEIGHT - pad
+  const baseTop =
+    below <= maxTop
+      ? below
+      : clampPosition(anchorRect.top - TOOLBAR_HEIGHT - FLOAT_GAP / zoom, pad, maxTop)
+  const drag = useFloatDrag(
+    { left: baseLeft, top: baseTop, width },
+    `${annotation.id}:${rect.left}:${rect.top}`,
+  )
+  const panelTop = clampPosition(
+    drag.top + TOOLBAR_HEIGHT + 8 / zoom,
+    pad,
+    window.innerHeight / zoom - 40,
+  )
+  const panelLeft = clampPosition(
+    drag.left,
+    pad,
+    window.innerWidth / zoom - Math.min(320, window.innerWidth / zoom - pad * 2) - pad,
+  )
+
+  const chooseColor = async (next: AnnotationColor) => {
+    if (next === color) return
+    setColor(next)
+    rememberAnnotationColor(annotation.kind, next)
+    await actions.update(annotation.id, { color: next })
+    setStyleOpen(false)
+  }
+
+  const chooseLine = async (next: AnnotationLineStyle) => {
+    if (next === lineStyle) return
+    setLineStyle(next)
+    await actions.update(annotation.id, { line_style: next })
+  }
+
+  const saveNote = async () => {
+    await actions.update(annotation.id, { note })
+    setNoteOpen(false)
+  }
+
+  const saveLink = async () => {
+    if (linkTab === 'url') {
+      const value = linkUrl.trim()
+      await actions.update(annotation.id, { url: value || null, link_page: null })
+    } else {
+      const page = Number(linkPage)
+      if (!Number.isFinite(page) || page < 1) return
+      await actions.update(annotation.id, { link_page: Math.floor(page), url: null })
+    }
+    setLinkOpen(false)
+  }
+
+  const remove = async () => {
+    await actions.remove(annotation.id)
+    onClose()
+  }
+
+  const copyQuote = async () => {
+    try {
+      await navigator.clipboard.writeText(annotation.quote)
+      setCopied(true)
+      window.setTimeout(() => setCopied(false), 1500)
+    } catch {
+      // 剪贴板不可用时静默忽略
+    }
+  }
+
+  /** 本机模型通道：手机壳 / 离线时逐段回填。 */
+  const translateLocally = async (source: string, lang: string) => {
+    const cfg = readyModel(loadModelSettings(), 'answer')
+    if (!cfg) throw new Error('还没有配置回答模型。请到「设置 → 模型」填写模型与 API Key 后再试。')
+    let acc = ''
+    const full = await streamLocalChat({
+      config: { baseUrl: cfg.baseUrl, apiKey: cfg.apiKey, model: cfg.model },
+      messages: [
+        {
+          role: 'system' as const,
+          content:
+            `你是学术论文翻译专家，把用户选中的文字翻译成${langLabel(lang)}。` +
+            '只输出译文正文，不要解释、不要加引号或 Markdown 代码块。' +
+            '数学公式、引用编号与 URL 请原样保留，不要改写。',
+        },
+        { role: 'user' as const, content: stripDotLeaders(source) },
+      ],
+      temperature: 0.2,
+      maxTokens: 1200,
+      onDelta: (delta) => {
+        acc += delta
+        setTranslation({ status: 'loading', partial: acc })
+      },
+    })
+    const value = stripDotLeaders(full).trim()
+    if (!value) throw new Error('模型没有返回译文')
+    setTranslation({ status: 'done', value })
+  }
+
+  const translate = async () => {
+    const source = annotation.quote?.trim()
+    if (!source) return
+    setTranslation({ status: 'loading' })
+    const cfg = readyModel(loadModelSettings(), 'answer')
+    if (!cfg) {
+      setTranslation({
+        status: 'error',
+        message: '还没有配置回答模型。请到「设置 → 模型」填写模型与 API Key 后再试。',
+      })
+      return
+    }
+    const lang = loadTargetLang()
+    try {
+      const online = await serverReachable()
+      if (online) {
+        try {
+          const result = await translateText(source, toPayload(cfg), lang)
+          setTranslation({ status: 'done', value: result.translation })
+          return
+        } catch (err) {
+          if (!canRunLocally()) throw err
+        }
+      } else if (!canRunLocally()) {
+        throw new Error('连不上本地服务，请确认服务已启动后重试。')
+      }
+      await translateLocally(source, lang)
+    } catch (err) {
+      const message = err instanceof Error ? err.message : '翻译失败，请稍后重试'
+      setTranslation({ status: 'error', message })
+    }
+  }
+
+  return (
+    <>
+      <div
+        ref={barRef}
+        className={`hl-toolbar hl-ann-toolbar${drag.dragging ? ' is-dragging' : ''}`}
+        style={{ left: drag.left, top: drag.top }}
+        {...drag.handlers}
+      >
+        <button
+          type="button"
+          className="hl-tool-btn hl-translate-btn"
+          title="翻译此批注"
+          aria-label="翻译"
+          onClick={() => void translate()}
+        >
+          <IconTranslate />
+        </button>
+        <button
+          type="button"
+          className="hl-tool-btn"
+          title="复制原文"
+          aria-label="复制"
+          onClick={() => void copyQuote()}
+        >
+          {copied ? <IconCheck /> : <IconCopy />}
+        </button>
+        <button
+          type="button"
+          className="hl-tool-btn"
+          data-active={noteOpen}
+          title="注释"
+          aria-label="注释"
+          onClick={() => {
+            setLinkOpen(false)
+            setNoteOpen((v) => !v)
+          }}
+        >
+          <IconComment />
+        </button>
+        <div className="hl-tool">
+          <button
+            type="button"
+            className="hl-tool-btn"
+            data-active={styleOpen}
+            title="样式：颜色"
+            aria-label="样式"
+            onClick={() => {
+              setNoteOpen(false)
+              setLinkOpen(false)
+              setStyleOpen((v) => !v)
+            }}
+          >
+            <IconHighlighter />
+            <span className={`hl-tool-current hl-${color}`} aria-hidden />
+          </button>
+          <div
+            className="hl-tool-palette"
+            data-open={styleOpen || undefined}
+            role="menu"
+            aria-label="标注颜色"
+          >
+            {HL_COLORS.map((c) => (
+              <button
+                key={c.key}
+                type="button"
+                className={`hl-dot hl-${c.key}`}
+                data-active={c.key === color}
+                title={c.label}
+                aria-label={`颜色 ${c.label}`}
+                onClick={() => void chooseColor(c.key)}
+              />
+            ))}
+          </div>
+        </div>
+        <button
+          type="button"
+          className="hl-tool-btn"
+          data-active={linkOpen}
+          title="链接或网址"
+          aria-label="链接或网址"
+          onClick={() => {
+            setNoteOpen(false)
+            setLinkOpen((v) => !v)
+          }}
+        >
+          <IconExternalLink />
+        </button>
+        <button
+          type="button"
+          className="hl-tool-btn hl-ann-danger"
+          title="删除"
+          aria-label="删除"
+          onClick={() => void remove()}
+        >
+          <IconTrash />
+        </button>
+      </div>
+
+      {noteOpen && (
+        <div
+          className="hl-editor hl-ann-note"
+          style={{ left: panelLeft, top: panelTop }}
+          onMouseDown={(e) => e.stopPropagation()}
+        >
+          <div className="hl-editor-head">
+            <span className="hl-editor-kind">{isComment ? '批注' : '荧光笔'}</span>
+            <span className="hl-editor-quote" title={annotation.quote}>
+              “{annotation.quote}”
+            </span>
+          </div>
+          {isComment && (
+            <div className="hl-editor-lines" role="group" aria-label="批注线型">
+              <button
+                type="button"
+                className="hl-line-option"
+                data-active={lineStyle === 'underline'}
+                title="下划线批注"
+                onClick={() => void chooseLine('underline')}
+              >
+                <IconUnderline />
+                <span>划线</span>
+              </button>
+              <button
+                type="button"
+                className="hl-line-option"
+                data-active={lineStyle === 'wavy'}
+                title="波浪线批注"
+                onClick={() => void chooseLine('wavy')}
+              >
+                <IconWavy />
+                <span>波浪线</span>
+              </button>
+            </div>
+          )}
+          <textarea
+            className="hl-editor-note"
+            value={note}
+            autoFocus
+            placeholder={isComment ? '写下你的批注…' : '写点笔记…（可不填）'}
+            onChange={(e) => setNote(e.target.value)}
+            rows={3}
+          />
+          <div className="hl-editor-actions">
+            <button type="button" className="link-btn danger" onClick={() => void remove()}>
+              删除
+            </button>
+            <button
+              type="button"
+              className="btn small primary"
+              onClick={() => void saveNote()}
+            >
+              保存
+            </button>
+          </div>
+        </div>
+      )}
+
+      {linkOpen && (
+        <div className="hl-link-panel" style={{ left: panelLeft, top: panelTop }}>
+          <div className="hl-link-tabs">
+            <button type="button" data-active={linkTab === 'url'} onClick={() => setLinkTab('url')}>
+              网址
+            </button>
+            <button type="button" data-active={linkTab === 'page'} onClick={() => setLinkTab('page')}>
+              页
+            </button>
+          </div>
+          {linkTab === 'url' ? (
+            <div className="hl-link-row">
+              <input
+                value={linkUrl}
+                placeholder="输入您想要链接的URL"
+                onChange={(e) => setLinkUrl(e.target.value)}
+              />
+              <button type="button" className="btn small primary" onClick={() => void saveLink()}>
+                链接
+              </button>
+            </div>
+          ) : (
+            <div className="hl-link-row">
+              <input
+                type="number"
+                min={1}
+                value={linkPage}
+                placeholder="输入页码"
+                onChange={(e) => setLinkPage(e.target.value)}
+              />
+              <button type="button" className="btn small primary" onClick={() => void saveLink()}>
+                链接
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
+      {translation.status !== 'idle' && (
+        <TranslateCard
+          anchor={{ left: drag.left, top: drag.top, width }}
+          state={translation}
+          target={targetName}
+          resetKey={annotation.id}
+          pinned={false}
+          pageZoom={pageZoom}
+          onClose={() => setTranslation({ status: 'idle' })}
+          onRetry={() => void translate()}
+        />
+      )}
+    </>
   )
 }
 

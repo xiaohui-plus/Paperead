@@ -13,6 +13,16 @@ interface Props {
   focusAnnotation?: { id: string; at: number } | null
   /** 点击备注卡片：在 PDF 上定位并高亮对应的标注（原文 ↔ 批注双向对应） */
   onFocus?: (item: Annotation) => void
+  /**
+   * 按标注所属侧过滤：'source' 只显示划在原文 PDF 上的标注、'zh' 只显示译文侧，
+   * 'all' 或省略则两侧合并。对照/译文阅读用它在固定批注栏里把原文与译文批注分开。
+   */
+  sideFilter?: 'all' | 'source' | 'zh'
+}
+
+/** 一条标注属于原文侧还是译文侧（PDF 标注看 pdf_side，重排标注看 source）。 */
+function sideOfAnnotation(item: Annotation): 'source' | 'zh' {
+  return item.pdf_side === 'zh' || item.source === 'zh' ? 'zh' : 'source'
 }
 
 const TYPE_LABEL: Record<Annotation['kind'], string> = {
@@ -81,6 +91,7 @@ export function CommentsPanel({
   onDelete,
   focusAnnotation,
   onFocus,
+  sideFilter = 'all',
 }: Props) {
   // 删除二次确认：客户端 WebView 下原生 window.confirm 返回值不可靠，
   // 这里用组件内状态做「确认 / 取消」，取消绝不触发删除。
@@ -110,12 +121,14 @@ export function CommentsPanel({
   )
   const items = useMemo(
     () =>
-      [...annotations].sort(
-        (a, b) =>
-          pageOfAnnotation(a, pageOf) - pageOfAnnotation(b, pageOf) ||
-          positionOf(a) - positionOf(b),
-      ),
-    [annotations, pageOf],
+      [...annotations]
+        .filter((item) => sideFilter === 'all' || sideOfAnnotation(item) === sideFilter)
+        .sort(
+          (a, b) =>
+            pageOfAnnotation(a, pageOf) - pageOfAnnotation(b, pageOf) ||
+            positionOf(a) - positionOf(b),
+        ),
+    [annotations, pageOf, sideFilter],
   )
   const comments = items.filter((item) => item.kind === 'comment').length
   const highlights = items.length - comments

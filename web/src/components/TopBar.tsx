@@ -423,12 +423,20 @@ export function TopBar({
           </button>
         )}
 
-        {pdfMode && !dualMode && !narrow && (
+        {(pdfMode || dualMode) && !narrow && (
           <button
             className="icon-btn pdf-review-toggle"
             data-active={pdfReview}
             aria-pressed={pdfReview}
-            title={pdfReview ? '退出审阅模式' : '审阅模式：在页面右侧显示批注'}
+            title={
+              dualMode
+                ? pdfReview
+                  ? '收起右侧批注栏'
+                  : '审阅模式：展开右侧批注栏'
+                : pdfReview
+                  ? '退出审阅模式'
+                  : '审阅模式：在页面右侧显示批注'
+            }
             onClick={onTogglePdfReview}
           >
             <IconReview />
