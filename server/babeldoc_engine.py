@@ -131,6 +131,32 @@ def launcher(home: Path) -> list[str] | None:
     return [str(exe)] if exe is not None else None
 
 
+def launcher_missing(home: Path) -> list[str]:
+    """``launcher`` 失败时缺了哪些文件；用于把「没有启动文件」变成可诊断信息。
+
+    只做只读判定，不抛异常：解压目录不存在、权限不足时按「全部缺失」返回，
+    让调用方仍能给出明确文案而不是一个笼统的失败。
+    """
+    try:
+        if _exe_in(home) is not None:
+            return []
+        has_python = any(
+            (home / rel).is_file()
+            for rel in ("python/python.exe", "python/bin/python3", "python/bin/python")
+        )
+        has_runner = (home / "run_babeldoc.py").is_file()
+    except OSError:
+        return ["python/python.exe", "run_babeldoc.py"]
+    if has_python and has_runner:
+        return []
+    missing: list[str] = []
+    if not has_python:
+        missing.append("python/python.exe")
+    if not has_runner:
+        missing.append("run_babeldoc.py")
+    return missing
+
+
 def engine_home() -> Path | None:
     for home in _engine_candidates():
         try:

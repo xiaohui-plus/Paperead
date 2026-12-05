@@ -221,13 +221,25 @@ def _download(url: str, dest: Path, on_bytes) -> None:
             raise ValueError(f"下载源返回错误：{detail.strip()}")
         if "html" in content_type:
             raise ValueError("下载源返回网页而不是文件（依赖仓库为空或附件不存在）")
+        # 网络中途断开时 urllib 读到 EOF 就正常返回，不会抛错；只靠后面的整体
+        # SHA 校验会把「某卷被截断」笼统报成「内容校验失败」。这里先按响应头
+        # 的 Content-Length 拦一次，错误能直接归因到具体分卷。
+        expected = 0
+        raw_length = response.headers.get("Content-Length")
+        if raw_length and str(raw_length).isdigit():
+            expected = int(raw_length)
+        encoding = (response.headers.get("Content-Encoding") or "").lower()
+        written = 0
         with dest.open("wb") as handle:
             while True:
                 block = response.read(CHUNK)
                 if not block:
                     break
                 handle.write(block)
+                written += len(block)
                 on_bytes(len(block))
+        if expected and not encoding and written != expected:
+            raise ValueError(f"下载字节不完整（期望 {expected}，实得 {written}）")
 
 
 def _sha256(path: Path) -> str:
@@ -239,6 +251,55 @@ def _sha256(path: Path) -> str:
                 break
             digest.update(block)
     return digest.hexdigest()
+
+
+def _part_meta(manifest: dict[str, Any], parts: list[str]) -> dict[str, tuple[int, str]]:
+    """每个分卷的预期大小与 SHA-256（旧清单没有该字段时返回空）。
+
+    这是后加的兼容扩展：``parts`` 仍是字符串数组，旧客户端不会因为多出
+    ``part_meta`` 而改变行为；新客户端据此逐卷校验，某个源给出同名但不同批
+    的分卷时能立即识别并换源，而不是拼到最后只报「整体校验失败」。
+    """
+    raw = manifest.get("part_meta")
+    if not isinstance(raw, dict):
+        return {}
+    out: dict[str, tuple[int, str]] = {}
+    for name in parts:
+        item = raw.get(name)
+        if not isinstance(item, dict):
+            continue
+        try:
+            size = int(item.get("size") or 0)
+        except (TypeError, ValueError):
+            size = 0
+        sha = str(item.get("sha256") or "").strip().lower()
+        out[name] = (size, sha)
+    return out
+
+
+def _cache_dir() -> Path:
+    """拼好的压缩包缓存目录。重试时不必重新下载 200MB+ 的分卷。"""
+    root = babeldoc_engine.engine_root()
+    root.mkdir(parents=True, exist_ok=True)
+    return root / ".cache"
+
+
+def _prune_cache(cache: Path, keep: str) -> None:
+    if not cache.is_dir():
+        return
+    for child in cache.glob("*.zip"):
+        if child.name != f"{keep}.zip":
+            try:
+                child.unlink()
+            except OSError:
+                pass
+
+
+def _drop_cached_archive(path: Path) -> None:
+    try:
+        path.unlink()
+    except OSError:
+        pass
 
 
 def _safe_names(prefix: str, values: Any) -> list[str]:
@@ -263,6 +324,17 @@ def _safe_extract(
     root = target.resolve()
     with zipfile.ZipFile(archive) as bundle:
         infos = bundle.infolist()
+        # 引擎解压后约 600MB；磁盘不足时通常解到一半才失败，且报错难懂。
+        # 先按未压缩大小预估一次，空间不够直接给出可读原因，不白等。
+        need = sum(max(0, int(info.file_size)) for info in infos)
+        try:
+            free = shutil.disk_usage(target.parent).free
+        except OSError:
+            free = 0
+        if need and free and free < need + 64 * 1024 * 1024:
+            raise ValueError(
+                f"解压空间不足（需要约 {need // (1024 * 1024)} MB，可用 {free // (1024 * 1024)} MB）"
+            )
         for info in infos:
             dest = (target / info.filename).resolve()
             if dest != root and root not in dest.parents:
@@ -300,61 +372,119 @@ def _install(manifest: dict[str, Any], base_url: str) -> Path:
         expected_size = int(manifest.get("size") or 0)
     except (TypeError, ValueError):
         expected_size = 0
+    part_meta = _part_meta(manifest, parts)
 
     root = babeldoc_engine.engine_root()
     root.mkdir(parents=True, exist_ok=True)
     _cleanup_stale(root)
 
+    cache = _cache_dir()
+    _prune_cache(cache, expected_sha)
+    cached = cache / f"{expected_sha}.zip"
+
     work = root / f".download-{uuid.uuid4().hex[:10]}"
     work.mkdir(parents=True, exist_ok=True)
     try:
-        downloaded = 0
-
-        def on_bytes(count: int) -> None:
-            nonlocal downloaded
-            downloaded += count
-            if expected_size > 0:
-                # 2% 留给清单，下载阶段最多到 88%
-                _set(
-                    phase="download",
-                    percent=min(88, 2 + int(downloaded * 86 / expected_size)),
-                    bytes=downloaded,
-                    total=expected_size,
-                )
-            else:
-                _set(phase="download", bytes=downloaded)
-
         archive = work / ZIP_NAME
-        with archive.open("wb") as handle:
-            for name in parts:
-                temp = work / f"{name}.part"
-                ok = False
-                last_error: Exception | None = None
-                for base in _download_bases(base_url):
-                    # 失败换源时回滚进度，避免同分卷重复计数把百分比顶满。
-                    mark = downloaded
-                    url = f"{base}/{urllib.parse.quote(name)}"
-                    _set(source=urllib.parse.urlparse(base).netloc or base)
-                    try:
-                        _download(url, temp, on_bytes)
-                        ok = True
-                        break
-                    except (OSError, ValueError, urllib.error.URLError) as error:
-                        last_error = error
-                        downloaded = mark
-                        temp.unlink(missing_ok=True)
-                        log.warning("分卷 %s 从 %s 下载失败：%s", name, base, error)
-                if not ok:
-                    raise ValueError(f"分卷 {name} 下载失败：{last_error}")
-                with temp.open("rb") as source:
-                    shutil.copyfileobj(source, handle, CHUNK)
-                temp.unlink(missing_ok=True)
+        recycled = (
+            cached.is_file()
+            and (not expected_size or cached.stat().st_size == expected_size)
+            and _sha256(cached) == expected_sha
+        )
+        if recycled:
+            # 上次已经下载并校验过，但解压/启动文件检测失败（磁盘、杀软等）：
+            # 重试直接复用，避免再下一次 200MB+。
+            log.info("复用已校验的引擎压缩包：%s", cached)
+            _set(
+                phase="verify",
+                percent=90,
+                bytes=expected_size or cached.stat().st_size,
+                total=expected_size,
+                source="缓存",
+            )
+            archive = cached
+        else:
+            downloaded = 0
 
-        if expected_size and archive.stat().st_size != expected_size:
-            raise ValueError("下载体积与清单不一致")
-        _set(phase="verify", percent=90, bytes=expected_size or downloaded, total=expected_size)
-        if _sha256(archive) != expected_sha:
-            raise ValueError("下载内容校验失败，请重试")
+            def on_bytes(count: int) -> None:
+                nonlocal downloaded
+                downloaded += count
+                if expected_size > 0:
+                    # 2% 留给清单，下载阶段最多到 88%
+                    _set(
+                        phase="download",
+                        percent=min(88, 2 + int(downloaded * 86 / expected_size)),
+                        bytes=downloaded,
+                        total=expected_size,
+                    )
+                else:
+                    _set(phase="download", bytes=downloaded)
+
+            used: dict[str, str] = {}
+            with archive.open("wb") as handle:
+                for name in parts:
+                    temp = work / f"{name}.part"
+                    ok = False
+                    last_error: Exception | None = None
+                    want_size, want_sha = part_meta.get(name, (0, ""))
+                    for base in _download_bases(base_url):
+                        # 失败换源时回滚进度，避免同分卷重复计数把百分比顶满。
+                        mark = downloaded
+                        url = f"{base}/{urllib.parse.quote(name)}"
+                        host = urllib.parse.urlparse(base).netloc or base
+                        _set(source=host)
+                        try:
+                            _download(url, temp, on_bytes)
+                            # 逐卷校验：某个源给的是同名但不同批的分卷时，立即
+                            # 换下一个源，而不是拼到最后才报「整体校验失败」。
+                            if want_size and temp.stat().st_size != want_size:
+                                raise ValueError(
+                                    "分卷体积不符（期望 "
+                                    f"{want_size} 字节，实得 {temp.stat().st_size} 字节）"
+                                )
+                            if want_sha and _sha256(temp) != want_sha:
+                                raise ValueError("分卷内容校验失败")
+                            ok = True
+                            used[name] = host
+                            break
+                        except (OSError, ValueError, urllib.error.URLError) as error:
+                            last_error = error
+                            downloaded = mark
+                            temp.unlink(missing_ok=True)
+                            log.warning("分卷 %s 从 %s 下载失败：%s", name, host, error)
+                    if not ok:
+                        sources = "；".join(f"{n}←{h}" for n, h in used.items()) or "无"
+                        raise ValueError(
+                            f"分卷 {name} 下载失败：{last_error}（已取分卷来源：{sources}）"
+                        )
+                    with temp.open("rb") as source:
+                        shutil.copyfileobj(source, handle, CHUNK)
+                    temp.unlink(missing_ok=True)
+
+            if expected_size and archive.stat().st_size != expected_size:
+                raise ValueError(
+                    "下载体积与清单不一致（期望 "
+                    f"{expected_size}，实得 {archive.stat().st_size}）"
+                )
+            _set(
+                phase="verify",
+                percent=90,
+                bytes=expected_size or downloaded,
+                total=expected_size,
+            )
+            if _sha256(archive) != expected_sha:
+                sources = "；".join(f"{n}←{h}" for n, h in used.items()) or "未知"
+                raise ValueError(f"下载内容校验失败，请重试（分卷来源：{sources}）")
+
+            # 校验通过的成品留在缓存里：解压失败后点「重试」不必重下。
+            try:
+                cache.mkdir(parents=True, exist_ok=True)
+                tmp_cache = cache / f"{expected_sha}.zip.tmp"
+                shutil.copyfile(archive, tmp_cache)
+                os.replace(tmp_cache, cached)
+                archive = cached
+            except OSError as exc:  # noqa: BLE001 - 缓存失败只影响重试速度
+                log.warning("保存引擎下载缓存失败（不影响安装）：%s", exc)
 
         _set(phase="extract", percent=93)
         stage = work / "tree"
@@ -363,8 +493,13 @@ def _install(manifest: dict[str, Any], base_url: str) -> Path:
             _set(percent=93 + int(done * 6 / max(1, total)))
 
         _safe_extract(archive, stage, on_extract)
+        missing = babeldoc_engine.launcher_missing(stage)
         if babeldoc_engine.launcher(stage) is None:
-            raise ValueError("压缩包里没有可用的 BabelDOC 启动文件")
+            raise ValueError(
+                "压缩包里没有可用的 BabelDOC 启动文件（缺少 "
+                + "、".join(missing or ["python/python.exe", "run_babeldoc.py"])
+                + "）；可能是下载或解压不完整、磁盘空间不足，或安全软件拦截了引擎文件"
+            )
         _set(percent=99)
 
         # 统一落到当前期望版本目录：清单版本号与 ENGINE_VERSION 漂移时，
@@ -381,6 +516,7 @@ def _install(manifest: dict[str, Any], base_url: str) -> Path:
             # 另一个进程已经装好了：直接用现成的；目录在但启动文件缺失说明上次
             # 解压不完整，删掉重装，别让「已安装」状态永远修不好。
             if babeldoc_engine.launcher(target) is not None:
+                _drop_cached_archive(cached)
                 return target
             shutil.rmtree(target, ignore_errors=True)
         try:
@@ -389,6 +525,8 @@ def _install(manifest: dict[str, Any], base_url: str) -> Path:
             if not target.exists():
                 raise
         log.info("BabelDOC 引擎已安装：%s", target)
+        # 安装成功后压缩包不再需要，释放约一份分卷的磁盘。
+        _drop_cached_archive(cached)
         return target
     finally:
         shutil.rmtree(work, ignore_errors=True)

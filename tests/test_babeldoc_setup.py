@@ -18,7 +18,9 @@ def _fake_zip() -> bytes:
     return buffer.getvalue()
 
 
-def _release(tmp_path: Path, data: bytes, pieces: int = 2) -> tuple[Path, dict]:
+def _release(
+    tmp_path: Path, data: bytes, pieces: int = 2, *, with_meta: bool = True
+) -> tuple[Path, dict]:
     release = tmp_path / "release"
     release.mkdir()
     names: list[str] = []
@@ -39,6 +41,15 @@ def _release(tmp_path: Path, data: bytes, pieces: int = 2) -> tuple[Path, dict]:
         "size": len(data),
         "sha256": hashlib.sha256(data).hexdigest(),
     }
+    if with_meta:
+        part_meta = {}
+        for name in names:
+            part = (release / name).read_bytes()
+            part_meta[name] = {
+                "size": len(part),
+                "sha256": hashlib.sha256(part).hexdigest(),
+            }
+        manifest["part_meta"] = part_meta
     return release, manifest
 
 
@@ -64,6 +75,13 @@ def test_launcher_accepts_venv_exe(tmp_path: Path) -> None:
     assert babeldoc_engine.launcher(tmp_path) == [str(exe)]
 
 
+def test_launcher_missing_reports_absent_file(tmp_path: Path) -> None:
+    (tmp_path / "python").mkdir()
+    (tmp_path / "python" / "python.exe").write_bytes(b"stub")
+
+    assert babeldoc_engine.launcher_missing(tmp_path) == ["run_babeldoc.py"]
+
+
 def test_install_downloads_parts_and_extracts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     data = _fake_zip()
     release, manifest = _release(tmp_path, data)
@@ -78,6 +96,18 @@ def test_install_downloads_parts_and_extracts(tmp_path: Path, monkeypatch: pytes
     assert babeldoc_setup.status()["home"] == str(target)
     # 临时下载目录要清干净
     assert not list((data_dir / "engines" / "babeldoc").glob(".download-*"))
+
+
+def test_install_accepts_legacy_manifest_without_part_meta(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """旧清单只有字符串 parts：新客户端仍要能装，不能强行要求 part_meta。"""
+    release, manifest = _release(tmp_path, _fake_zip(), with_meta=False)
+    monkeypatch.setenv("PAPEREAD_DATA", str(tmp_path / "data"))
+
+    target = babeldoc_setup._install(manifest, release.as_uri())
+
+    assert (target / "run_babeldoc.py").is_file()
 
 
 def test_install_rejects_bad_checksum(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -119,6 +149,62 @@ def test_install_falls_back_to_secondary_source(
     assert babeldoc_setup.status()["ready"] is True
 
 
+def test_part_checksum_rejects_same_size_corrupted_source(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """同名同大小但内容被换过（异批分卷）的源要被逐卷校验拦住并换源。
+
+    旧逻辑只做整体 SHA：会先接受坏卷，最后只报笼统的「内容校验失败」；
+    逐卷校验能在坏卷处立即换源，最终拼出正确压缩包。
+    """
+    data = _fake_zip()
+    release, manifest = _release(tmp_path, data)
+    first = manifest["parts"][0]
+    backup = tmp_path / "backup"
+    backup.mkdir()
+    (backup / first).write_bytes((release / first).read_bytes())
+    # 同大小、不同内容：模拟固定 latest 残留的异批分卷
+    bad = bytearray((release / first).read_bytes())
+    bad[0] ^= 0xFF
+    (release / first).write_bytes(bytes(bad))
+    monkeypatch.setenv("PAPEREAD_DATA", str(tmp_path / "data"))
+    monkeypatch.setattr(
+        babeldoc_setup,
+        "_download_bases",
+        lambda primary: [primary, backup.as_uri()],
+    )
+
+    target = babeldoc_setup._install(manifest, release.as_uri())
+
+    assert (target / "run_babeldoc.py").is_file()
+
+
+def test_missing_launcher_error_names_the_missing_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """解压完整但缺启动文件时，错误要指出缺哪个文件，便于定位磁盘/杀软问题。"""
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as bundle:
+        bundle.writestr("python/python.exe", b"stub")
+    release, manifest = _release(tmp_path, buffer.getvalue())
+    monkeypatch.setenv("PAPEREAD_DATA", str(tmp_path / "data"))
+
+    with pytest.raises(ValueError, match="run_babeldoc.py"):
+        babeldoc_setup._install(manifest, release.as_uri())
+
+
+def test_install_clears_archive_cache_after_success(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """安装成功后不保留 200MB+ 的压缩包缓存。"""
+    release, manifest = _release(tmp_path, _fake_zip())
+    monkeypatch.setenv("PAPEREAD_DATA", str(tmp_path / "data"))
+
+    babeldoc_setup._install(manifest, release.as_uri())
+
+    assert not list(babeldoc_setup._cache_dir().glob("*.zip"))
+
+
 def test_safe_names_reject_traversal() -> None:
     with pytest.raises(ValueError):
         babeldoc_setup._safe_names("parts", ["../evil.zip"])
@@ -144,6 +230,7 @@ def test_auto_download_is_skipped_in_mock(monkeypatch: pytest.MonkeyPatch) -> No
     babeldoc_setup.start_if_missing()
 
     assert babeldoc_setup._STATE["status"] == "idle"
+
 
 def test_install_manifest_version_mismatch_still_lands_on_expected_dir(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch

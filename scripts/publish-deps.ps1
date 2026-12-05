@@ -45,6 +45,34 @@ if ($files.Count -eq 0) {
     throw "目录里没有任何依赖物料（引擎清单/分卷、node lite、pandoc）。先跑构建/打包脚本。"
 }
 
+# 引擎清单必须与本批分卷一一对应：缺卷、大小或哈希不符时直接失败，
+# 不允许把「半套引擎」发到仓库（曾出现固定 latest 只剩 part002/003，
+# 客户端换源回退时永远拼不出完整包）。
+$engineManifest = Get-ChildItem $Dir -Filter 'babeldoc-engine-*.json' -File -ErrorAction SilentlyContinue |
+    Select-Object -First 1
+if ($engineManifest) {
+    $m = Get-Content $engineManifest.FullName -Raw | ConvertFrom-Json
+    foreach ($p in @($m.parts)) {
+        $name = [string]$p
+        $partPath = Join-Path $Dir $name
+        if (-not (Test-Path $partPath)) {
+            throw "引擎清单引用的分卷缺失：$name（目录 $Dir）"
+        }
+        $item = $null
+        if ($m.part_meta) { $item = $m.part_meta.$name }
+        if ($item) {
+            if ([int64]$item.size -gt 0 -and (Get-Item $partPath).Length -ne [int64]$item.size) {
+                throw "分卷 $name 大小与清单不一致（清单 $($item.size)，本地 $((Get-Item $partPath).Length)）"
+            }
+            $sha = (Get-FileHash $partPath -Algorithm SHA256).Hash.ToLower()
+            if ($item.sha256 -and $sha -ne ([string]$item.sha256).ToLower()) {
+                throw "分卷 $name 哈希与清单不一致"
+            }
+        }
+    }
+    Write-Host "引擎清单校验通过：$($engineManifest.Name)（$(@($m.parts).Count) 个分卷）"
+}
+
 $totalMb = [math]::Round((($files | Measure-Object Length -Sum).Sum / 1MB), 1)
 Write-Host "待发布 $($files.Count) 个依赖文件，合计 $totalMb MB → $GiteeRepo@$Tag"
 

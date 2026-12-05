@@ -54,6 +54,26 @@ if (-not $SkipDeps) {
     )
 }
 
+# 本地引擎物料必须齐全：缺卷或与清单不符时不允许发版，避免把残缺分卷补到
+# latest（客户端回退源会因此永远拼不出完整包）。
+if ($engineFiles.Count -gt 0) {
+    $engineManifest = $engineFiles | Where-Object { $_.Name -match '^babeldoc-engine-.*\.json$' } | Select-Object -First 1
+    if ($engineManifest) {
+        $m = Get-Content $engineManifest.FullName -Raw | ConvertFrom-Json
+        foreach ($p in @($m.parts)) {
+            $name = [string]$p
+            $partPath = Join-Path (Join-Path $root "release") $name
+            if (-not (Test-Path $partPath)) { throw "release 缺少引擎分卷：$name" }
+            $item = $null
+            if ($m.part_meta) { $item = $m.part_meta.$name }
+            if ($item -and [int64]$item.size -gt 0 -and (Get-Item $partPath).Length -ne [int64]$item.size) {
+                throw "release 分卷 $name 大小与清单不一致"
+            }
+        }
+        Write-Host "引擎清单校验通过：$($engineManifest.Name)（$(@($m.parts).Count) 个分卷）"
+    }
+}
+
 # ---------- 前置检查 ----------
 $missing = @()
 foreach ($f in @($installer, ($installer + ".sig"), $latestJson, $sums)) {
@@ -293,10 +313,39 @@ if (-not $SkipGitee) {
     Write-Host "Gitee: 更新 latest 固定发行版的 latest.json"
     Publish-GiteeFile $latest $latestJson
     if ($hasAndroid) { Publish-GiteeFile $latest $androidJson }
-    if ($engineFiles.Count -gt 0) {
-        Write-Host "Gitee: 上传 BabelDOC 引擎附件（$($engineFiles.Count) 个）"
-        foreach ($f in $engineFiles) { Publish-GiteeFile $latest $f.FullName -KeepExisting }
+if ($engineFiles.Count -gt 0) {
+    Write-Host "Gitee: 上传 BabelDOC 引擎附件（$($engineFiles.Count) 个）"
+    foreach ($f in $engineFiles) { Publish-GiteeFile $latest $f.FullName -KeepExisting }
+
+    # 回读 latest 附件集合：缺卷、大小不符或残留旧版本分卷都要在这里暴露，
+    # 否则客户端换源回退到 latest 时会一直拼不出完整引擎包。
+    $engineManifest = $engineFiles | Where-Object { $_.Name -match '^babeldoc-engine-.*\.json$' } | Select-Object -First 1
+    if ($engineManifest) {
+        $m = Get-Content $engineManifest.FullName -Raw | ConvertFrom-Json
+        $want = @($m.parts | ForEach-Object { [string]$_ })
+        $prefix = $engineManifest.BaseName
+        $pattern = "^" + [regex]::Escape($prefix) + "-windows-x86_64\.zip\.part\d+$"
+        $releaseId = [int64](@($latest.id)[0])
+        $latestAttach = @(Get-GiteeAttachments $releaseId)
+        foreach ($a in @($latestAttach | Where-Object { $_.name -match $pattern })) {
+            if ($want -notcontains [string]$a.name) {
+                Write-Host "Gitee: latest 残留旧引擎分卷 $($a.name)，删除"
+                Remove-GiteeFile -ReleaseId $releaseId -AttachId ([int64](@($a.id)[0]))
+            }
+        }
+        $latestAttach = @(Get-GiteeAttachments $releaseId)
+        foreach ($name in $want) {
+            $a = $latestAttach | Where-Object { $_.name -eq $name } | Select-Object -First 1
+            if (-not $a) { throw "Gitee latest 缺少引擎分卷：$name" }
+            $item = $null
+            if ($m.part_meta) { $item = $m.part_meta.$name }
+            if ($item -and [int64]$item.size -gt 0 -and [int64](@($a.size)[0]) -ne [int64]$item.size) {
+                throw "Gitee latest 引擎分卷 $name 大小异常（期望 $($item.size)，实际 $($a.size)）"
+            }
+        }
+        Write-Host "Gitee: latest 引擎分卷核对通过（$($want.Count) 个）"
     }
+}
 }
 
 # ---------- 下载自检 ----------

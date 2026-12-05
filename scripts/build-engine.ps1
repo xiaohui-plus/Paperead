@@ -160,13 +160,24 @@ try {
 }
 
 $manifestPath = Join-Path $OutDir "babeldoc-engine-$Version.json"
+# 逐卷大小 + SHA-256：客户端据此在「换源下载」时逐卷校验，某个源给了同名但
+# 不同批的分卷能立即识别；旧客户端只读 parts，多出的 part_meta 会被忽略。
+$partMeta = [ordered]@{}
+foreach ($p in $parts) {
+    $partPath = Join-Path $OutDir $p
+    $partMeta[$p] = [ordered]@{
+        size   = [int64](Get-Item $partPath).Length
+        sha256 = (Get-FileHash $partPath -Algorithm SHA256).Hash.ToLower()
+    }
+}
 $manifest = [ordered]@{
-    version  = $Version
-    platform = $platform
-    asset    = (Split-Path -Leaf $zip)
-    parts    = $parts
-    size     = [int64]$size
-    sha256   = $sha
+    version   = $Version
+    platform  = $platform
+    asset     = (Split-Path -Leaf $zip)
+    parts     = $parts
+    part_meta = $partMeta
+    size      = [int64]$size
+    sha256    = $sha
 }
 [IO.File]::WriteAllText(
     $manifestPath,
