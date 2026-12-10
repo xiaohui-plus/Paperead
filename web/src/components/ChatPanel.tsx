@@ -3,7 +3,7 @@ import type { Paper, ReaderContextItem, ReaderQuote } from '../types'
 import {
   askPaperStream,
   getChat,
-  listPaperAttachments,
+
   uploadPaperAttachment,
   type AskSource,
   type AskToolCall,
@@ -32,8 +32,7 @@ import {
   IconAudioLines,
   IconCheck,
   IconClose,
-  IconFolder,
-  IconGlobe,
+
   IconLightbulb,
   IconMic,
   IconPlus,
@@ -207,7 +206,7 @@ export function ChatPanel({
   const [historyReady, setHistoryReady] = useState(paperId === 'demo')
   const [input, setInput] = useState('')
   const [busy, setBusy] = useState(false)
-  const [useWeb, setUseWeb] = useState(true)
+  const [useWeb] = useState(true)
   const [attachments, setAttachments] = useState<PaperAttachment[]>([])
   const [uploading, setUploading] = useState(false)
   const [uploadError, setUploadError] = useState('')
@@ -216,12 +215,8 @@ export function ChatPanel({
   const [voiceError, setVoiceError] = useState('')
   const [settings, setSettings] = useState<ModelSettings>(loadModelSettings)
   const [pickerOpen, setPickerOpen] = useState(false)
-  const [libraryOpen, setLibraryOpen] = useState(false)
-  const [libraryItems, setLibraryItems] = useState<PaperAttachment[]>([])
-  const [libraryLoading, setLibraryLoading] = useState(false)
   const listRef = useRef<HTMLDivElement>(null)
   const pickerRef = useRef<HTMLDivElement>(null)
-  const libraryRef = useRef<HTMLDivElement>(null)
   const fileInput = useRef<HTMLInputElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
   const canUpload = paperId !== 'demo'
@@ -276,34 +271,6 @@ export function ChatPanel({
     return () => document.removeEventListener('mousedown', onDown)
   }, [pickerOpen])
 
-  // 附件库勾选器：每次打开都重新拉取，避免显示已被别处删除的附件
-  useEffect(() => {
-    if (!libraryOpen) return
-    const onDown = (e: MouseEvent) => {
-      if (!libraryRef.current?.contains(e.target as Node)) setLibraryOpen(false)
-    }
-    document.addEventListener('mousedown', onDown)
-    return () => document.removeEventListener('mousedown', onDown)
-  }, [libraryOpen])
-
-  useEffect(() => {
-    if (!libraryOpen || !canUpload) return
-    let alive = true
-    setLibraryLoading(true)
-    listPaperAttachments(paperId)
-      .then((rows) => {
-        if (alive) setLibraryItems(rows)
-      })
-      .catch(() => {
-        if (alive) setLibraryItems([])
-      })
-      .finally(() => {
-        if (alive) setLibraryLoading(false)
-      })
-    return () => {
-      alive = false
-    }
-  }, [libraryOpen, paperId, canUpload])
 
   useEffect(() => () => abortRef.current?.abort(), [])
 
@@ -405,10 +372,7 @@ export function ChatPanel({
       try {
         const item = await uploadPaperAttachment(paperId, file)
         setAttachments((prev) => [...prev, item])
-        // 上传即入论文附件库，同步到勾选器里，避免打开时看不到刚传的文件
-        setLibraryItems((prev) =>
-          prev.some((one) => one.name === item.name) ? prev : [item, ...prev],
-        )
+
       } catch (error) {
         setUploadError(error instanceof Error ? error.message : '附件上传失败')
       }
@@ -416,13 +380,6 @@ export function ChatPanel({
     setUploading(false)
   }
 
-  const toggleLibraryFile = (item: PaperAttachment) => {
-    setAttachments((prev) =>
-      prev.some((one) => one.name === item.name)
-        ? prev.filter((one) => one.name !== item.name)
-        : [...prev, item],
-    )
-  }
 
   const ask = async (
     question: string,
@@ -1087,7 +1044,7 @@ export function ChatPanel({
           <div className="composer-tools">
             <div className="composer-tools-left">
               {canUpload && (
-                <div className="attach-picker" ref={libraryRef}>
+                <div className="attach-picker">
                   <input
                     ref={fileInput}
                     type="file"
@@ -1107,75 +1064,8 @@ export function ChatPanel({
                   >
                     <IconPlus />
                   </button>
-                  <button
-                    className="composer-tool"
-                    type="button"
-                    title="从这篇论文的附件库里勾选"
-                    aria-haspopup="menu"
-                    aria-expanded={libraryOpen}
-                    onClick={() => setLibraryOpen((v) => !v)}
-                  >
-                    <IconFolder />
-                  </button>
-                  {libraryOpen && (
-                    <div className="attach-library" role="menu">
-                      <div className="attach-library-head">论文附件库</div>
-                      {libraryLoading ? (
-                        <div className="attach-library-empty">正在读取…</div>
-                      ) : libraryItems.length === 0 ? (
-                        <div className="attach-library-empty">
-                          还没有附件，先上传一个。
-                        </div>
-                      ) : (
-                        <ul className="attach-library-list">
-                          {libraryItems.map((item) => {
-                            const picked = attachments.some(
-                              (one) => one.name === item.name,
-                            )
-                            return (
-                              <li key={item.name}>
-                                <button
-                                  className="attach-library-item"
-                                  type="button"
-                                  data-picked={picked}
-                                  role="menuitemcheckbox"
-                                  aria-checked={picked}
-                                  title={item.name}
-                                  onClick={() => toggleLibraryFile(item)}
-                                >
-                                  <span className="attach-library-check">
-                                    {picked && <IconCheck />}
-                                  </span>
-                                  <span className="attach-library-name">
-                                    {item.name}
-                                  </span>
-                                  <span className="attach-library-size">
-                                    {sizeText(item.size)}
-                                  </span>
-                                </button>
-                              </li>
-                            )
-                          })}
-                        </ul>
-                      )}
-                      <div className="attach-library-foot">
-                        勾选后随问题一起引用，下次提问可继续复用。
-                      </div>
-                    </div>
-                  )}
                 </div>
               )}
-              <button
-                type="button"
-                className="composer-tool"
-                data-active={useWeb}
-                aria-pressed={useWeb}
-                title="联网搜索：先看论文能不能回答，确实缺信息才联网"
-                onClick={() => setUseWeb((v) => !v)}
-              >
-                <IconGlobe />
-
-              </button>
               <button
                 type="button"
                 className="composer-tool"

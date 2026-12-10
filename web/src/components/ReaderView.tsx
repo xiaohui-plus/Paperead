@@ -44,7 +44,7 @@ import { readOffline, saveOfflineBlocks } from '../lib/offlineStore'
 import { translatePagesLocal } from '../lib/localTranslate'
 import { priorityBlocks } from '../lib/translationPriority'
 import { mapRangeToOther, pairFits } from '../lib/align'
-import type { AnnotationActions } from './Annotations'
+import { isDrawStrokeAnnotation, type AnnotationActions, type PdfTool } from './Annotations'
 import { loadTargetLang } from '../lib/translation'
 import {
   detectPaperLanguage,
@@ -117,6 +117,8 @@ function readPanelWidth(): number {
 
 const PANEL_COLLAPSED_KEY = 'paperead.panelCollapsed'
 const PDF_REVIEW_KEY = 'paperead.pdfReview'
+/** PDF 模式不再绘制自动阅读重点高亮（仅重排视图保留），传空数组且复用同一引用避免多余重渲染 */
+const EMPTY_READING_HIGHLIGHTS: ReadingHighlight[] = []
 
 function readPanelCollapsed(): boolean {
   try {
@@ -178,6 +180,70 @@ function engineStageText(
     default:
       return fallback
   }
+}
+
+/** 改动发生时的完整界面快照：撤销后据此原样回到当时的视图与位置。 */
+interface UndoViewSnapshot {
+  pdfMode: boolean
+  dualMode: boolean
+  /** 双栏里是否显示左原文栏：false = 只看译文（译文单栏），true = 对照 */
+  dualShowSource: boolean
+  /** 重排视图当时的阅读模式：对照 / 译文 / 原文 */
+  mode: ViewMode
+}
+
+/** 改动发生时所处的界面位置：撤销后据此回到当时的视图并定位。 */
+interface UndoLocation {
+  mode: 'pdf' | 'dual' | 'reflow'
+  page?: number
+  pdf_side?: 'source' | 'zh'
+  block_id?: string
+  /** 双栏下保持「对照 / 译文单栏」原形态，撤销不得把译文单栏切回对照 */
+  dualShowSource?: boolean
+  /** 重排视图恢复当时的阅读模式 */
+  viewMode?: ViewMode
+  /** 重排标注所在文本侧，作为旧条目的兜底恢复依据 */
+  textSide?: 'en' | 'zh'
+}
+
+/** 撤销栈条目：撤销「新建 / 删除 / 修改颜色·批注等」这类标注操作。 */
+type UndoEntry =
+  | { type: 'create'; id: string; location: UndoLocation }
+  | { type: 'remove'; data: Annotation; location: UndoLocation }
+  | { type: 'update'; id: string; prev: Record<string, unknown>; location: UndoLocation }
+
+/** 记录一次修改前的旧值，只取本次 patch 涉及的字段。 */
+function undoPatchOf(item: Annotation | undefined, patch: Record<string, unknown>) {
+  const prev: Record<string, unknown> = {}
+  if (!item) return prev
+  if ('color' in patch) prev.color = item.color
+  if ('note' in patch) prev.note = item.note
+  if ('line_style' in patch) prev.line_style = item.line_style ?? null
+  if ('url' in patch) prev.url = item.url ?? null
+  if ('link_page' in patch) prev.link_page = item.link_page ?? null
+  return prev
+}
+
+/** 把一条已有标注还原成可重新入库的输入（撤销删除时用）。 */
+function annotationInputOf(item: Annotation): Parameters<typeof addAnnotation>[1] {
+  return {
+    block_id: item.block_id,
+    source: item.source,
+    start: item.start,
+    end: item.end,
+    quote: item.quote,
+    color: item.color,
+    kind: item.kind,
+    line_style: item.line_style ?? null,
+    note: item.note,
+    pair: item.pair ?? null,
+    page: item.page ?? undefined,
+    rects: item.rects ?? undefined,
+    strokes: item.strokes ?? undefined,
+    pdf_side: item.pdf_side ?? undefined,
+    url: item.url ?? null,
+    link_page: item.link_page ?? null,
+  } as Parameters<typeof addAnnotation>[1]
 }
 
 export function ReaderView({ paperId, onBack }: Props) {
@@ -294,6 +360,51 @@ export function ReaderView({ paperId, onBack }: Props) {
   const [formulaRepairing, setFormulaRepairing] = useState(false)
   const formulaRepairTried = useRef<Set<string>>(new Set())
   const [annotations, setAnnotations] = useState<Annotation[]>([])
+  // 撤销栈：记录用户对标注的新建/删除/颜色·批注修改，Ctrl+Z 或顶栏按钮回退一步
+  const undoStackRef = useRef<UndoEntry[]>([])
+  const [canUndo, setCanUndo] = useState(false)
+  const annotationsRef = useRef<Annotation[]>([])
+  useEffect(() => {
+    annotationsRef.current = annotations
+  }, [annotations])
+  const pushUndo = useCallback((entry: UndoEntry) => {
+    undoStackRef.current.push(entry)
+    if (undoStackRef.current.length > 100) undoStackRef.current.shift()
+    setCanUndo(true)
+  }, [])
+  // 切换论文时清空撤销栈，避免把上篇论文的标注 ID 撤到本篇
+  useEffect(() => {
+    undoStackRef.current = []
+    setCanUndo(false)
+  }, [paperId])
+  // 撤销定位用：记录改动发生瞬间的完整界面状态，撤销后原样切回该界面
+  // 初始值只用于挂载瞬间，effect 会在首次渲染后同步为真实状态
+  const undoViewRef = useRef<UndoViewSnapshot>({
+    pdfMode,
+    dualMode,
+    dualShowSource: true,
+    mode,
+  })
+
+  const locationOfAnnotation = useCallback(
+    (item: Annotation, view: UndoViewSnapshot = undoViewRef.current): UndoLocation => {
+      if (item.page) {
+        return {
+          mode: view.dualMode ? 'dual' : 'pdf',
+          page: item.page,
+          pdf_side: item.pdf_side === 'zh' ? 'zh' : 'source',
+          dualShowSource: view.dualShowSource,
+        }
+      }
+      return {
+        mode: 'reflow',
+        block_id: item.block_id,
+        viewMode: view.mode,
+        textSide: item.source,
+      }
+    },
+    [],
+  )
   const [highlights, setHighlights] = useState<ReadingHighlight[]>([])
   const [autoHighlights, setAutoHighlights] = useState(loadAutoHighlights)
   const [autoTranslate, setAutoTranslate] = useState(loadAutoTranslate)
@@ -308,6 +419,10 @@ export function ReaderView({ paperId, onBack }: Props) {
   // 双栏：左原文栏默认显示、滚动默认联动；关掉原文后译文占满
   const [dualShowSource, setDualShowSource] = useState(true)
   const [dualSync, setDualSync] = useState(true)
+  // 撤销快照随界面状态实时更新：撤销后要回到标注发生时的那套界面
+  useEffect(() => {
+    undoViewRef.current = { pdfMode, dualMode, dualShowSource, mode }
+  }, [pdfMode, dualMode, dualShowSource, mode])
   // 对照模式下右侧浮动的「备注」面板是否展开（进入双栏时默认展开）
   const [notesDockOpen, setNotesDockOpen] = useState(false)
   // 双栏左右栏各自的页面放大倍率：1 = 适配列宽；参考独立 PDF 阅读器，左右可分别调整
@@ -317,9 +432,10 @@ export function ReaderView({ paperId, onBack }: Props) {
   const [dualSplit, setDualSplit] = useState(0.5)
   // 右栏（译文）当前页码：两栏可独立滚动，各自页码分别监视自己的 PDF
   const [dualPageRight, setDualPageRight] = useState(1)
-  // 原版 PDF 的放大倍率与手型工具：Ctrl+滚轮改倍率，手型工具下可拖动平移
+  // 原版 PDF 的放大倍率与标注工具：Ctrl+滚轮改倍率，顶栏工具条切换手型/标注/绘制
   const [pdfZoom, setPdfZoom] = useState(1)
-  const [pdfPan, setPdfPan] = useState(false)
+  const [pdfTool, setPdfTool] = useState<PdfTool | null>(null)
+
   // 译文 PDF：P2 生成的页级回填产物，右栏直接用 pdf.js 渲染它
   const translatedPdfUrl =
     paperId !== 'demo'
@@ -351,6 +467,12 @@ export function ReaderView({ paperId, onBack }: Props) {
   // 用户在窄屏手动展开过：直到窗口重新变宽前都不再自动收起
   const narrowPanelOverride = useRef(false)
   const panelHidden = panelCollapsed || autoCollapsed || (dualCollapsed && dualShowSource)
+  const comparingPdf = dualMode && dualShowSource
+  const [comparisonAssistantMounted, setComparisonAssistantMounted] = useState(false)
+  useEffect(() => {
+    // 首次打开再加载导读，之后用 CSS 隐藏侧栏，保留当前标签与滚动位置。
+    if (comparingPdf && !panelHidden) setComparisonAssistantMounted(true)
+  }, [comparingPdf, panelHidden])
   const [panelTab, setPanelTab] = useState<TabKey>(readInitialTab)
   // 双击正文高亮后要聚焦的批注条：at 让连续双击同一条也能重新滚动
   const [focusAnnotation, setFocusAnnotation] = useState<{
@@ -1239,7 +1361,7 @@ export function ReaderView({ paperId, onBack }: Props) {
     persistPanelWidth(next)
   }
 
-  const togglePanel = () => {
+  const togglePanel = useCallback(() => {
     if (readingLayoutWidth() < AUTO_COLLAPSE_WIDTH) narrowPanelOverride.current = true
     // 对照双栏左上角图标：对照默认折叠，点一下＝展开阅读侧栏；译文单栏按普通侧栏开关处理
     if (dualCollapsed && dualShowSource) {
@@ -1262,7 +1384,7 @@ export function ReaderView({ paperId, onBack }: Props) {
       }
       return next
     })
-  }
+  }, [dualCollapsed, dualShowSource, autoCollapsed])
 
   // ── 图表/公式 → 问答附录 ───────────────────────────────
   const attachContext = (item: ReaderContextItem) => {
@@ -1271,9 +1393,10 @@ export function ReaderView({ paperId, onBack }: Props) {
     )
     setPanelTab('chat')
   }
-  const removeContext = (id: string) =>
+  const removeContext = useCallback((id: string) => {
     setContextItems((prev) => prev.filter((one) => one.id !== id))
-  const clearContext = () => setContextItems([])
+  }, [])
+  const clearContext = useCallback(() => setContextItems([]), [])
 
   // ── 划词 → 问答引用 ───────────────────────────────────
   const addQuote = useCallback(
@@ -1305,9 +1428,15 @@ export function ReaderView({ paperId, onBack }: Props) {
     },
     [pdfExpanded],
   )
-  const removeQuote = (id: string) =>
+  const removeQuote = useCallback((id: string) => {
     setQuotes((prev) => prev.filter((one) => one.id !== id))
-  const clearQuotes = () => setQuotes([])
+  }, [])
+  const clearQuotes = useCallback(() => setQuotes([]), [])
+
+  const openPanelSettings = useCallback((kind?: ModelKind) => {
+    setSettingsKind(kind ?? 'answer')
+    setSettingsOpen(true)
+  }, [])
 
   useEffect(() => {
     setContextItems([])
@@ -1506,20 +1635,42 @@ export function ReaderView({ paperId, onBack }: Props) {
     if (!annotationsEnabled) return undefined
     return {
       create: async (input) => {
+        // 先拍下动作发起瞬间的界面，避免等待后端返回期间用户切换视图导致撤销回错界面
+        const view = undoViewRef.current
         const row = await addAnnotation(paperId, input)
         setAnnotations((prev) => [...prev, row])
+        pushUndo({ type: 'create', id: row.id, location: locationOfAnnotation(row, view) })
         return row
       },
       update: async (id, patch) => {
+        const view = undoViewRef.current
+        const item = annotationsRef.current.find((entry) => entry.id === id)
+        const prev = undoPatchOf(item, patch as Record<string, unknown>)
         const row = await updateAnnotation(paperId, id, patch)
-        setAnnotations((prev) => prev.map((item) => (item.id === row.id ? row : item)))
+        setAnnotations((prev) => prev.map((entry) => (entry.id === row.id ? row : entry)))
+        // 只并入「另一侧对应片段」是译文就绪后的自动回填，不进撤销栈，避免 Ctrl+Z 撤到看不见的东西
+        const keys = Object.keys(patch as Record<string, unknown>)
+        const autoPair = keys.length === 1 && keys[0] === 'pair'
+        if (!autoPair && item) {
+          pushUndo({ type: 'update', id, prev, location: locationOfAnnotation(item, view) })
+        }
       },
       remove: async (id) => {
+        const view = undoViewRef.current
+        const data = annotationsRef.current.find((entry) => entry.id === id)
         await deleteAnnotation(paperId, id)
-        setAnnotations((prev) => prev.filter((item) => item.id !== id))
+        setAnnotations((prev) => prev.filter((entry) => entry.id !== id))
+        if (data) pushUndo({ type: 'remove', data, location: locationOfAnnotation(data, view) })
       },
     }
-  }, [paperId, annotationsEnabled])
+  }, [paperId, annotationsEnabled, pushUndo, locationOfAnnotation])
+
+  // 荧光笔 / 手写笔这类「画笔」的笔迹只渲染在页面上，不作为批注进入列表与计数。
+  const listedAnnotations = useMemo(
+    () => annotations.filter((item) => !isDrawStrokeAnnotation(item)),
+    [annotations],
+  )
+
 
   // 旧标注、或在译文还没出来时划的荧光笔：等译文就绪后补上另一侧片段，
   // 这样原文高亮会自动出现在译文里；重译后对不上的也会重算一次。
@@ -1996,7 +2147,7 @@ export function ReaderView({ paperId, onBack }: Props) {
     // 从 PDF 切回重排时 Reader 会重新挂载，必须重新绑定滚动监听
   }, [paper, pdfMode])
 
-  const jump = (id: string, page?: number) => {
+  const jump = useCallback((id: string, page?: number) => {
     if (page && dualMode) {
       // 对照模式的备注面板：直接让左栏（原文 PDF）滚到该页，右栏按滚动联动跟随
       jumpSeq.current += 1
@@ -2026,7 +2177,7 @@ export function ReaderView({ paperId, onBack }: Props) {
     }
     const node = scrollRef.current?.querySelector<HTMLElement>(`#${CSS.escape(id)}`)
     node?.scrollIntoView({ behavior: 'smooth', block: 'start' })
-  }
+  }, [dualMode, pdfMode])
 
   /** 双击/单击正文里的荧光笔/批注：拉起右侧固定批注栏或左侧批注列表，并高亮对应卡片。 */
   const openAnnotation = useCallback((annotation: Annotation) => {
@@ -2039,6 +2190,11 @@ export function ReaderView({ paperId, onBack }: Props) {
     }
     setFocusAnnotation({ id: annotation.id, at: Date.now() })
   }, [dualMode, dualShowSource, narrowLayout])
+
+  const closeNotesDock = useCallback(() => setNotesDockOpen(false), [])
+  const focusPdfAnnotation = useCallback((item: Annotation) => {
+    setFocusAnnotation({ id: item.id, at: Date.now() })
+  }, [])
 
   /** 双击自动阅读重点：左侧切到「阅读重点」，并定位对应条目。 */
   const openHighlight = useCallback((highlight: ReadingHighlight) => {
@@ -2137,10 +2293,108 @@ export function ReaderView({ paperId, onBack }: Props) {
   const zoomByWheel = (delta: number) => {
     setPdfZoom((z) => clampZoom(z + delta * 0.1))
   }
-  const zoomDualLeftByWheel = (delta: number) =>
+  const zoomDualLeftByWheel = useCallback((delta: number) => {
     setDualZoomLeft((z) => clampZoom(z + delta * 0.1))
-  const zoomDualRightByWheel = (delta: number) =>
+  }, [])
+  const zoomDualRightByWheel = useCallback((delta: number) => {
     setDualZoomRight((z) => clampZoom(z + delta * 0.1))
+  }, [])
+
+  /** 撤销后把视图切回改动发生时所在的界面，并定位到该处（原文/译文/双栏/重排）。 */
+  const restoreUndoLocation = async (loc: UndoLocation | undefined) => {
+    if (!loc) return
+    if (loc.mode === 'reflow') {
+      setDualMode(false)
+      setDualCollapsed(false)
+      setPdfMode(false)
+      // 恢复当时的重排阅读模式（对照 / 译文 / 原文），不能在译文里标完却落到别的模式
+      if (loc.viewMode) setMode(loc.viewMode)
+      else if (loc.textSide) setMode(loc.textSide === 'zh' ? 'zh' : 'en')
+      if (loc.block_id) {
+        const blockId = loc.block_id
+        window.setTimeout(() => {
+          const node = scrollRef.current?.querySelector<HTMLElement>(
+            `#${CSS.escape(blockId)}`,
+          )
+          node?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+        }, 120)
+      }
+      return
+    }
+    if (loc.mode === 'dual') {
+      // 双栏内部保持原形态：译文单栏仍是译文单栏，不得被撤销强行切回对照
+      setPdfMode(false)
+      setDualMode(true)
+      setDualShowSource(loc.dualShowSource ?? true)
+    } else {
+      setDualMode(false)
+      setPdfMode(true)
+    }
+    if (loc.page) {
+      const page = loc.page
+      if (loc.mode === 'dual') {
+        // 右栏（译文）按初始页跳转；左栏走 jump 令牌
+        setDualStartPage(page)
+        setDualPageRight(page)
+      }
+      jumpSeq.current += 1
+      setPdfJump({ page, token: jumpSeq.current })
+      setPdfPage(page)
+    }
+  }
+
+  /** 撤销最近一次标注操作（新建→删除、删除→重建、修改→还原旧值），并回到当时界面位置。 */
+  const undo = async () => {
+    const entry = undoStackRef.current.pop()
+    setCanUndo(undoStackRef.current.length > 0)
+    if (!entry) return
+    try {
+      let focusId: string | undefined
+      if (entry.type === 'create') {
+        await deleteAnnotation(paperId, entry.id)
+        setAnnotations((prev) => prev.filter((item) => item.id !== entry.id))
+      } else if (entry.type === 'remove') {
+        const row = await addAnnotation(paperId, annotationInputOf(entry.data))
+        setAnnotations((prev) => [...prev, row])
+        focusId = row.id
+      } else {
+        await updateAnnotation(
+          paperId,
+          entry.id,
+          entry.prev as Parameters<typeof updateAnnotation>[2],
+        )
+        setAnnotations((prev) =>
+          prev.map((item) => (item.id === entry.id ? { ...item, ...entry.prev } : item)),
+        )
+        focusId = entry.id
+      }
+      await restoreUndoLocation(entry.location)
+      if (focusId && entry.location?.mode !== 'reflow') {
+        setFocusAnnotation({ id: focusId, at: Date.now() })
+      }
+    } catch {
+      // 撤销失败（例如后端已不可用）：把这条放回栈顶，避免丢失可撤销历史
+      undoStackRef.current.push(entry)
+      setCanUndo(true)
+    }
+  }
+  const undoRef = useRef<() => Promise<void>>(async () => {})
+  undoRef.current = undo
+
+  // Ctrl/Cmd+Z 撤销；输入框/文本域内交给浏览器原生撤销，不拦截
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (!(event.ctrlKey || event.metaKey) || event.shiftKey) return
+      if (event.key.toLowerCase() !== 'z') return
+      const target = event.target as HTMLElement | null
+      const tag = target?.tagName
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || target?.isContentEditable) return
+      event.preventDefault()
+      void undoRef.current()
+    }
+    document.addEventListener('keydown', onKey)
+    return () => document.removeEventListener('keydown', onKey)
+  }, [])
 
   // 原版视图里 Reader 是卸载状态，滚动位置存在内存里，切回来补上
   useEffect(() => {
@@ -2153,6 +2407,10 @@ export function ReaderView({ paperId, onBack }: Props) {
     }, 60)
     return () => window.clearTimeout(timer)
   }, [pdfMode])
+
+  const blocks = paper?.blocks
+  const outline = useMemo(() => blocks ? outlineOf(blocks) : [], [blocks])
+  const points = useMemo(() => blocks ? keyPoints(blocks) : [], [blocks])
 
   if (error) {
     return (
@@ -2224,8 +2482,6 @@ export function ReaderView({ paperId, onBack }: Props) {
         ? 'building'
         : 'idle'
 
-  const outline = outlineOf(paper.blocks)
-  const points = keyPoints(paper.blocks)
   const sampleImage =
     paper.blocks.find((b) => b.kind === 'equation' && b.image_path)?.image_path ?? undefined
   const formulaPending = paper.blocks.some(
@@ -2292,8 +2548,10 @@ export function ReaderView({ paperId, onBack }: Props) {
         dualPageRight={dualPageRight}
         pdfZoom={pdfZoom}
         onPdfZoom={(value) => setPdfZoom(value)}
-        pdfPan={pdfPan}
-        onTogglePdfPan={() => setPdfPan((v) => !v)}
+        pdfTool={pdfTool}
+        onPickPdfTool={(t) => setPdfTool((prev) => (prev === t ? null : t))}
+        canUndo={canUndo}
+        onUndo={() => void undo()}
         translatedPdfReady={translatedPdfReady}
         translatedPdfUrl={translatedPdfUrl}
         translationLang={targetLang}
@@ -2387,12 +2645,12 @@ export function ReaderView({ paperId, onBack }: Props) {
 
       <div
         ref={workspaceRef}
-        className={`workspace ${pdfMode && pdfExpanded ? 'is-pdf-expanded' : ''}${
+        className={`workspace ${comparingPdf ? 'is-pdf-comparison' : ''} ${pdfMode && pdfExpanded ? 'is-pdf-expanded' : ''}${
           panelHidden ? ' is-panel-collapsed' : ''
         }`}
         style={{ '--panel-w': `${panelWidth}px` } as CSSProperties}
       >
-        {!(pdfMode && pdfExpanded) && !panelHidden && (
+        {!(pdfMode && pdfExpanded) && (!panelHidden || (comparingPdf && comparisonAssistantMounted)) && (
           <>
             <LeftPanel
               paperId={paperId}
@@ -2401,18 +2659,15 @@ export function ReaderView({ paperId, onBack }: Props) {
               points={points}
               activeId={activeId}
               onJump={jump}
-              onOpenSettings={(kind) => {
-                setSettingsKind(kind ?? 'answer')
-                setSettingsOpen(true)
-              }}
+              onOpenSettings={openPanelSettings}
               settingsVersion={settingsVersion}
-              annotations={annotations}
+              annotations={listedAnnotations}
               onUpdateAnnotation={annotationActions?.update ?? (async () => {})}
               onDeleteAnnotation={annotationActions?.remove ?? (async () => {})}
               highlights={highlights}
               tab={panelTab}
               onTab={setPanelTab}
-focusAnnotation={focusAnnotation}
+              focusAnnotation={panelHidden ? null : focusAnnotation}
               focusHighlight={focusHighlight}
               contextItems={contextItems}
               onRemoveContext={removeContext}
@@ -2476,8 +2731,9 @@ focusAnnotation={focusAnnotation}
                   initialPage={visiblePage}
                   width={pdfWidth}
                   zoom={dualZoomLeft}
-                  pan={pdfPan}
-                  onPanChange={setPdfPan}
+                  compact={dualShowSource}
+                  tool={pdfTool}
+                  onToolChange={setPdfTool}
                   onZoomWheel={zoomDualLeftByWheel}
                   jump={pdfJump}
                   onPageChange={setPdfPage}
@@ -2491,7 +2747,7 @@ focusAnnotation={focusAnnotation}
                   reviewMode={false}
                   focusAnnotation={focusAnnotation}
                   pdfSide="source"
-                  highlights={highlights}
+                  highlights={EMPTY_READING_HIGHLIGHTS}
                   onOpenHighlight={openHighlight}
                 />
               </Suspense>
@@ -2514,8 +2770,9 @@ focusAnnotation={focusAnnotation}
                     initialPage={dualStartPage}
                     width={pdfWidth}
                     zoom={dualZoomRight}
-                    pan={pdfPan}
-                    onPanChange={setPdfPan}
+                    compact={dualShowSource}
+                    tool={pdfTool}
+                    onToolChange={setPdfTool}
                     onZoomWheel={zoomDualRightByWheel}
                     onPageChange={setDualPageRight}
                     pageUrls={translatedPageUrls}
@@ -2553,19 +2810,18 @@ focusAnnotation={focusAnnotation}
               )
             }
           />
-          {dualShowSource && (
+          {comparingPdf && !narrowLayout && (
             <NotesDock
               open={notesDockOpen}
-              count={annotations.length}
+              count={listedAnnotations.length}
               paper={paper}
-              annotations={annotations}
-              onOpen={() => setNotesDockOpen(true)}
-              onClose={() => setNotesDockOpen(false)}
+              annotations={listedAnnotations}
+              onClose={closeNotesDock}
               onJump={jump}
               onUpdate={annotationActions?.update ?? (async () => {})}
               onDelete={annotationActions?.remove ?? (async () => {})}
               focusAnnotation={focusAnnotation}
-              onFocus={(item) => setFocusAnnotation({ id: item.id, at: Date.now() })}
+              onFocus={focusPdfAnnotation}
               defaultSide="source"
             />
           )}
@@ -2587,8 +2843,8 @@ focusAnnotation={focusAnnotation}
               initialPage={visiblePage}
               width={pdfWidth}
               zoom={pdfZoom}
-              pan={pdfPan}
-              onPanChange={setPdfPan}
+              tool={pdfTool}
+              onToolChange={setPdfTool}
               onZoomWheel={zoomByWheel}
               jump={pdfJump}
               onPageChange={setPdfPage}
@@ -2600,7 +2856,7 @@ focusAnnotation={focusAnnotation}
               onAskQuote={addQuote}
               reviewMode={pdfReview && !narrowLayout}
               focusAnnotation={focusAnnotation}
-              highlights={highlights}
+              highlights={EMPTY_READING_HIGHLIGHTS}
               onOpenHighlight={openHighlight}
             />
           </Suspense>
@@ -2658,7 +2914,7 @@ hint={
             setSettingsOpen(true)
           }}
           settingsVersion={settingsVersion}
-          annotations={annotations}
+          annotations={listedAnnotations}
           onUpdateAnnotation={annotationActions?.update ?? (async () => {})}
           onDeleteAnnotation={annotationActions?.remove ?? (async () => {})}
           highlights={highlights}

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { memo, useEffect, useMemo, useState } from 'react'
 import type { Paper } from '../types'
 import type { Annotation, AnnotationColor } from '../lib/library'
 import { CommentsPanel } from './CommentsPanel'
@@ -9,7 +9,6 @@ interface Props {
   count: number
   paper: Paper
   annotations: Annotation[]
-  onOpen: () => void
   onClose: () => void
   onJump: (blockId: string, page?: number) => void
   onUpdate: (id: string, patch: { color?: AnnotationColor; note?: string }) => Promise<void>
@@ -31,15 +30,13 @@ function sideOf(item: Annotation): Side {
  * 对照阅读右侧的「批注」栏，类似 Word 审阅：从阅读区右侧切出一条固定宽度的批注栏，
  * 挤压正文而不覆盖它。原文、译文两侧批注各自独立，可用顶部「原文 / 译文」切换查看。
  *
- * 与旧版浮动面板的区别：不再浮在页面上、也不再靠贴边小图标唤醒——点正文里的批注
- * 就会自动展开这一栏并定位到对应条目。收起后缩成贴边的窄条（同样占位，不遮挡正文）。
+ * 点正文批注会展开这一栏并定位到对应条目。收起时保留卡片和滚动状态。
  */
-export function NotesDock({
+export const NotesDock = memo(function NotesDock({
   open,
   count,
   paper,
   annotations,
-
   onClose,
   onJump,
   onUpdate,
@@ -71,10 +68,8 @@ export function NotesDock({
     return { source, zh }
   }, [annotations])
 
-  if (!open) return null
-
   return (
-    <aside className="notes-sidebar" aria-label="批注">
+    <aside className="notes-sidebar" aria-label="批注" hidden={!open}>
       <header className="notes-sidebar-head">
         <span className="notes-sidebar-title">
           <IconComment />
@@ -119,11 +114,11 @@ export function NotesDock({
           onJump={onJump}
           onUpdate={onUpdate}
           onDelete={onDelete}
-          focusAnnotation={focusAnnotation}
+          focusAnnotation={open ? focusAnnotation : null}
           onFocus={onFocus}
           sideFilter={side}
         />
       </div>
     </aside>
   )
-}
+})

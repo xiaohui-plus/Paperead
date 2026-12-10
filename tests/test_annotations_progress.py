@@ -370,6 +370,72 @@ def test_pdf_page_annotation_api(monkeypatch, tmp_path: Path):
 
 
 
+def test_pdf_ink_annotation_api(monkeypatch, tmp_path: Path):
+    import importlib
+
+    from fastapi.testclient import TestClient
+
+    _store(tmp_path)
+    monkeypatch.setenv("PAPEREAD_DATA", str(tmp_path / "lib"))
+    monkeypatch.setenv("PAPEREAD_MOCK", "1")
+    monkeypatch.setenv("PAPEREAD_PORT", "8139")
+    monkeypatch.delenv("PAPEREAD_TOKEN", raising=False)
+
+    import server.main as main
+
+    importlib.reload(main)
+
+    bbox = [{"x": 0.2, "y": 0.3, "w": 0.4, "h": 0.1}]
+    strokes = [
+        {
+            "points": [[0.2, 0.3], [0.3, 0.35], [0.5, 0.4]],
+            "color": "#f2c200",
+            "width": 16,
+            "opacity": 0.38,
+        }
+    ]
+    with TestClient(main.app) as client:
+        # 手写笔迹：kind=ink + strokes 持久化
+        pen = client.post(
+            "/api/papers/p1/annotations",
+            json={
+                "quote": "手写标注",
+                "color": "blue",
+                "kind": "ink",
+                "page": 1,
+                "rects": bbox,
+                "strokes": strokes,
+                "pdf_side": "zh",
+            },
+        )
+        assert pen.status_code == 201, pen.text
+        row = pen.json()
+        assert row["kind"] == "ink"
+        assert row["strokes"][0]["color"] == "#f2c200"
+        assert len(row["strokes"][0]["points"]) == 3
+
+        # 荧光笔自由涂抹：仍按 kind=highlight 存，带 strokes
+        marker = client.post(
+            "/api/papers/p1/annotations",
+            json={
+                "quote": "荧光标记",
+                "color": "yellow",
+                "kind": "highlight",
+                "page": 1,
+                "rects": bbox,
+                "strokes": strokes,
+                "pdf_side": "source",
+            },
+        )
+        assert marker.status_code == 201, marker.text
+        assert marker.json()["kind"] == "highlight"
+        assert marker.json()["strokes"] is not None
+
+        listed = client.get("/api/papers/p1/annotations").json()["annotations"]
+        assert [item["kind"] for item in listed] == ["ink", "highlight"]
+        assert all(item["strokes"] for item in listed)
+
+
 def test_annotation_line_style_persists(tmp_path: Path):
     store = _store(tmp_path)
 

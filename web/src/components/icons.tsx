@@ -207,6 +207,16 @@ export function IconBack() {
   )
 }
 
+/** 撤销：逆时针回退箭头（参考 Word / 笔记软件撤销） */
+export function IconUndo() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9">
+      <path d="M9 14 4 9l5-5" />
+      <path d="M4 9h10a6 6 0 0 1 0 12h-3" />
+    </svg>
+  )
+}
+
 export function IconUpload() {
   return (
     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
@@ -365,6 +375,55 @@ export function IconWavy() {
     <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
       <path d="M3 15c2.4-5.2 4.8-5.2 7.2 0s4.8 5.2 7.2 0" />
       <path d="M3 8h18" opacity=".4" />
+    </svg>
+  )
+}
+
+/** 浏览 / 选择：普通文本选择与浏览模式 */
+export function IconCursor() {
+  return (
+    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
+      <path d="m4 3 7 18 2.4-7.2L21 11 4 3Z" />
+    </svg>
+  )
+}
+
+/** 矩形选中：拖出矩形区域 */
+export function IconRect() {
+  return (
+    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeDasharray="3 2.4">
+      <rect x="4" y="5" width="16" height="14" rx="1" />
+    </svg>
+  )
+}
+
+/** 高亮：文字底色高亮 */
+export function IconHighlightText() {
+  return (
+    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
+      <path d="M5 7h14M5 12h14M5 17h9" />
+      <path d="M18 15.6 21 18l-3 2.4" opacity=".55" />
+    </svg>
+  )
+}
+
+/** 激光笔：临时指示轨迹 */
+export function IconLaser() {
+  return (
+    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
+      <path d="m4 20 6-6" />
+      <path d="M13.5 3.5 21 11l-4.2 1.4a3 3 0 0 0-1.9 1.9L13.5 18.5 6 11l3.6-1.6a3 3 0 0 0 1.9-1.9Z" opacity=".55" />
+      <circle cx="10.5" cy="10.5" r="1.2" fill="currentColor" stroke="none" />
+    </svg>
+  )
+}
+
+/** 手写笔：自由勾画 */
+export function IconPen() {
+  return (
+    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
+      <path d="M14.5 4.5 19.5 9.5 8 21H3v-5Z" />
+      <path d="m13 6 5 5" />
     </svg>
   )
 }

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import type { Paper } from '../types'
 import type { Annotation, AnnotationColor } from '../lib/library'
 
@@ -28,6 +28,7 @@ function sideOfAnnotation(item: Annotation): 'source' | 'zh' {
 const TYPE_LABEL: Record<Annotation['kind'], string> = {
   highlight: '荧光笔',
   comment: '批注',
+  ink: '手写',
 }
 
 /** 标注所属页码：PDF 标注自带页码，重排段落标注按 block 反查。 */
@@ -83,7 +84,7 @@ export function downloadNotes(paper: Paper, annotations: Annotation[]): void {
  * 批注栏：正文里划词产生的荧光笔（填色）和下划线批注都收在这里，按页码排序。
  * 在原文上划的标注会在译文出现后自动补上对应片段，卡片同时展示原文与译文。
  */
-export function CommentsPanel({
+export const CommentsPanel = memo(function CommentsPanel({
   paper,
   annotations,
   onJump,
@@ -96,15 +97,17 @@ export function CommentsPanel({
   // 删除二次确认：客户端 WebView 下原生 window.confirm 返回值不可靠，
   // 这里用组件内状态做「确认 / 取消」，取消绝不触发删除。
   const [confirmId, setConfirmId] = useState<string | null>(null)
+  const notesRef = useRef<HTMLDivElement>(null)
+  const lastFocus = useRef<Props['focusAnnotation']>(null)
 
   useEffect(() => {
-    if (!focusAnnotation) return
-    const el = document.getElementById(`note-${focusAnnotation.id}`)
+    if (!focusAnnotation || focusAnnotation === lastFocus.current) return
+    const el = notesRef.current?.querySelector<HTMLElement>(
+      `.note-card[data-annotation-id="${CSS.escape(focusAnnotation.id)}"]`,
+    )
     if (!el) return
+    lastFocus.current = focusAnnotation
     el.scrollIntoView({ behavior: 'smooth', block: 'center' })
-    // 连续双击同一条也要重新闪：先摘掉动画类，强制回流后再挂上
-    el.classList.remove('is-flash')
-    void el.offsetWidth
     el.classList.add('is-flash')
     const timer = window.setTimeout(() => {
       el.classList.remove('is-flash')
@@ -113,7 +116,7 @@ export function CommentsPanel({
       window.clearTimeout(timer)
       el.classList.remove('is-flash')
     }
-  }, [focusAnnotation])
+  }, [focusAnnotation, sideFilter])
 
   const pageOf = useMemo(
     () => new Map(paper.blocks.map((b) => [b.id, b.page])),
@@ -145,7 +148,7 @@ export function CommentsPanel({
   }
 
   return (
-    <div className="tab-body notes-panel">
+    <div className="tab-body notes-panel" ref={notesRef}>
       <div className="notes-head">
         <span>
           {items.length} 条标注
@@ -166,7 +169,6 @@ export function CommentsPanel({
         return (
           <article
             className={`note-card${onFocus ? ' is-linked' : ''}`}
-            id={`note-${item.id}`}
             data-annotation-id={item.id}
             key={`${item.id}-${item.updated_at}`}
             onClick={(event) => {
@@ -246,4 +248,4 @@ export function CommentsPanel({
       })}
     </div>
   )
-}
+})

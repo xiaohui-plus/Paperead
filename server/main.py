@@ -118,6 +118,7 @@ from paperead.translation_manifest import (
     report_path,
     write_report,
 )
+from server.agent_launcher import AgentLauncher
 from server.ext_api import build_router as build_ext_router
 from server.notes_api import build_router as build_notes_router
 from server.notes_catalog import NotesCatalog
@@ -190,6 +191,8 @@ research_store = ResearchStore(DATA_DIR / "research")
 onboarding_store = OnboardingStore(DATA_DIR)
 # 启动时恢复「上次中断的解析」的强引用，避免任务被 GC 提前回收
 _parse_recovery_tasks: set[asyncio.Task] = set()
+# 非桌面壳环境下由本进程拉起的研究 agent（壳已注入端口时为不启动的空壳）
+_AGENT_LAUNCHER: AgentLauncher | None = None
 
 # 全文翻译任务：生命周期独立于 HTTP 连接；进程重启后从文件恢复为 paused。
 _JOB_CACHE: dict[str, dict] = {}
@@ -226,6 +229,11 @@ async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
     `AttributeError: 'FastAPI' object has no attribute 'add_event_handler'`）。
     lifespan 是官方稳定入口，不随 Starlette 事件 API 的增删而失效。
     """
+    # 桌面壳会先分配 agent 端口/token 再启动本进程；源码或服务器部署没有壳，
+    # 这里由 Python 自己把研究 agent 拉起来（已注入时自动跳过）。
+    global _AGENT_LAUNCHER
+    _AGENT_LAUNCHER = AgentLauncher(DATA_DIR, PORT, TOKEN)
+    _AGENT_LAUNCHER.start()
     # 上次迁移成功后，旧目录等这次启动再清理；旧库可能有数 GB，
     # 放到后台线程删除，避免重启后界面白等一大段。
     threading.Thread(
@@ -268,7 +276,11 @@ async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
         _recover_translation_jobs()
     except Exception as exc:
         log.warning("恢复翻译任务失败：%s", exc)
-    yield
+    try:
+        yield
+    finally:
+        if _AGENT_LAUNCHER is not None:
+            _AGENT_LAUNCHER.stop()
 
 
 app = FastAPI(title="Paperead", version=__version__, lifespan=_lifespan)
@@ -2200,8 +2212,8 @@ async def block_provenance(paper_id: str, block_id: str) -> dict:
 # ── 标注 / 笔记 ──────────────────────────────────────────
 
 ANNOTATION_COLORS = {"yellow", "green", "blue", "pink"}
-# highlight = 荧光笔填色；comment = 彩色线批注（下划线 / 波浪线）
-ANNOTATION_KINDS = {"highlight", "comment"}
+# highlight = 荧光笔填色（含自由涂抹）；comment = 彩色线批注（下划线 / 波浪线）；ink = 手写笔迹
+ANNOTATION_KINDS = {"highlight", "comment", "ink"}
 ANNOTATION_LINE_STYLES = {"underline", "wavy"}
 
 
@@ -2227,6 +2239,15 @@ class PdfRectIn(BaseModel):
     h: float = Field(..., gt=0, le=1)
 
 
+class PdfStrokeIn(BaseModel):
+    """自由绘制笔迹（荧光笔 / 手写）：points 为页内归一化坐标序列。"""
+
+    points: list[list[float]] = Field(default_factory=list, max_length=20000)
+    color: str = Field("#f2c200", max_length=32)
+    width: float = Field(2.5, gt=0, le=200)
+    opacity: float = Field(1.0, ge=0, le=1)
+
+
 class AnnotationIn(BaseModel):
     block_id: str = Field("", max_length=24)
     source: str = Field("en", pattern="^(en|zh)$")
@@ -2242,6 +2263,8 @@ class AnnotationIn(BaseModel):
     # 原版 PDF 标注：page 从 1 起，rects 是页内归一化矩形
     page: int | None = Field(None, ge=1, le=100000)
     rects: list[PdfRectIn] | None = Field(None, max_length=200)
+    # 自由绘制笔迹（荧光笔涂抹 / 手写笔迹）
+    strokes: list[PdfStrokeIn] | None = Field(None, max_length=400)
     # PDF 标注所在侧：source = 原文 PDF，zh = 译文 PDF（为空按原文处理）
     pdf_side: str | None = Field(None, pattern="^(source|zh)$")
     # 批注关联的外部链接 / 文档内页码（二选一）
@@ -2314,14 +2337,15 @@ async def add_annotation(paper_id: str, req: AnnotationIn) -> dict:
     # 原版 PDF：锚点是页码 + 归一化矩形，不走段落文本偏移校验
     if req.page is not None:
         rects = [rect.model_dump() for rect in (req.rects or [])]
-        if not rects:
+        strokes = [stroke.model_dump() for stroke in (req.strokes or [])] or None
+        if not rects and not strokes:
             raise HTTPException(status_code=400, detail="PDF 标注缺少选区")
         if not req.quote.strip():
             raise HTTPException(status_code=400, detail="PDF 标注没有选中文字")
         return store.add_annotation(
             paper_id,
             {
-                "block_id": "",
+                "block_id": req.block_id,
                 "source": "en",
                 "start": 0,
                 "end": 0,
@@ -2333,6 +2357,7 @@ async def add_annotation(paper_id: str, req: AnnotationIn) -> dict:
                 "pair": None,
                 "page": req.page,
                 "rects": rects,
+                "strokes": strokes,
                 "pdf_side": req.pdf_side or "source",
                 "url": req.url,
                 "link_page": req.link_page,

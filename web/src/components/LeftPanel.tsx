@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react'
+import { memo, useState, type ReactNode } from 'react'
 import type { Block, Paper, ReaderContextItem, ReaderQuote } from '../types'
 import type { KeyPoint } from '../lib/assistant'
 import type { ModelKind } from '../lib/settings'
@@ -182,7 +182,9 @@ export function PanelBody({
   )
 }
 
-export function LeftPanel(props: PanelProps & { tab?: TabKey; onTab?: (tab: TabKey) => void }) {
+export const LeftPanel = memo(function LeftPanel(
+  props: PanelProps & { tab?: TabKey; onTab?: (tab: TabKey) => void },
+) {
   const [innerTab, setInnerTab] = useState(initialTab)
   const tab = props.tab ?? innerTab
 
@@ -232,4 +234,4 @@ export function LeftPanel(props: PanelProps & { tab?: TabKey; onTab?: (tab: TabK
       <PanelBody {...props} tab={tab} />
     </aside>
   )
-}
+})

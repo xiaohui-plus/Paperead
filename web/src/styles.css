@@ -1052,14 +1052,14 @@ body.col-resizing * {
   background: transparent;
 }
 
-/* 单层消息框：输入区在上，联网/语音/模型/发送都收在框内底部 */
+/* 单层消息框：输入区在上，附件/语音/模型/发送都收在框内底部 */
 .composer-box {
   display: flex;
   flex-direction: column;
-  gap: 2px;
-  padding: 10px 10px 7px;
+  gap: 4px;
+  padding: 10px 12px 8px;
   border: 1px solid var(--line-2);
-  border-radius: 18px;
+  border-radius: 12px;
   background: #fff;
   box-shadow: 0 1px 2px rgba(17, 24, 39, 0.04);
   transition: border-color 0.15s ease, box-shadow 0.15s ease;
@@ -1099,7 +1099,7 @@ body.col-resizing * {
 .composer-tools-left {
   display: flex;
   align-items: center;
-  gap: 1px;
+  gap: 2px;
   flex: 1 1 auto;
   min-width: 0;
 }
@@ -1186,7 +1186,7 @@ body.col-resizing * {
 .send {
   width: 28px;
   height: 28px;
-  border-radius: 8px;
+  border-radius: 6px;
   background: var(--blue);
   color: #fff;
   display: grid;
@@ -3462,6 +3462,24 @@ html[data-sidebar='collapsed'] .library {
     border-color: var(--ink-2);
     box-shadow: 0 0 0 2px rgba(61, 63, 69, 0.12);
     animation: none;
+  }
+
+  /* 弹窗内图标按钮与色点同样尊重减动效：关闭淡入、位移和缩放 */
+  .hl-toolbar,
+  .pdf-annot-ctx {
+    animation: none !important;
+  }
+
+  .hl-tool-btn,
+  .hl-tool-btn svg,
+  .hl-tool-current,
+  .hl-dot,
+  .pdf-annot-tool-btn,
+  .pdf-annot-tool-btn svg,
+  .pdf-annot-ctx-item,
+  .pdf-annot-ctx-item svg {
+    transition: none !important;
+    transform: none !important;
   }
 }
 
@@ -6897,6 +6915,290 @@ html[data-sidebar='collapsed'] .library {
   cursor: text;
 }
 
+/* 自由绘制模式（矩形 / 荧光笔 / 激光笔 / 手写笔）：十字光标，禁止文本选择干扰落笔 */
+.pdf-view.is-inking,
+.pdf-view.is-inking .pdf-pages,
+.pdf-view.is-inking .pdf-pages * {
+  cursor: crosshair;
+  user-select: none;
+}
+
+/* 荧光笔 / 手写笔 / 激光笔：鼠标换成对应的画笔图标（不再是十字），热点对准笔尖 */
+.pdf-view[data-tool='marker'],
+.pdf-view[data-tool='marker'] .pdf-pages,
+.pdf-view[data-tool='marker'] .pdf-pages * {
+  cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24'%3E%3Cline x1='3' y1='3' x2='15' y2='15' stroke='%23f2c94c' stroke-width='8' stroke-linecap='round'/%3E%3Cline x1='3' y1='3' x2='6.5' y2='6.5' stroke='%23333333' stroke-width='6' stroke-linecap='round'/%3E%3C/svg%3E") 3 3, crosshair;
+}
+
+.pdf-view[data-tool='pen'],
+.pdf-view[data-tool='pen'] .pdf-pages,
+.pdf-view[data-tool='pen'] .pdf-pages * {
+  cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24'%3E%3Cline x1='3' y1='3' x2='16' y2='16' stroke='%232b6cb0' stroke-width='2.4' stroke-linecap='round'/%3E%3Ccircle cx='3' cy='3' r='1.3' fill='%231a4a7a'/%3E%3C/svg%3E") 3 3, crosshair;
+}
+
+.pdf-view[data-tool='laser'],
+.pdf-view[data-tool='laser'] .pdf-pages,
+.pdf-view[data-tool='laser'] .pdf-pages * {
+  cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24'%3E%3Ccircle cx='5' cy='5' r='2.6' fill='%23e11d48'/%3E%3Ccircle cx='5' cy='5' r='6' fill='%23e11d48' opacity='0.22'/%3E%3C/svg%3E") 5 5, crosshair;
+}
+
+/* PDF 阅读顶部的标注工具条：随页面滚动吸附在顶部居中 */
+.pdf-annot-toolbar {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  margin: 0 2px;
+  padding: 0 4px;
+  border-left: 1px solid var(--line, #e6ebf2);
+  border-right: 1px solid var(--line, #e6ebf2);
+  flex: none;
+}
+
+.pdf-annot-tool-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--ink-2, #56606c);
+  cursor: pointer;
+  transition:
+    background-color 0.16s ease,
+    color 0.16s ease,
+    border-color 0.16s ease,
+    transform 0.12s ease;
+}
+
+.pdf-annot-tool-btn svg {
+  width: 15px;
+  height: 15px;
+  transition: transform 0.14s ease;
+}
+
+.pdf-annot-tool-btn:hover {
+  background: rgba(51, 106, 182, 0.08);
+  color: var(--ink, #1f2733);
+}
+
+.pdf-annot-tool-btn:hover svg {
+  transform: scale(1.08);
+}
+
+.pdf-annot-tool-btn:active {
+  transform: scale(0.94);
+}
+
+.pdf-annot-tool-btn:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 1px;
+}
+
+.pdf-annot-tool-btn[data-active='true'] {
+  background: rgba(51, 106, 182, 0.14);
+  border-color: rgba(51, 106, 182, 0.4);
+  color: #264a7a;
+}
+
+/* 顶栏撤销按钮：无可撤销操作时置灰 */
+.pdf-undo-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+/* 右键命中已有笔记的专用菜单：颜色选择 / 批注 / 删除 / 翻译 / 手型 */
+.pdf-annot-ctx {
+  position: fixed;
+  z-index: 60;
+  width: 236px;
+  padding: 8px 10px 10px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: #fff;
+  box-shadow: 0 6px 24px rgba(17, 24, 39, 0.16);
+  color: var(--ink);
+  font-size: 12.5px;
+  animation: annot-ctx-in 0.14s ease-out;
+  transform-origin: top left;
+}
+
+/* 右键菜单出现：轻微下滑淡入，避免生硬跳出 */
+@keyframes annot-ctx-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.pdf-annot-ctx-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--line);
+}
+
+.pdf-annot-ctx-kind {
+  flex: none;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.pdf-annot-ctx-quote {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--ink-2);
+}
+
+.pdf-annot-ctx-colors {
+  display: flex;
+  gap: 8px;
+  padding: 9px 0 7px;
+}
+
+.pdf-annot-ctx-colors .hl-dot {
+  width: 18px;
+  height: 18px;
+}
+
+.pdf-annot-ctx-items {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.pdf-annot-ctx-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 30px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 2px;
+  background: transparent;
+  color: var(--ink-2);
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background-color 0.15s ease,
+    color 0.15s ease;
+}
+
+.pdf-annot-ctx-item:hover {
+  background: rgba(51, 106, 182, 0.08);
+  color: var(--ink);
+}
+
+.pdf-annot-ctx-item:active {
+  background: rgba(51, 106, 182, 0.14);
+}
+
+.pdf-annot-ctx-item:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: -2px;
+}
+
+.pdf-annot-ctx-item.is-danger {
+  color: #b42318;
+}
+
+.pdf-annot-ctx-item.is-danger:hover {
+  background: rgba(180, 35, 24, 0.08);
+}
+
+.pdf-annot-ctx-item.is-danger:active {
+  background: rgba(180, 35, 24, 0.14);
+}
+
+.pdf-annot-ctx-item svg {
+  flex: none;
+  transition: transform 0.15s ease;
+}
+
+.pdf-annot-ctx-item:hover svg {
+  transform: translateX(1px);
+}
+
+.pdf-annot-ctx-note textarea {
+  width: 100%;
+  box-sizing: border-box;
+  margin: 8px 0;
+  padding: 6px;
+  border: 1px solid var(--line);
+  border-radius: 2px;
+  font-size: 12.5px;
+  resize: vertical;
+}
+
+.pdf-annot-ctx-note-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.pdf-annot-ctx-translation {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+  max-height: 180px;
+  overflow: auto;
+  color: var(--ink-2);
+  font-size: 12px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+}
+
+.pdf-annot-ctx-translation.is-error {
+  color: #b42318;
+}
+
+/* 自由笔迹 / 实时绘制 / 激光笔图层：铺满整页，不拦截文本选择 */
+.pdf-ink-layer,
+.pdf-draw-layer {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  z-index: 2;
+  pointer-events: none;
+  overflow: visible;
+}
+
+.pdf-laser-stroke {
+  filter: drop-shadow(0 0 2px rgba(225, 29, 72, 0.6));
+  animation: pdf-laser-fade 1.4s ease-out forwards;
+}
+
+/* 激光笔实时预览：按住绘制时同款红色光晕，但不套淡出动画（轨迹要等到松手后才淡出） */
+.pdf-laser-live {
+  filter: drop-shadow(0 0 2px rgba(225, 29, 72, 0.6));
+}
+
+@keyframes pdf-laser-fade {
+  0% {
+    opacity: 1;
+  }
+  65% {
+    opacity: 0.9;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
 .pdf-pages {
   display: flex;
   flex-direction: column;
@@ -9467,6 +9769,17 @@ html[data-sidebar='collapsed'] .library {
   cursor: grab;
   touch-action: none;
   user-select: none;
+  animation: toolbar-in 0.12s ease-out;
+}
+
+/* 划词浮层出现：只淡入不改位移，避免干扰拖拽时的 left/top 定位 */
+@keyframes toolbar-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
 }
 
 /* 整条工具条可按住拖动；拖拽中给一点浮起反馈 */
@@ -9513,12 +9826,37 @@ html[data-sidebar='collapsed'] .library {
   height: 30px;
   border-radius: 3px;
   color: var(--ink-2);
+  transition:
+    background-color 0.16s ease,
+    color 0.16s ease,
+    transform 0.12s ease,
+    box-shadow 0.16s ease;
 }
 
+.hl-tool-btn svg {
+  transition: transform 0.14s ease;
+}
+
+.hl-tool-btn:hover svg {
+  transform: scale(1.07);
+}
+
+/* 悬停/键盘聚焦时轻微浮起，形成可点的层次 */
 .hl-tool-btn:hover,
 .hl-tool:focus-within .hl-tool-btn {
   background: var(--bg-hover);
   color: var(--ink);
+  transform: translateY(-1px);
+}
+
+/* 按下回弹：即时缩放给鼠标一个明确反馈 */
+.hl-tool-btn:active {
+  transform: translateY(0) scale(0.93);
+}
+
+.hl-tool-btn:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 1px;
 }
 
 /* 划词工具条第三项：就这段文字提问（主蓝细线图标，无额外底色） */
@@ -9789,6 +10127,11 @@ html[data-sidebar='collapsed'] .library {
   height: 8px;
   border-radius: 2px;
   box-shadow: 0 0 0 1.5px var(--bg);
+  transition: transform 0.14s ease;
+}
+
+.hl-tool-btn:hover .hl-tool-current {
+  transform: scale(1.22);
 }
 
 /* 悬停/聚焦才展开；绝对定位浮在工具条下方，不改变工具条高度 */
@@ -9834,6 +10177,26 @@ html[data-sidebar='collapsed'] .library {
   padding: 0;
   flex: none;
   cursor: pointer;
+  transition:
+    transform 0.12s ease,
+    box-shadow 0.12s ease,
+    border-color 0.12s ease;
+}
+
+/* 色点悬停微微放大，点选时回弹，给取色一个明确的手感 */
+.hl-dot:hover {
+  transform: scale(1.24);
+  border-color: rgba(17, 24, 39, 0.26);
+  box-shadow: 0 2px 6px rgba(17, 24, 39, 0.14);
+}
+
+.hl-dot:active {
+  transform: scale(1.08);
+}
+
+.hl-dot:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
 }
 
 .hl-dot[data-active='true'] {
@@ -10232,6 +10595,62 @@ html[data-sidebar='collapsed'] .library {
   min-width: 0;
 }
 
+.workspace.is-pdf-comparison {
+  --comparison-sidebar-width: clamp(180px, 14vw, 260px);
+}
+
+@media (min-width: 861px) {
+  .workspace.is-pdf-comparison:not(.is-panel-collapsed):not(.is-pdf-expanded) {
+    grid-template-columns: var(--panel-w) 6px minmax(0, 1fr);
+  }
+}
+
+.is-pdf-comparison .notes-sidebar {
+  flex-basis: var(--comparison-sidebar-width);
+  width: var(--comparison-sidebar-width);
+}
+
+.is-pdf-comparison > .panel,
+.is-pdf-comparison .notes-sidebar {
+  contain: size;
+}
+
+.is-pdf-comparison > .panel .guide-block {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 160px;
+}
+
+.is-pdf-comparison .dual-pane .pdf-view {
+  padding: 8px 0 24px;
+}
+
+.is-pdf-comparison .pdf-pages {
+  gap: 12px;
+  padding-inline: 8px;
+}
+
+.pdf-view-comparison {
+  overflow-anchor: none;
+}
+
+.pdf-view-comparison .pdf-pages {
+  box-sizing: content-box;
+  margin-inline: auto;
+}
+
+.pdf-view-comparison .pdf-page-row,
+.pdf-view-comparison .pdf-page {
+  width: 100%;
+}
+
+.pdf-view-comparison .pdf-page-canvas {
+  position: absolute;
+  top: 0;
+  left: 0;
+  contain: strict;
+  will-change: transform;
+}
+
 .notes-sidebar {
   flex: 0 0 320px;
   width: 320px;
@@ -10242,6 +10661,15 @@ html[data-sidebar='collapsed'] .library {
   background: var(--bg);
   border-left: 1px solid var(--line);
   box-shadow: -1px 0 0 var(--line);
+}
+
+.notes-sidebar[hidden] {
+  display: none;
+}
+
+.notes-sidebar .note-card {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 150px;
 }
 
 .notes-sidebar-head {
@@ -15697,7 +16125,7 @@ button.reward-tile {
 /* ── 全文翻译双栏：左原 PDF / 右按块流式译文 ───────────── */
 .dual-reader {
   display: grid;
-  grid-template-columns: var(--dual-split, 50%) 6px minmax(0, 1fr);
+  grid-template-columns: minmax(0, var(--dual-left, 1fr)) 4px minmax(0, var(--dual-right, 1fr));
   min-width: 0;
   min-height: 0;
   height: 100%;

@@ -59,7 +59,7 @@ export function MobileDock(props: Props) {
     const id = props.focusAnnotation.id
     const timer = window.setTimeout(() => {
       document
-        .getElementById(`note-${id}`)
+        .querySelector(`.mobile-sheet .note-card[data-annotation-id="${CSS.escape(id)}"]`)
         ?.scrollIntoView({ behavior: 'smooth', block: 'center' })
     }, 260)
     return () => window.clearTimeout(timer)

@@ -568,6 +568,7 @@ class LibraryStore:
             "pair": data.get("pair") or None,
             "page": int(data["page"]) if data.get("page") else None,
             "rects": data.get("rects") or None,
+            "strokes": data.get("strokes") or None,
             "pdf_side": data.get("pdf_side") or None,
             "url": data.get("url") or None,
             "link_page": int(data["link_page"]) if data.get("link_page") else None,

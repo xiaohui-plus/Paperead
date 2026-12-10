@@ -17,8 +17,10 @@ import type {
   AnnotationPair,
   HighlightCategory,
   PdfRect,
+  PdfStroke,
   ReadingHighlight,
 } from '../lib/library'
+
 import type { InlineMath } from '../types'
 import { mediaUrl } from '../lib/mobile'
 import { lastAnnotationColor, rememberAnnotationColor } from '../lib/annotationPrefs'
@@ -39,8 +41,12 @@ import {
 
   IconExternalLink,
   IconHand,
+  IconHighlightText,
   IconHighlighter,
+  IconLaser,
+  IconPen,
   IconPin,
+  IconRect,
   IconTranslate,
   IconTrash,
   IconUnderline,
@@ -80,6 +86,8 @@ export interface AnnotationActions {
     /** 原版 PDF 标注：页码 + 页内归一化矩形 */
     page?: number
     rects?: PdfRect[]
+    /** 自由绘制的笔迹（荧光笔 / 手写） */
+    strokes?: PdfStroke[]
     /** PDF 标注所在侧：原文 PDF 为 source，译文 PDF 为 zh */
     pdf_side?: 'source' | 'zh'
   }) => Promise<Annotation | void>
@@ -1078,13 +1086,52 @@ export function SelectionToolbar({
 }
 
 export type PdfMarkTool = 'highlight' | 'underline' | 'wavy'
-export type PdfTool = 'hand' | PdfMarkTool
+/** 自由绘制类工具：矩形框选、荧光笔涂抹、激光笔、手写笔。 */
+export type PdfDrawTool = 'rect' | 'marker' | 'laser' | 'pen'
+/** 划词标注工具（非手型）。 */
+export type PdfAnnotTool = PdfMarkTool | PdfDrawTool
+export type PdfTool = 'hand' | PdfAnnotTool
+
+export function isPdfDrawTool(tool: PdfTool | null | undefined): tool is PdfDrawTool {
+  return tool === 'rect' || tool === 'marker' || tool === 'laser' || tool === 'pen'
+}
+
+/**
+ * 荧光笔 / 手写笔这类「画笔」产生的笔迹统一用该 block_id 存。
+ * 笔迹照常持久化并渲染在页面上，但不进入批注栏 / 审阅列表、不参与文本配对；
+ * 激光笔则完全不落数据。用于区分「画笔涂鸦」与真正的划词批注。
+ */
+export const DRAW_STROKE_BLOCK_ID = '__draw_stroke__'
+
+export function isDrawStrokeAnnotation(a: { block_id?: string | null }): boolean {
+  return a.block_id === DRAW_STROKE_BLOCK_ID
+}
+
+export function isPdfTextTool(tool: PdfTool | null | undefined): tool is PdfMarkTool {
+  return tool === 'highlight' || tool === 'underline' || tool === 'wavy'
+}
+
+/** 工具对应的图标（顶栏工具条与右键浮层共用）。 */
+export function PdfToolIcon({ tool }: { tool: PdfTool }) {
+  if (tool === 'hand') return <IconHand />
+  if (tool === 'highlight') return <IconHighlightText />
+  if (tool === 'underline') return <IconUnderline />
+  if (tool === 'wavy') return <IconWavy />
+  if (tool === 'rect') return <IconRect />
+  if (tool === 'marker') return <IconHighlighter />
+  if (tool === 'laser') return <IconLaser />
+  return <IconPen />
+}
 
 const PDF_TOOLS: { key: PdfTool; label: string }[] = [
-  { key: 'hand', label: '手型工具：按住页面拖动平移' },
+  { key: 'hand', label: '浏览：按住页面拖动平移' },
   { key: 'highlight', label: '高亮：选中文字直接完成高亮' },
   { key: 'underline', label: '下划线批注：选中文字直接添加下划线' },
   { key: 'wavy', label: '波浪线批注：选中文字直接添加波浪线' },
+  { key: 'rect', label: '矩形选中：拖出矩形区域高亮' },
+  { key: 'marker', label: '荧光笔：按住鼠标或数位笔圈点勾画（半透明荧光）' },
+  { key: 'laser', label: '激光笔：按住鼠标或数位笔临时指示（随后淡出）' },
+  { key: 'pen', label: '手写笔：按住鼠标或数位笔自由勾画' },
 ]
 
 /**
@@ -1177,7 +1224,12 @@ export function PdfToolPalette({
     >
       {PDF_TOOLS.map((tool) => {
         const active = activeTool === tool.key
-        const color = tool.key === 'highlight' ? hlColor : cmColor
+        const color =
+          tool.key === 'highlight' || tool.key === 'rect' || tool.key === 'marker'
+            ? hlColor
+            : tool.key === 'hand' || tool.key === 'laser'
+              ? null
+              : cmColor
         return (
           <button
             key={tool.key}
@@ -1189,18 +1241,77 @@ export function PdfToolPalette({
             aria-label={tool.label}
             onClick={() => onPick(tool.key)}
           >
-            {tool.key === 'hand' ? (
-              <IconHand />
-            ) : tool.key === 'highlight' ? (
-              <IconHighlighter />
-            ) : tool.key === 'underline' ? (
-              <IconUnderline />
-            ) : (
-              <IconWavy />
-            )}
-            {tool.key !== 'hand' && (
-              <span className={`hl-tool-current hl-${color}`} aria-hidden />
-            )}
+            <PdfToolIcon tool={tool.key} />
+            {color && <span className={`hl-tool-current hl-${color}`} aria-hidden />}
+          </button>
+        )
+      })}
+    </div>
+  )
+}
+
+/**
+ * PDF 阅读顶部的标注工具条：图标切换鼠标状态。
+ *
+ * 顺序对齐用户习惯：浏览（手型）/ 下划线 / 波浪线 / 矩形 / 高亮 / 荧光笔 / 激光笔 / 手写笔。
+ * 点已激活的工具再次点击可退出标注模式，回到普通文本选择。
+ */
+export function PdfAnnotToolbar({
+  activeTool,
+  pan,
+  onPick,
+}: {
+  /** 当前标注工具（不含手型） */
+  activeTool: PdfAnnotTool | null
+  /** 手型工具（浏览/平移）是否激活 */
+  pan: boolean
+  onPick: (tool: PdfTool) => void
+}) {
+  const ORDER: PdfTool[] = [
+    'hand',
+    'underline',
+    'wavy',
+    'rect',
+    'highlight',
+    'marker',
+    'laser',
+    'pen',
+  ]
+  const LABEL: Record<PdfTool, string> = {
+    hand: '浏览：按住页面拖动平移',
+    underline: '下划线',
+    wavy: '波浪线',
+    rect: '矩形选中',
+    highlight: '高亮',
+    marker: '荧光笔',
+    laser: '激光笔',
+    pen: '手写笔',
+  }
+  return (
+    <div
+      className="pdf-annot-toolbar"
+      role="toolbar"
+      aria-label="标注工具"
+      onPointerDown={(event) => event.stopPropagation()}
+      onContextMenu={(event) => {
+        event.preventDefault()
+        event.stopPropagation()
+      }}
+    >
+      {ORDER.map((tool) => {
+        const active = tool === 'hand' ? pan : activeTool === tool
+        return (
+          <button
+            key={tool}
+            type="button"
+            className="pdf-annot-tool-btn"
+            data-active={active}
+            aria-pressed={active}
+            title={LABEL[tool]}
+            aria-label={LABEL[tool]}
+            onClick={() => onPick(tool)}
+          >
+            <PdfToolIcon tool={tool} />
           </button>
         )
       })}
@@ -1698,7 +1809,7 @@ export function AnnotationToolbar({
   const chooseColor = async (next: AnnotationColor) => {
     if (next === color) return
     setColor(next)
-    rememberAnnotationColor(annotation.kind, next)
+    rememberAnnotationColor(annotation.kind === 'ink' ? 'comment' : annotation.kind, next)
     await actions.update(annotation.id, { color: next })
     setStyleOpen(false)
   }
@@ -2011,6 +2122,255 @@ export function AnnotationToolbar({
         />
       )}
     </>
+  )
+}
+
+/**
+ * 右键命中已有笔记/批注时的专用菜单（不再弹工具条）。
+ *
+ * 只提供：颜色选择、批注、删除、翻译、手型。位置跟随右键点并做视口避让。
+ */
+export function AnnotationContextMenu({
+  annotation,
+  point,
+  actions,
+  onPickHand,
+  onClose,
+}: {
+  annotation: Annotation
+  /** 右键时的视口坐标（clientX / clientY） */
+  point: { x: number; y: number }
+  actions: AnnotationActions
+  onPickHand: () => void
+  onClose: () => void
+}) {
+  const [color, setColor] = useState<AnnotationColor>(annotation.color)
+  const [noteOpen, setNoteOpen] = useState(false)
+  const [note, setNote] = useState(annotation.note)
+  const [translation, setTranslation] = useState<TranslateState>({ status: 'idle' })
+
+  const ref = useRef<HTMLDivElement>(null)
+  const [size, setSize] = useState({ width: 0, height: 0 })
+  useLayoutEffect(() => {
+    const el = ref.current
+    if (!el) return
+    const width = el.offsetWidth
+    const height = el.offsetHeight
+    setSize((prev) =>
+      prev.width === width && prev.height === height ? prev : { width, height },
+    )
+  })
+
+  useEffect(() => {
+    const onDown = (event: PointerEvent) => {
+      const target = event.target as HTMLElement
+      if (target.closest('.pdf-annot-ctx')) return
+      onClose()
+    }
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') onClose()
+    }
+    document.addEventListener('pointerdown', onDown)
+    document.addEventListener('keydown', onKey)
+    return () => {
+      document.removeEventListener('pointerdown', onDown)
+      document.removeEventListener('keydown', onKey)
+    }
+  }, [onClose])
+
+  const zoom = uiZoom()
+  const pad = VIEWPORT_PAD / zoom
+  const width = size.width || 236
+  const height = size.height || 190
+  const left = clampPosition(
+    point.x / zoom,
+    pad,
+    Math.max(pad, window.innerWidth / zoom - width - pad),
+  )
+  const top = clampPosition(
+    point.y / zoom,
+    pad,
+    Math.max(pad, window.innerHeight / zoom - height - pad),
+  )
+
+  const kindLabel =
+    annotation.kind === 'comment' ? '批注' : annotation.kind === 'ink' ? '手写' : '荧光笔'
+
+  const chooseColor = async (next: AnnotationColor) => {
+    if (next === color) return
+    setColor(next)
+    await actions.update(annotation.id, { color: next })
+  }
+
+  const saveNote = async () => {
+    await actions.update(annotation.id, { note })
+    setNoteOpen(false)
+  }
+
+  const remove = async () => {
+    await actions.remove(annotation.id)
+    onClose()
+  }
+
+  const translateLocally = async (source: string, lang: string) => {
+    const cfg = readyModel(loadModelSettings(), 'answer')
+    if (!cfg) throw new Error('还没有配置回答模型。请到「设置 → 模型」填写模型与 API Key 后再试。')
+    let acc = ''
+    const full = await streamLocalChat({
+      config: { baseUrl: cfg.baseUrl, apiKey: cfg.apiKey, model: cfg.model },
+      messages: [
+        {
+          role: 'system' as const,
+          content:
+            `你是学术论文翻译专家，把用户选中的文字翻译成${langLabel(lang)}。` +
+            '只输出译文正文，不要解释、不要加引号或 Markdown 代码块。' +
+            '数学公式、引用编号与 URL 请原样保留，不要改写。',
+        },
+        { role: 'user' as const, content: stripDotLeaders(source) },
+      ],
+      temperature: 0.2,
+      maxTokens: 1200,
+      onDelta: (delta) => {
+        acc += delta
+        setTranslation({ status: 'loading', partial: acc })
+      },
+    })
+    const value = stripDotLeaders(full).trim()
+    if (!value) throw new Error('模型没有返回译文')
+    setTranslation({ status: 'done', value })
+  }
+
+  const translate = async () => {
+    const source = annotation.quote?.trim()
+    if (!source) {
+      setTranslation({ status: 'error', message: '这条笔记没有可翻译的文字' })
+      return
+    }
+    setTranslation({ status: 'loading' })
+    const cfg = readyModel(loadModelSettings(), 'answer')
+    if (!cfg) {
+      setTranslation({
+        status: 'error',
+        message: '还没有配置回答模型。请到「设置 → 模型」填写模型与 API Key 后再试。',
+      })
+      return
+    }
+    const lang = loadTargetLang()
+    try {
+      const online = await serverReachable()
+      if (online) {
+        try {
+          const result = await translateText(source, toPayload(cfg), lang)
+          setTranslation({ status: 'done', value: result.translation })
+          return
+        } catch (err) {
+          if (!canRunLocally()) throw err
+        }
+      } else if (!canRunLocally()) {
+        throw new Error('连不上本地服务，请确认服务已启动后重试。')
+      }
+      await translateLocally(source, lang)
+    } catch (err) {
+      const message = err instanceof Error ? err.message : '翻译失败，请稍后重试'
+      setTranslation({ status: 'error', message })
+    }
+  }
+
+  return (
+    <div
+      ref={ref}
+      className="pdf-annot-ctx"
+      role="menu"
+      aria-label="笔记操作"
+      style={{ left, top }}
+      onPointerDown={(event) => event.stopPropagation()}
+      onContextMenu={(event) => {
+        event.preventDefault()
+        event.stopPropagation()
+      }}
+    >
+      <div className="pdf-annot-ctx-head">
+        <span className={`hl-dot hl-${color}`} aria-hidden />
+        <span className="pdf-annot-ctx-kind">{kindLabel}</span>
+        <span className="pdf-annot-ctx-quote" title={annotation.quote}>
+          “{annotation.quote}”
+        </span>
+      </div>
+
+      {noteOpen ? (
+        <div className="pdf-annot-ctx-note">
+          <textarea
+            value={note}
+            autoFocus
+            rows={3}
+            placeholder="写下你的批注…"
+            onChange={(event) => setNote(event.target.value)}
+            onClick={(event) => event.stopPropagation()}
+          />
+          <div className="pdf-annot-ctx-note-actions">
+            <button type="button" className="link-btn" onClick={() => setNoteOpen(false)}>
+              取消
+            </button>
+            <button type="button" className="btn small primary" onClick={() => void saveNote()}>
+              保存
+            </button>
+          </div>
+        </div>
+      ) : (
+        <>
+          <div className="pdf-annot-ctx-colors" role="group" aria-label="颜色选择">
+            {HL_COLORS.map((c) => (
+              <button
+                key={c.key}
+                type="button"
+                className={`hl-dot hl-${c.key}`}
+                data-active={c.key === color}
+                title={`颜色 ${c.label}`}
+                aria-label={`颜色 ${c.label}`}
+                onClick={() => void chooseColor(c.key)}
+              />
+            ))}
+          </div>
+          <div className="pdf-annot-ctx-items">
+            <button type="button" className="pdf-annot-ctx-item" onClick={() => setNoteOpen(true)}>
+              <IconComment />
+              <span>批注</span>
+            </button>
+            <button type="button" className="pdf-annot-ctx-item" onClick={() => void translate()}>
+              <IconTranslate />
+              <span>翻译</span>
+            </button>
+            <button
+              type="button"
+              className="pdf-annot-ctx-item"
+              onClick={() => {
+                onPickHand()
+                onClose()
+              }}
+            >
+              <IconHand />
+              <span>手型</span>
+            </button>
+            <button
+              type="button"
+              className="pdf-annot-ctx-item is-danger"
+              onClick={() => void remove()}
+            >
+              <IconTrash />
+              <span>删除</span>
+            </button>
+          </div>
+        </>
+      )}
+
+      {translation.status !== 'idle' && (
+        <div className={`pdf-annot-ctx-translation is-${translation.status}`}>
+          {translation.status === 'loading' && (translation.partial || '翻译中…')}
+          {translation.status === 'done' && translation.value}
+          {translation.status === 'error' && translation.message}
+        </div>
+      )}
+    </div>
   )
 }
 

@@ -1269,10 +1269,19 @@ export async function getProvenance(
 export type AnnotationColor = 'yellow' | 'green' | 'blue' | 'pink'
 
 /**
- * highlight：荧光笔，正文填色，进「批注」栏与「阅读重点」；
- * comment：批注，正文彩色线（下划线 / 波浪线），进左侧「批注」栏。
+ * highlight：荧光笔（选中文字填色或自由涂抹），进「批注」栏与「阅读重点」；
+ * comment：批注，正文彩色线（下划线 / 波浪线），进左侧「批注」栏；
+ * ink：手写笔迹（自由勾画），锚在 PDF 页坐标，进「批注」栏。
  */
-export type AnnotationKind = 'highlight' | 'comment'
+export type AnnotationKind = 'highlight' | 'comment' | 'ink'
+
+/** 荧光笔 / 批注 / 手写笔迹的十六进制颜色（自由绘制图层按此上色）。 */
+export const ANNOTATION_COLOR_HEX: Record<AnnotationColor, string> = {
+  yellow: '#f2c200',
+  green: '#3fbf6f',
+  blue: '#3f86d6',
+  pink: '#e35d9b',
+}
 
 /** 批注线型：下划线与波浪线都属于批注，只改渲染样式。 */
 export type AnnotationLineStyle = 'underline' | 'wavy'
@@ -1293,6 +1302,14 @@ export interface PdfRect {
   h: number
 }
 
+/** 自由绘制的笔迹：points 为页内归一化坐标（0~1），color/width/opacity 决定线型。 */
+export interface PdfStroke {
+  points: [number, number][]
+  color: string
+  width: number
+  opacity: number
+}
+
 export interface Annotation {
   id: string
   block_id: string
@@ -1311,6 +1328,8 @@ export interface Annotation {
   page?: number | null
   /** 原版 PDF 标注的页内矩形；重排段落标注为空 */
   rects?: PdfRect[] | null
+  /** 自由绘制（荧光笔 / 手写笔迹）的笔迹路径；为空表示普通矩形标注 */
+  strokes?: PdfStroke[] | null
   /** PDF 标注所在侧：原文 PDF 为 source，译文 PDF 为 zh；重排段落标注为空 */
   pdf_side?: 'source' | 'zh' | null
   /** 批注关联的外部链接（可选） */
@@ -1343,6 +1362,8 @@ export async function addAnnotation(
     pair?: AnnotationPair | null
     page?: number
     rects?: PdfRect[]
+    /** 自由绘制的笔迹（荧光笔 / 手写笔迹） */
+    strokes?: PdfStroke[]
     pdf_side?: 'source' | 'zh'
     url?: string | null
     link_page?: number | null

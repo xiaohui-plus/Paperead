@@ -7,6 +7,7 @@ import {
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from 'react'
+import { PDF_VIEWPORT_RESIZED } from '../lib/pdfViewport'
 
 
 interface Props {
@@ -99,6 +100,7 @@ export function DualReader({
   onSplitRatioChange,
 }: Props) {
   const [ratioLocal, setRatioLocal] = useState(0.5)
+  const rootRef = useRef<HTMLDivElement>(null)
   const ratio = splitRatio ?? ratioLocal
   const updateRatio = (next: number) => {
     setRatioLocal(next)
@@ -110,9 +112,10 @@ export function DualReader({
 
   useEffect(() => {
     if (!showSource || !syncEnabled) return
-    const root = document.querySelector<HTMLElement>('.dual-reader')
+    const root = rootRef.current
     if (!root) return
     const expected = expectedPos.current
+    const restoredLists = new WeakSet<HTMLElement>()
     let boundLeft: HTMLElement | null = null
     let boundRight: HTMLElement | null = null
     let frameLeft = 0
@@ -124,6 +127,16 @@ export function DualReader({
     // 最近一次真正由用户滚动触发的栏：尺寸变化后要按它对齐，不能总是把右栏拉回左栏
     let driver: HTMLElement | null = null
     let lastUserScroll = 0
+
+    const onViewportResized = (event: Event) => {
+      const pane = event.target as HTMLElement
+      if (pane !== boundLeft && pane !== boundRight) return
+      expected.set(pane, { top: pane.scrollTop, left: pane.scrollLeft })
+      restoredLists.add((event as CustomEvent<HTMLElement>).detail)
+      if (alignFrame) window.cancelAnimationFrame(alignFrame)
+      alignFrame = 0
+    }
+    root.addEventListener(PDF_VIEWPORT_RESIZED, onViewportResized)
 
     // 只忽略「程序写 scrollTop / scrollLeft」引发的回环事件，不丢弃用户滚动，任何时刻都按最新位置跟随
     const follow = (from: HTMLElement, to: HTMLElement) => {
@@ -193,7 +206,14 @@ export function DualReader({
       left.addEventListener('scroll', onLeft, { passive: true })
       right.addEventListener('scroll', onRight, { passive: true })
       // 页宽/页高变化（缩放、拖动分隔条、译文页渲染完成）后重新对齐一次
-      resizeObserver = new ResizeObserver(alignSoon)
+      resizeObserver = new ResizeObserver((entries) => {
+        // 两栏按各自的缩放保留页内位置，布局产生的滚动无需再次联动。
+        let restored = false
+        for (const { target } of entries) {
+          if (restoredLists.delete(target as HTMLElement)) restored = true
+        }
+        if (!restored) alignSoon()
+      })
       const leftPages = left.querySelector('.pdf-pages')
       const rightPages = right.querySelector('.pdf-pages')
       if (leftPages) resizeObserver.observe(leftPages)
@@ -216,6 +236,7 @@ export function DualReader({
     bind()
 
     return () => {
+      root.removeEventListener(PDF_VIEWPORT_RESIZED, onViewportResized)
       watcher?.disconnect()
       resizeObserver?.disconnect()
       if (frameLeft) window.cancelAnimationFrame(frameLeft)
@@ -230,7 +251,7 @@ export function DualReader({
 
   // 缩放：左右两栏各按自己的倍率换算出新的滚动位置（保持同一视野），再把右栏对齐到左栏
   useLayoutEffect(() => {
-    const root = document.querySelector('.dual-reader')
+    const root = rootRef.current
     const left = root?.querySelector<HTMLElement>('.dual-pane-pdf .pdf-view')
     const right = root?.querySelector<HTMLElement>('.dual-pane-zh .pdf-view')
     const expected = expectedPos.current
@@ -283,8 +304,9 @@ export function DualReader({
 
   return (
     <div
+      ref={rootRef}
       className={`dual-reader${showSource ? '' : ' is-single'}`}
-      style={{ '--dual-split': `${ratio * 100}%` } as CSSProperties}
+      style={{ '--dual-left': `${ratio}fr`, '--dual-right': `${1 - ratio}fr` } as CSSProperties}
     >
       {showSource && (
         <section className="dual-pane dual-pane-pdf">

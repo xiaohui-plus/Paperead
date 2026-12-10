@@ -2,7 +2,9 @@ import { useEffect, useRef, useState, type CSSProperties } from 'react'
 import type { Paper, ViewMode } from '../types'
 import { downloadMarkdown } from '../lib/markdown'
 import { tourBus } from '../tour/tourBus'
-import { IconAutoHighlight, IconBack, IconCollapse, IconDownload, IconExpand, IconExternalLink, IconHand, IconMinus, IconPanelLeftClose, IconPanelLeftOpen, IconPdf, IconPlus, IconReview, IconTranslate } from './icons'
+import { IconAutoHighlight, IconBack, IconCollapse, IconDownload, IconExpand, IconExternalLink, IconMinus, IconPanelLeftClose, IconPanelLeftOpen, IconPdf, IconPlus, IconReview, IconTranslate, IconUndo } from './icons'
+import { PdfAnnotToolbar } from './Annotations'
+import type { PdfAnnotTool, PdfTool } from './Annotations'
 import { PdfZoomControl } from './PdfZoomControl'
 
 interface Props {
@@ -75,9 +77,14 @@ interface Props {
   /** 单篇原版 PDF 的放大倍率 */
   pdfZoom?: number
   onPdfZoom?: (value: number) => void
-  /** PDF 手型工具：开启后按住页面拖动即可平移画布 */
-  pdfPan?: boolean
-  onTogglePdfPan?: () => void
+  /** PDF 阅读页当前标注工具（hand＝平移；其余为划词/自由绘制；null＝普通选择） */
+  pdfTool: PdfTool | null
+  /** 顶栏标注工具切换（含手型与退出到 null） */
+  onPickPdfTool: (tool: PdfTool) => void
+  /** 是否还有可撤销的标注操作 */
+  canUndo?: boolean
+  /** 撤销最近一次标注操作（Ctrl+Z） */
+  onUndo?: () => void
   /** 双栏译文 PDF 下载（只在对比阅读中提供） */
   translatedPdfReady?: boolean
   translatedPdfUrl?: string
@@ -143,8 +150,10 @@ export function TopBar({
   dualPageRight,
   pdfZoom = 1,
   onPdfZoom,
-  pdfPan = false,
-  onTogglePdfPan,
+  pdfTool,
+  onPickPdfTool,
+  canUndo = false,
+  onUndo,
   translatedPdfReady = false,
   translatedPdfUrl = '',
   translationLang = 'zh-Hans',
@@ -399,15 +408,24 @@ export function TopBar({
           </>
         )}
 
-        {canShowPdf && readerMode && onTogglePdfPan && (
+        {readerMode && (
+          <PdfAnnotToolbar
+            activeTool={(pdfTool && pdfTool !== 'hand' ? pdfTool : null) as PdfAnnotTool|null}
+            pan={pdfTool === 'hand'}
+            onPick={onPickPdfTool}
+          />
+        )}
+
+        {onUndo && (
           <button
-            className="icon-btn tool-toggle"
-            data-active={pdfPan}
-            aria-pressed={pdfPan}
-            title={pdfPan ? '手型工具：已开启，按住页面拖动可平移' : '手型工具：点击后拖动页面可平移'}
-            onClick={onTogglePdfPan}
+            className="icon-btn pdf-undo-btn"
+            type="button"
+            title={canUndo ? '撤销上一步标注（Ctrl+Z）' : '没有可撤销的标注操作'}
+            aria-label="撤销"
+            disabled={!canUndo}
+            onClick={onUndo}
           >
-            <IconHand />
+            <IconUndo />
           </button>
         )}
 
