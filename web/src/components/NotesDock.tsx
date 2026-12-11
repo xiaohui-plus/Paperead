@@ -117,6 +117,7 @@ export const NotesDock = memo(function NotesDock({
           focusAnnotation={open ? focusAnnotation : null}
           onFocus={onFocus}
           sideFilter={side}
+          collapsible
         />
       </div>
     </aside>

@@ -7394,12 +7394,32 @@ html[data-sidebar='collapsed'] .library {
   line-height: 1.5;
 }
 
+/* 右侧批注卡片默认折叠：只留序号/类型/引用首行，点条目再展开笔记 */
+.pdf-margin-card.is-collapsed {
+  cursor: pointer;
+}
+
+.pdf-margin-card.is-collapsed .pdf-margin-quote {
+  -webkit-line-clamp: 1;
+}
+
+.pdf-margin-card:not(.is-collapsed) .pdf-margin-quote {
+  -webkit-line-clamp: 6;
+}
+
+.pdf-margin-card.is-collapsed .pdf-margin-input {
+  display: none;
+}
+
 .pdf-page-frame {
   position: relative;
   background: #fff;
   border-radius: 2px;
   box-shadow: 0 2px 16px rgba(17, 24, 39, 0.14);
   overflow: hidden;
+  /* 每页独立布局/绘制上下文：双栏滚动时页内文本层与标注层的变化只影响本页，
+     不会把重排/重绘扩散到整列（主流 PDF 阅读器的页级隔离做法）。 */
+  contain: layout paint;
 }
 
 .pdf-page-frame img {
@@ -7419,6 +7439,8 @@ html[data-sidebar='collapsed'] .library {
 .pdf-page-canvas {
   position: relative;
   background: #fff;
+  /* 画布只承载本页栅格内容，隔离其布局与绘制范围。 */
+  contain: layout paint;
 }
 
 .pdf-page-canvas .react-pdf__Page {
@@ -11036,6 +11058,69 @@ html[data-sidebar='collapsed'] .library {
   margin-right: auto;
   color: var(--muted);
   font-size: 11px;
+}
+
+/* ── 右侧批注栏折叠：默认只预览少量字段，点条目展开完整内容 ── */
+.note-fold {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--faint);
+  line-height: 1;
+  cursor: pointer;
+}
+
+.note-fold:hover {
+  color: var(--blue);
+}
+
+.note-fold svg {
+  transition: transform 0.15s ease;
+}
+
+.note-card:not(.is-collapsed) > .note-meta .note-fold svg,
+.pdf-margin-card:not(.is-collapsed) .pdf-margin-fold svg {
+  transform: rotate(90deg);
+}
+
+.notes-sidebar .note-card.is-collapsed {
+  cursor: pointer;
+}
+
+/* 折叠态只预览首行引用：类型标签不竖排换行，定位按钮与 PDF 标签收进展开态 */
+.notes-sidebar .note-card.is-collapsed .note-quotes {
+  max-height: 24px;
+  overflow: hidden;
+}
+
+.notes-sidebar .note-card.is-collapsed .note-meta .note-type {
+  white-space: nowrap;
+}
+
+.notes-sidebar .note-card.is-collapsed .note-meta .note-jump,
+.notes-sidebar .note-card.is-collapsed .note-meta .note-type-quiet {
+  display: none;
+}
+
+.notes-sidebar .note-card.is-collapsed .note-input,
+.notes-sidebar .note-card.is-collapsed .note-actions {
+  display: none;
+}
+
+.note-preview {
+  margin: 6px 0 0;
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.55;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* ── 文献库：阅读进度 ───────────────────────────────── */

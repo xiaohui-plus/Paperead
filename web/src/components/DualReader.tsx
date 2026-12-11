@@ -42,6 +42,8 @@ interface Props {
 }
 
 type PaneScroll = { top: number; left: number }
+/** 一侧滚动容器的可滚范围（松开/停滚后刷新，滚动中复用缓存）。 */
+type PaneMetrics = { yMax: number; xMax: number }
 
 /**
  * 把 from 栏的滚动态映射到 to 栏：纵向与横向都按可滚范围比例对齐。
@@ -68,6 +70,41 @@ function syncPane(
   }
   if (fromX > 0 && toX > 0) {
     nextLeft = Math.min(toX, Math.max(0, (from.scrollLeft / fromX) * toX))
+    synced = true
+  }
+  if (!synced) return false
+  if (Math.abs(nextTop - to.scrollTop) < 0.5 && Math.abs(nextLeft - to.scrollLeft) < 0.5) {
+    return true
+  }
+  expected.set(to, { top: nextTop, left: nextLeft })
+  to.scrollTop = nextTop
+  to.scrollLeft = nextLeft
+  return true
+}
+
+/**
+ * 用缓存的滚动范围做比例联动，滚动过程中不读取 scrollHeight/scrollWidth。
+ *
+ * 读取 scrollHeight 会强制同步布局；双栏大文档滚动时可见页切换会让布局变脏，
+ * 每帧读一次就等于每帧强制 reflow 两次。这里改为「停滚/尺寸变化时刷新缓存」，
+ * 滚动期间纯比例换算，和主流 PDF 阅读器的双栏联动做法一致。
+ */
+function syncPaneCached(
+  from: HTMLElement,
+  to: HTMLElement,
+  expected: WeakMap<HTMLElement, PaneScroll>,
+  fromMetrics: PaneMetrics,
+  toMetrics: PaneMetrics,
+): boolean {
+  let nextTop = to.scrollTop
+  let nextLeft = to.scrollLeft
+  let synced = false
+  if (fromMetrics.yMax > 0 && toMetrics.yMax > 0) {
+    nextTop = Math.min(toMetrics.yMax, Math.max(0, (from.scrollTop / fromMetrics.yMax) * toMetrics.yMax))
+    synced = true
+  }
+  if (fromMetrics.xMax > 0 && toMetrics.xMax > 0) {
+    nextLeft = Math.min(toMetrics.xMax, Math.max(0, (from.scrollLeft / fromMetrics.xMax) * toMetrics.xMax))
     synced = true
   }
   if (!synced) return false
@@ -127,10 +164,30 @@ export function DualReader({
     // 最近一次真正由用户滚动触发的栏：尺寸变化后要按它对齐，不能总是把右栏拉回左栏
     let driver: HTMLElement | null = null
     let lastUserScroll = 0
+    // 两侧可滚范围缓存：只在绑定、尺寸变化、停滚时刷新，滚动帧内不读 scrollHeight。
+    let metricsLeft: PaneMetrics | null = null
+    let metricsRight: PaneMetrics | null = null
+    let scrollEndTimer = 0
+
+    const refreshMetrics = () => {
+      if (!boundLeft || !boundRight) {
+        metricsLeft = metricsRight = null
+        return
+      }
+      metricsLeft = {
+        yMax: Math.max(0, boundLeft.scrollHeight - boundLeft.clientHeight),
+        xMax: Math.max(0, boundLeft.scrollWidth - boundLeft.clientWidth),
+      }
+      metricsRight = {
+        yMax: Math.max(0, boundRight.scrollHeight - boundRight.clientHeight),
+        xMax: Math.max(0, boundRight.scrollWidth - boundRight.clientWidth),
+      }
+    }
 
     const onViewportResized = (event: Event) => {
       const pane = event.target as HTMLElement
       if (pane !== boundLeft && pane !== boundRight) return
+      refreshMetrics()
       expected.set(pane, { top: pane.scrollTop, left: pane.scrollLeft })
       restoredLists.add((event as CustomEvent<HTMLElement>).detail)
       if (alignFrame) window.cancelAnimationFrame(alignFrame)
@@ -152,7 +209,20 @@ export function DualReader({
       }
       driver = from
       lastUserScroll = performance.now()
-      syncPane(from, to, expected)
+      if (!metricsLeft || !metricsRight) refreshMetrics()
+      const fromMetrics = from === boundLeft ? metricsLeft : metricsRight
+      const toMetrics = from === boundLeft ? metricsRight : metricsLeft
+      const synced = fromMetrics && toMetrics
+        ? syncPaneCached(from, to, expected, fromMetrics, toMetrics)
+        : false
+      // 尺寸尚未量出或两栏暂时不可滚（骨架期）：退回一次真实测量
+      if (!synced) syncPane(from, to, expected)
+      // 停滚后重新量一次可滚范围，修正滚动中复用旧缓存带来的比例漂移。
+      if (scrollEndTimer) window.clearTimeout(scrollEndTimer)
+      scrollEndTimer = window.setTimeout(() => {
+        scrollEndTimer = 0
+        refreshMetrics()
+      }, 140)
     }
 
     // 滚动事件高频：一帧只同步一次，避免一次滚动里反复查页坐标
@@ -212,12 +282,16 @@ export function DualReader({
         for (const { target } of entries) {
           if (restoredLists.delete(target as HTMLElement)) restored = true
         }
-        if (!restored) alignSoon()
+        if (!restored) {
+          refreshMetrics()
+          alignSoon()
+        }
       })
       const leftPages = left.querySelector('.pdf-pages')
       const rightPages = right.querySelector('.pdf-pages')
       if (leftPages) resizeObserver.observe(leftPages)
       if (rightPages) resizeObserver.observe(rightPages)
+      refreshMetrics()
       align()
     }
 
@@ -244,6 +318,7 @@ export function DualReader({
       if (alignFrame) window.cancelAnimationFrame(alignFrame)
       if (bindFrame) window.cancelAnimationFrame(bindFrame)
       timers.forEach((id) => window.clearTimeout(id))
+      if (scrollEndTimer) window.clearTimeout(scrollEndTimer)
       if (boundLeft) boundLeft.removeEventListener('scroll', onLeft)
       if (boundRight) boundRight.removeEventListener('scroll', onRight)
     }

@@ -35,6 +35,8 @@ interface TextPage {
   frame: HTMLElement
   aspect: number
   lines: TextLine<PageRun>[]
+  /** 文本节点 → (行, run) 的索引：原生 caret 命中后可 O(1) 回到几何模型。 */
+  byNode: Map<Node, { line: number; run: number }>
 }
 
 interface PageCaret extends TextCaret {
@@ -119,6 +121,37 @@ function hitText(page: TextPage, clientX: number, clientY: number, strict = fals
     run.caretX.set(offset, (caret.left - frame.left) / frame.width)
   }
   return { page: page.page, line: best.line, run: best.run, offset }
+}
+
+/**
+ * 拖动过程中每帧调用的快路径：直接用浏览器原生 caret 命中（O(1)），
+ * 再借 byNode 索引回到几何模型，避免每帧遍历整页 run 并逐个 getClientRects。
+ * 命中不在本页文本层（例如落在页边距/栏缝空白）时返回 null，由调用方回退慢路径。
+ */
+function hitTextFast(page: TextPage, clientX: number, clientY: number): PageCaret | null {
+  const doc = document as Document & {
+    caretRangeFromPoint?: (x: number, y: number) => Range | null
+    caretPositionFromPoint?: (x: number, y: number) => { offsetNode: Node; offset: number } | null
+  }
+  let node: Node | null = null
+  let offset = 0
+  const range = doc.caretRangeFromPoint?.(clientX, clientY)
+  if (range && range.startContainer.nodeType === Node.TEXT_NODE) {
+    node = range.startContainer
+    offset = range.startOffset
+  } else {
+    const pos = doc.caretPositionFromPoint?.(clientX, clientY)
+    if (pos && pos.offsetNode.nodeType === Node.TEXT_NODE) {
+      node = pos.offsetNode
+      offset = pos.offset
+    }
+  }
+  if (!node || !page.frame.contains(node)) return null
+  const loc = page.byNode.get(node)
+  if (!loc) return null
+  const run = page.lines[loc.line]?.runs[loc.run]
+  if (!run) return null
+  return { page: page.page, line: loc.line, run: loc.run, offset: Math.min(offset, run.text.length) }
 }
 
 function selectionBetween(models: Map<number, TextPage>, from: PageCaret, to: PageCaret): SelectedPdfPage[] {
@@ -241,8 +274,12 @@ export function useTranslatedPdfSelection({
       runs.push({ ...pageBox(rect, box), node, text: node.data, rtl: span.dir === 'rtl' })
     }
     const page = pageNumber(frame)
-    const model = { page, frame, aspect: box.height / box.width,
-      lines: layoutPdfText(runs, tablesRef.current.get(page) ?? []) }
+    const lines = layoutPdfText(runs, tablesRef.current.get(page) ?? [])
+    const byNode = new Map<Node, { line: number; run: number }>()
+    for (const [line, runsOfLine] of lines.entries()) {
+      for (const [run, item] of runsOfLine.runs.entries()) byNode.set(item.node, { line, run })
+    }
+    const model = { page, frame, aspect: box.height / box.width, lines, byNode }
     cache.current.set(marker, model)
     return model
   }, [])
@@ -276,7 +313,7 @@ export function useTranslatedPdfSelection({
       const model = modelAt(frame)
       if (!model) return
       models.current.set(model.page, model)
-      const next = hitText(model, active.x, y, true)
+      const next = hitTextFast(model, active.x, y) ?? hitText(model, active.x, y, true)
       // A gap between lines, cells, columns, or pages leaves the last valid end in place.
       if (!next) return
       const start = active.from ?? next
@@ -375,7 +412,7 @@ export function useTranslatedPdfSelection({
     window.getSelection()?.removeAllRanges()
     event.preventDefault()
     const model = modelAt(frame)
-    const from = model && hitText(model, event.clientX, event.clientY)
+    const from = model && (hitTextFast(model, event.clientX, event.clientY) ?? hitText(model, event.clientX, event.clientY))
     if (model) {
       models.current.set(model.page, model)
       drag.current = { from, to: from, moved: false, pointerId: event.pointerId,

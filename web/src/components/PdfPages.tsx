@@ -27,6 +27,7 @@ import type {
 } from '../lib/library'
 import { ANNOTATION_COLOR_HEX } from '../lib/library'
 import { lastAnnotationColor } from '../lib/annotationPrefs'
+import { IconChevron } from './icons'
 import type { AnnotationActions } from './Annotations'
 import { useTranslatedPdfSelection, type SelectedPdfPage } from './useTranslatedPdfSelection'
 import type { TextBox } from '../lib/pdfSelectionLayout'
@@ -286,6 +287,93 @@ const EMPTY_ANNOTATIONS: Annotation[] = []
 
 function comparisonRasterWidth(width: number, zoom: number): number {
   return Math.max(160, Math.round(Math.min(width, window.innerWidth / 2) * Math.max(1, zoom)))
+}
+
+/**
+ * 译文 PDF 的文本层被 BabelDOC 逐字符输出，一页可达数千个单字符 span；这些 span
+ * 只负责划词（视觉来自 canvas），数量过多时插入/布局/绘制会把主线程堵死（实测滚到
+ * 含 1.7 万 span 的页时鼠标拖不动）。这里把同一行内水平相邻的单字符 span 合并成
+ * 每段一个，DOM 规模降一到两个数量级，同时保留整段文本供选区与字符偏移使用。
+ */
+function compactTranslatedTextLayer(layer: HTMLElement) {
+  const spans = Array.from(layer.children).filter(
+    (node): node is HTMLElement =>
+      node instanceof HTMLElement &&
+      node.tagName === 'SPAN' &&
+      node.getAttribute('role') === 'presentation',
+  )
+  if (spans.length < 8) return
+  const box = layer.getBoundingClientRect()
+  if (!box.width || !box.height) return
+  const rows = new Map<number, HTMLElement[]>()
+  for (const span of spans) {
+    const rect = span.getBoundingClientRect()
+    if (!rect.width || !rect.height) continue
+    const key = Math.round((rect.top - box.top) / Math.max(1, rect.height * 0.7))
+    const bucket = rows.get(key)
+    if (bucket) bucket.push(span)
+    else rows.set(key, [span])
+  }
+  const doc = layer.ownerDocument
+  const ctx = doc.createElement('canvas').getContext('2d')
+  const mergeRun = (run: HTMLElement[]) => {
+    if (run.length < 2) return 0
+    const first = run[0]
+    const last = run[run.length - 1]
+    const firstRect = first.getBoundingClientRect()
+    const lastRect = last.getBoundingClientRect()
+    const text = run.map((span) => span.textContent ?? '').join('')
+    if (!text.trim()) return 0
+    const style = first.style
+    const merged = doc.createElement('span')
+    merged.setAttribute('role', 'presentation')
+    merged.dir = first.dir
+    merged.textContent = text
+    merged.style.left = style.left
+    merged.style.top = style.top
+    merged.style.fontSize = style.fontSize
+    merged.style.fontFamily = style.fontFamily
+    merged.style.transformOrigin = 'left top'
+    const visualWidth = lastRect.right - firstRect.left
+    const computed = doc.defaultView?.getComputedStyle(first)
+    if (ctx && computed && visualWidth > 0) {
+      ctx.font = `${computed.fontStyle} ${computed.fontWeight} ${computed.fontSize} ${computed.fontFamily}`
+      const natural = ctx.measureText(text).width
+      if (natural > 0) merged.style.transform = `scaleX(${(visualWidth / natural).toFixed(5)})`
+    }
+    for (const span of run) span.remove()
+    layer.appendChild(merged)
+    return 1
+  }
+  let merged = 0
+  for (const bucket of rows.values()) {
+    if (bucket.length < 2) continue
+    bucket.sort((a, b) => a.getBoundingClientRect().left - b.getBoundingClientRect().left)
+    let run: HTMLElement[] = []
+    for (const span of bucket) {
+      if (run.length) {
+        const prev = run[run.length - 1].getBoundingClientRect()
+        const next = span.getBoundingClientRect()
+        // 栏缝 / 大间距断开，避免把双栏同高的左右两段并成一条跨栏文本。
+        if (next.left - prev.right > prev.height * 1.2) {
+          merged += mergeRun(run)
+          run = []
+        }
+      }
+      run.push(span)
+    }
+    merged += mergeRun(run)
+  }
+  if (merged) {
+    // 合并改动了 span 节点；替换 endOfContent 让按它做缓存键的文本模型失效后重建。
+    const marker = layer.querySelector('.endOfContent')
+    if (marker) {
+      marker.remove()
+      const next = doc.createElement('div')
+      next.className = 'endOfContent'
+      layer.appendChild(next)
+    }
+  }
 }
 
 /** 页内标注层：按归一化矩形画荧光笔填色或彩色下划线。 */
@@ -794,6 +882,11 @@ function PdfMarginNotes({
   // 删除二次确认：客户端 WebView 下原生 window.confirm 返回值不可靠，
   // 改由组件内状态控制「确认 / 取消」，取消绝不触发删除。
   const [confirmId, setConfirmId] = useState<string | null>(null)
+  // 右侧批注卡片默认折叠成「序号 + 类型 + 引用首行」，点条目展开完整引用与笔记
+  const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({})
+  const isExpanded = (id: string) => Boolean(expandedIds[id])
+  const toggleExpanded = (id: string) =>
+    setExpandedIds((prev) => ({ ...prev, [id]: !prev[id] }))
 
   useLayoutEffect(() => {
     if (stacked) {
@@ -822,18 +915,26 @@ function PdfMarginNotes({
     }
     setTops(next)
     setContentHeight(Math.max(frameHeight, bottom))
-  }, [items, frameHeight, stacked])
+  }, [items, frameHeight, stacked, expandedIds])
 
   useEffect(() => {
     if (!focusAnnotation) return
     const el = cardRefs.current.get(focusAnnotation.id)
     if (!el) return
-    el.scrollIntoView({ behavior: 'smooth', block: 'center' })
-    el.classList.remove('is-flash')
-    void el.offsetWidth
-    el.classList.add('is-flash')
-    const timer = window.setTimeout(() => el.classList.remove('is-flash'), 1500)
+    // 定位到折叠中的条目时先展开，再滚到展开后的位置
+    setExpandedIds((prev) =>
+      prev[focusAnnotation.id] ? prev : { ...prev, [focusAnnotation.id]: true },
+    )
+    let timer = 0
+    const raf = window.requestAnimationFrame(() => {
+      el.scrollIntoView({ behavior: 'smooth', block: 'center' })
+      el.classList.remove('is-flash')
+      void el.offsetWidth
+      el.classList.add('is-flash')
+      timer = window.setTimeout(() => el.classList.remove('is-flash'), 1500)
+    })
     return () => {
+      window.cancelAnimationFrame(raf)
       window.clearTimeout(timer)
       el.classList.remove('is-flash')
     }
@@ -851,15 +952,22 @@ function PdfMarginNotes({
     >
       {items.map((item, index) => {
         const top = tops[item.id]
+        const expanded = isExpanded(item.id)
         return (
           <article
-            className="pdf-margin-card"
+            className={`pdf-margin-card${expanded ? '' : ' is-collapsed'}`}
             key={`${item.id}-${item.updated_at}`}
             data-annotation-id={item.id}
             data-color={item.color}
             ref={(node) => {
               if (node) cardRefs.current.set(item.id, node)
               else cardRefs.current.delete(item.id)
+            }}
+            onClick={(event) => {
+              const target = event.target as HTMLElement
+              // 输入框、按钮等交互控件不触发折叠，避免误收已编辑的卡片
+              if (target.closest('textarea, input, button, a, select')) return
+              toggleExpanded(item.id)
             }}
             style={
               stacked
@@ -877,6 +985,16 @@ function PdfMarginNotes({
                 aria-hidden
               />
               <span className="pdf-margin-type">{NOTE_TYPE_LABEL[item.kind]}</span>
+              <button
+                type="button"
+                className="note-fold pdf-margin-fold"
+                title={expanded ? '收起这条批注' : '展开这条批注'}
+                aria-label={expanded ? '收起这条批注' : '展开这条批注'}
+                aria-expanded={expanded}
+                onClick={() => toggleExpanded(item.id)}
+              >
+                <IconChevron />
+              </button>
               {!stacked && <span className="pdf-margin-page">P{page}</span>}
               {actions && (
                 confirmId === item.id ? (
@@ -1205,12 +1323,19 @@ export const PdfPages = memo(function PdfPages({
     (page: number) => {
       let callback = textLayerCallbacks.current.get(page)
       if (!callback) {
-        callback = () => measurePageHighlights(page)
+        callback = () => {
+          // 译文逐字符文本层合并成整行后再参与后续定位，避免成千上万的 span 拖垮滚动。
+          if (pdfSide === 'zh') {
+            const layer = frameRefs.current.get(page)?.querySelector<HTMLElement>('.textLayer')
+            if (layer) compactTranslatedTextLayer(layer)
+          }
+          measurePageHighlights(page)
+        }
         textLayerCallbacks.current.set(page, callback)
       }
       return callback
     },
-    [measurePageHighlights],
+    [measurePageHighlights, pdfSide],
   )
 
   // 文本层渲染完成时已按页定位。只有重点数据变了才重测已渲染的页。
@@ -1692,13 +1817,37 @@ export const PdfPages = memo(function PdfPages({
     }
   }, [fitComparison, width, zoom, renderWidth, useTextLayer, pdfReady, setComparisonCanvas])
 
-  // 只渲染视口附近的页：整本几百页也不会一次性建 DOM
+  // 只渲染视口附近的页：整本几百页也不会一次性建 DOM。
+  // 双栏对照下滚动中冻结可见页更新：否则左右两栏的观察器在滚动时不断切换页，
+  // pdf.js 会同时栅格化新页（CJK 译文一页 20–50ms），产生长任务导致掉帧；
+  // 停滚后再一次性补齐（与 pdf.js 官方 viewer 的滚动渲染队列同一思路）。
   useEffect(() => {
     if (!useTextLayer) return
     const root = scrollRef.current
     if (!root) return
     const targets = root.querySelectorAll<HTMLElement>('[data-page]')
     if (targets.length === 0) return
+    let scrolling = false
+    let scrollTimer = 0
+    let pending: Set<number> | null = null
+    const applyPending = () => {
+      const next = pending
+      pending = null
+      if (!next) return
+      setVisible((prev) =>
+        prev.size === next.size && [...next].every((page) => prev.has(page)) ? prev : next,
+      )
+    }
+    const onScroll = () => {
+      scrolling = true
+      if (scrollTimer) window.clearTimeout(scrollTimer)
+      scrollTimer = window.setTimeout(() => {
+        scrolling = false
+        applyPending()
+      }, 180)
+    }
+    // 单页阅读保持原来的即时渲染；只有对照模式才冻结，避免滚动中看见空白。
+    if (fitComparison) root.addEventListener('scroll', onScroll, { passive: true })
     const inViewport = new Set<number>()
     const observer = new IntersectionObserver(
       (entries) => {
@@ -1714,6 +1863,12 @@ export const PdfPages = memo(function PdfPages({
           const last = Math.min(total, Math.max(first + 2, ...inViewport))
           const next = new Set<number>()
           for (let page = Math.max(1, first - 1); page <= last; page += 1) next.add(page)
+          // 滚动中只记下目标集合，不挂载/卸载页；停滚 180ms 后再应用。
+          if (scrolling) {
+            pending = next
+            return
+          }
+          pending = null
           setVisible((prev) =>
             prev.size === next.size && [...next].every((page) => prev.has(page)) ? prev : next,
           )
@@ -1740,7 +1895,11 @@ export const PdfPages = memo(function PdfPages({
       { root, rootMargin: fitComparison ? '0px' : pdfSide === 'zh' ? '320px 0px' : '900px 0px' },
     )
     targets.forEach((node) => observer.observe(node))
-    return () => observer.disconnect()
+    return () => {
+      observer.disconnect()
+      if (fitComparison) root.removeEventListener('scroll', onScroll)
+      if (scrollTimer) window.clearTimeout(scrollTimer)
+    }
   }, [useTextLayer, total, pdfReady, pdfSide, fitComparison])
 
   /** 读取当前 window.getSelection()：选中文字 + 页码 + 每行归一化矩形 */

@@ -1,6 +1,7 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import type { Paper } from '../types'
 import type { Annotation, AnnotationColor } from '../lib/library'
+import { IconChevron } from './icons'
 
 interface Props {
   paper: Paper
@@ -18,6 +19,8 @@ interface Props {
    * 'all' 或省略则两侧合并。对照/译文阅读用它在固定批注栏里把原文与译文批注分开。
    */
   sideFilter?: 'all' | 'source' | 'zh'
+  /** 右侧固定批注栏用：卡片默认折叠成紧凑预览，点条目再展开完整引用与笔记 */
+  collapsible?: boolean
 }
 
 /** 一条标注属于原文侧还是译文侧（PDF 标注看 pdf_side，重排标注看 source）。 */
@@ -93,12 +96,19 @@ export const CommentsPanel = memo(function CommentsPanel({
   focusAnnotation,
   onFocus,
   sideFilter = 'all',
+  collapsible = false,
 }: Props) {
   // 删除二次确认：客户端 WebView 下原生 window.confirm 返回值不可靠，
   // 这里用组件内状态做「确认 / 取消」，取消绝不触发删除。
   const [confirmId, setConfirmId] = useState<string | null>(null)
+  // 折叠态：默认全部收起，只预览页码/引用首行/笔记首行，点击条目展开
+  const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({})
   const notesRef = useRef<HTMLDivElement>(null)
   const lastFocus = useRef<Props['focusAnnotation']>(null)
+
+  const isExpanded = (id: string) => !collapsible || Boolean(expandedIds[id])
+  const toggleExpanded = (id: string) =>
+    setExpandedIds((prev) => ({ ...prev, [id]: !prev[id] }))
 
   useEffect(() => {
     if (!focusAnnotation || focusAnnotation === lastFocus.current) return
@@ -107,16 +117,26 @@ export const CommentsPanel = memo(function CommentsPanel({
     )
     if (!el) return
     lastFocus.current = focusAnnotation
-    el.scrollIntoView({ behavior: 'smooth', block: 'center' })
-    el.classList.add('is-flash')
-    const timer = window.setTimeout(() => {
-      el.classList.remove('is-flash')
-    }, 1500)
+    // 双击定位到折叠中的条目时先展开，再滚到展开后的位置
+    if (collapsible) {
+      setExpandedIds((prev) =>
+        prev[focusAnnotation.id] ? prev : { ...prev, [focusAnnotation.id]: true },
+      )
+    }
+    let timer = 0
+    const raf = window.requestAnimationFrame(() => {
+      el.scrollIntoView({ behavior: 'smooth', block: 'center' })
+      el.classList.add('is-flash')
+      timer = window.setTimeout(() => {
+        el.classList.remove('is-flash')
+      }, 1500)
+    })
     return () => {
+      window.cancelAnimationFrame(raf)
       window.clearTimeout(timer)
       el.classList.remove('is-flash')
     }
-  }, [focusAnnotation, sideFilter])
+  }, [focusAnnotation, sideFilter, collapsible])
 
   const pageOf = useMemo(
     () => new Map(paper.blocks.map((b) => [b.id, b.page])),
@@ -166,20 +186,39 @@ export const CommentsPanel = memo(function CommentsPanel({
         const sides = sidesOf(item)
         const page = pageOfAnnotation(item, pageOf)
         const isPdf = Boolean(item.page)
+        const expanded = isExpanded(item.id)
         return (
           <article
-            className={`note-card${onFocus ? ' is-linked' : ''}`}
+            className={`note-card${onFocus ? ' is-linked' : ''}${
+              collapsible && !expanded ? ' is-collapsed' : ''
+            }`}
             data-annotation-id={item.id}
             key={`${item.id}-${item.updated_at}`}
             onClick={(event) => {
-              if (!onFocus) return
               const el = event.target as HTMLElement
-              // 输入框、按钮等交互控件不触发「定位原文」
+              // 输入框、按钮等交互控件不触发折叠/定位
               if (el.closest('textarea, input, button, a, select')) return
+              if (collapsible && !expanded) {
+                toggleExpanded(item.id)
+                return
+              }
+              if (!onFocus) return
               onFocus(item)
             }}
           >
             <div className="note-meta">
+              {collapsible && (
+                <button
+                  type="button"
+                  className="note-fold"
+                  title={expanded ? '收起这条批注' : '展开这条批注'}
+                  aria-label={expanded ? '收起这条批注' : '展开这条批注'}
+                  aria-expanded={expanded}
+                  onClick={() => toggleExpanded(item.id)}
+                >
+                  <IconChevron />
+                </button>
+              )}
               <span
                 className={`note-swatch note-${item.kind} note-${item.kind}-${item.color}`}
                 aria-hidden
@@ -210,6 +249,11 @@ export const CommentsPanel = memo(function CommentsPanel({
                 </p>
               )}
             </div>
+            {collapsible && !expanded && item.note.trim() && (
+              <p className="note-preview" title={item.note.trim()}>
+                {item.note.trim()}
+              </p>
+            )}
             <textarea
               className="note-input"
               defaultValue={item.note}
