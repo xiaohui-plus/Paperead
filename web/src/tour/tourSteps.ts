@@ -115,7 +115,7 @@ export const tourSteps: TourStep[] = [
     id: 'reader-comments',
     chapter: '读一篇',
     title: '划词高亮，顺手写批注',
-    body: '在正文里选中一句话，四色高亮任选；高亮和批注都会收进左栏「批注」，可以按页回看、跳回原文，导出 Markdown 时一起带走。',
+    body: '在正文里选中一句话，四色高亮任选；高亮和批注都会收进左栏「批注」，可以按页回看、跳回原文。',
     action: '打开左侧「批注」看看',
     selector: '[data-tour="reader-tab-comments"]',
     prepare: 'open-first-paper',

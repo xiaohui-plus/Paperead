@@ -246,6 +246,8 @@ export async function saveOfflineBlocks(
   record.bytes = recordBytes(record);
   record.updatedAt = Date.now();
   await putRecord(record);
+  // 只丢弃「解析结果」缓存，不回收 blob URL：正文可能正被当前页面引用
+  readCache.delete(paperId);
 }
 
 /** 从 StoryReader 导入的书：直接写入离线库，阅读时和下载的论文走同一条路径。 */
@@ -294,22 +296,31 @@ export async function hasOffline(paperId: string): Promise<boolean> {
 }
 
 const urlCache = new Map<string, string[]>();
+/** 同一篇已建好的离线结果（含 blob URL），重复读取时复用 */
+const readCache = new Map<string, OfflineRead>();
 
 function revoke(paperId: string): void {
   for (const url of urlCache.get(paperId) ?? []) URL.revokeObjectURL(url);
   urlCache.delete(paperId);
+  readCache.delete(paperId);
 }
 
-/** 读本地论文；图片路径换成 blob URL，返回的 pdfUrl 需要调用方负责回收。 */
-export async function readOffline(
-  paperId: string,
-): Promise<{
+export interface OfflineRead {
   paper: Paper;
   pdfUrl: string | null;
   thumbUrl: string | null;
   pageUrls: Record<number, string>;
   source: 'paper' | 'storyreader';
-} | null> {
+}
+
+/** 读本地论文；图片路径换成 blob URL，返回的 pdfUrl 需要调用方负责回收。 */
+export async function readOffline(paperId: string): Promise<OfflineRead | null> {
+  // 同一篇的重复读取（StrictMode 双调用、加载失败重试）必须复用已建好的 blob URL。
+  // 以前每次进来都先 revoke 再重建，会把上一次已经交给页面、仍挂在 <img>/pdf.js 上的
+  // URL 当场作废：原文 PDF 加载失败、页图变破图，左栏就只剩一个空白页框和一个「第 N 页」。
+  const cached = readCache.get(paperId);
+  if (cached) return cached;
+
   const record = await getRecord(paperId);
   if (!record) return null;
 
@@ -357,13 +368,15 @@ export async function readOffline(
     }),
   };
 
-  return {
+  const result: OfflineRead = {
     paper,
     pdfUrl,
     thumbUrl,
     pageUrls,
     source: record.source === 'storyreader' ? 'storyreader' : 'paper',
   };
+  readCache.set(paperId, result);
+  return result;
 }
 
 export async function deleteOffline(paperId: string): Promise<void> {

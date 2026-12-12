@@ -26,11 +26,9 @@ import type {
   ReadingHighlight,
 } from '../lib/library'
 import { ANNOTATION_COLOR_HEX } from '../lib/library'
-import { lastAnnotationColor } from '../lib/annotationPrefs'
+import { lastAnnotationColor, eraserPrefs } from '../lib/annotationPrefs'
 import { IconChevron } from './icons'
 import type { AnnotationActions } from './Annotations'
-import { useTranslatedPdfSelection, type SelectedPdfPage } from './useTranslatedPdfSelection'
-import type { TextBox } from '../lib/pdfSelectionLayout'
 import { PDF_VIEWPORT_RESIZED } from '../lib/pdfViewport'
 import {
   AnnotationContextMenu,
@@ -119,6 +117,13 @@ interface PdfSelection {
   rect: DOMRect
 }
 
+/** 跨页选区里属于某一页的部分：本页引文 + 本页矩形 */
+interface SelectedPdfPage {
+  page: number
+  quote: string
+  rects: PdfRect[]
+}
+
 /** 自定义选区高亮：每页一组按行合并后的连续矩形 */
 interface PageSelectionRects {
   page: number
@@ -166,8 +171,9 @@ function normalizeRect(rect: DOMRect, frame: DOMRect): PdfRect {
   return {
     x,
     y,
-    w: clamp01(rect.width / Math.max(1, frame.width)),
-    h: clamp01(rect.height / Math.max(1, frame.height)),
+    // 宽高各自截断到页面边界内：文本层若比页面略宽，高亮条会被页框裁掉，看着像「右边少了半截」
+    w: Math.min(clamp01(rect.width / Math.max(1, frame.width)), 1 - x),
+    h: Math.min(clamp01(rect.height / Math.max(1, frame.height)), 1 - y),
   }
 }
 
@@ -289,92 +295,6 @@ function comparisonRasterWidth(width: number, zoom: number): number {
   return Math.max(160, Math.round(Math.min(width, window.innerWidth / 2) * Math.max(1, zoom)))
 }
 
-/**
- * 译文 PDF 的文本层被 BabelDOC 逐字符输出，一页可达数千个单字符 span；这些 span
- * 只负责划词（视觉来自 canvas），数量过多时插入/布局/绘制会把主线程堵死（实测滚到
- * 含 1.7 万 span 的页时鼠标拖不动）。这里把同一行内水平相邻的单字符 span 合并成
- * 每段一个，DOM 规模降一到两个数量级，同时保留整段文本供选区与字符偏移使用。
- */
-function compactTranslatedTextLayer(layer: HTMLElement) {
-  const spans = Array.from(layer.children).filter(
-    (node): node is HTMLElement =>
-      node instanceof HTMLElement &&
-      node.tagName === 'SPAN' &&
-      node.getAttribute('role') === 'presentation',
-  )
-  if (spans.length < 8) return
-  const box = layer.getBoundingClientRect()
-  if (!box.width || !box.height) return
-  const rows = new Map<number, HTMLElement[]>()
-  for (const span of spans) {
-    const rect = span.getBoundingClientRect()
-    if (!rect.width || !rect.height) continue
-    const key = Math.round((rect.top - box.top) / Math.max(1, rect.height * 0.7))
-    const bucket = rows.get(key)
-    if (bucket) bucket.push(span)
-    else rows.set(key, [span])
-  }
-  const doc = layer.ownerDocument
-  const ctx = doc.createElement('canvas').getContext('2d')
-  const mergeRun = (run: HTMLElement[]) => {
-    if (run.length < 2) return 0
-    const first = run[0]
-    const last = run[run.length - 1]
-    const firstRect = first.getBoundingClientRect()
-    const lastRect = last.getBoundingClientRect()
-    const text = run.map((span) => span.textContent ?? '').join('')
-    if (!text.trim()) return 0
-    const style = first.style
-    const merged = doc.createElement('span')
-    merged.setAttribute('role', 'presentation')
-    merged.dir = first.dir
-    merged.textContent = text
-    merged.style.left = style.left
-    merged.style.top = style.top
-    merged.style.fontSize = style.fontSize
-    merged.style.fontFamily = style.fontFamily
-    merged.style.transformOrigin = 'left top'
-    const visualWidth = lastRect.right - firstRect.left
-    const computed = doc.defaultView?.getComputedStyle(first)
-    if (ctx && computed && visualWidth > 0) {
-      ctx.font = `${computed.fontStyle} ${computed.fontWeight} ${computed.fontSize} ${computed.fontFamily}`
-      const natural = ctx.measureText(text).width
-      if (natural > 0) merged.style.transform = `scaleX(${(visualWidth / natural).toFixed(5)})`
-    }
-    for (const span of run) span.remove()
-    layer.appendChild(merged)
-    return 1
-  }
-  let merged = 0
-  for (const bucket of rows.values()) {
-    if (bucket.length < 2) continue
-    bucket.sort((a, b) => a.getBoundingClientRect().left - b.getBoundingClientRect().left)
-    let run: HTMLElement[] = []
-    for (const span of bucket) {
-      if (run.length) {
-        const prev = run[run.length - 1].getBoundingClientRect()
-        const next = span.getBoundingClientRect()
-        // 栏缝 / 大间距断开，避免把双栏同高的左右两段并成一条跨栏文本。
-        if (next.left - prev.right > prev.height * 1.2) {
-          merged += mergeRun(run)
-          run = []
-        }
-      }
-      run.push(span)
-    }
-    merged += mergeRun(run)
-  }
-  if (merged) {
-    // 合并改动了 span 节点；替换 endOfContent 让按它做缓存键的文本模型失效后重建。
-    const marker = layer.querySelector('.endOfContent')
-    if (marker) {
-      marker.remove()
-      const next = doc.createElement('div')
-      next.className = 'endOfContent'
-      layer.appendChild(next)
-    }
-  }
-}
 
 /** 页内标注层：按归一化矩形画荧光笔填色或彩色下划线。 */
 const PdfAnnotationLayer = memo(function PdfAnnotationLayer({
@@ -495,10 +415,13 @@ const PdfInkLayer = memo(function PdfInkLayer({
   page,
   annotations,
   pdfSide,
+  erasePreview,
 }: {
   page: number
   annotations: Annotation[]
   pdfSide: 'source' | 'zh'
+  /** 橡皮拖拽过程中的实时笔迹（按标注 id 覆盖原笔迹；空数组表示已擦净） */
+  erasePreview?: Map<string, PdfStroke[]> | null
 }) {
   const items = annotations.filter(
     (item) => item.page === page && item.strokes?.length && annotationOnSide(item, pdfSide),
@@ -507,7 +430,7 @@ const PdfInkLayer = memo(function PdfInkLayer({
   return (
     <svg className="pdf-ink-layer" viewBox="0 0 1 1" preserveAspectRatio="none" aria-hidden>
       {items.flatMap((item) =>
-        (item.strokes ?? []).map((stroke, index) => (
+        (erasePreview?.get(item.id) ?? item.strokes ?? []).map((stroke, index) => (
           <InkStroke
             key={`${item.id}-${index}`}
             stroke={stroke}
@@ -518,6 +441,30 @@ const PdfInkLayer = memo(function PdfInkLayer({
     </svg>
   )
 })
+
+/** 橡皮拖拽中的临时状态：候选标注 + 各自擦除后的剩余笔迹。 */
+interface EraseSession {
+  frame: HTMLElement
+  targets: Annotation[]
+  /** 标注 id → 擦除后的剩余笔迹（空数组＝整条擦净） */
+  strokes: Map<string, PdfStroke[]>
+  /** 上一次取样的归一化坐标，用于快速拖动时插值 */
+  last: { x: number; y: number }
+}
+
+/** 两组笔迹是否完全一致（坐标逐点比较），用于跳过没有变化的标注。 */
+function sameStrokes(left: PdfStroke[], right: PdfStroke[]): boolean {
+  if (left.length !== right.length) return false
+  for (let i = 0; i < left.length; i += 1) {
+    const a = left[i].points
+    const b = right[i].points
+    if (a.length !== b.length) return false
+    for (let j = 0; j < a.length; j += 1) {
+      if (a[j][0] !== b[j][0] || a[j][1] !== b[j][1]) return false
+    }
+  }
+  return true
+}
 
 /** 实时绘制层：正在画的笔迹（含矩形框选预览）与激光笔轨迹。 */
 const PdfDrawOverlay = memo(function PdfDrawOverlay({
@@ -778,6 +725,43 @@ function caretAtPoint(
   // 该方向上没有任何字符（例如点在页面最右侧的空白里）时退回全局最近点
   if (!best && direction !== 0) return caretAtPoint(frame, x, y, 0)
   return best ? { node: best.node, offset: best.offset } : null
+}
+
+/**
+ * 把整页选区按页裁开：返回该页范围内的 Range 副本，跨页拖动时每页各得一条引文。
+ *
+ * 这是浏览器原生 Range 的标准做法（pdf.js 官方阅读器、Zotero 等同理），不需要
+ * 自己维护"行/栏"模型——阅读顺序由 PDF 文本层的内容流顺序决定。
+ */
+function clipRangeToFrame(range: Range, frame: HTMLElement): Range | null {
+  // 与整页不相交（选区整体在本页之前或之后）直接跳过，顺便省掉本页树遍历。
+  // 这里用 intersectsNode 而不是 compareBoundaryPoints：后者的 START_TO_END /
+  // END_TO_START 语义是按「源区间端点 → 本区间端点」组合的，极易写反，
+  // 一旦方向搞错就会把任何正常选区都判成「不相交」，划词彻底失效。
+  if (!range.intersectsNode(frame)) return null
+  const walker = document.createTreeWalker(frame, NodeFilter.SHOW_TEXT)
+  let first: Text | null = null
+  let last: Text | null = null
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    const text = node as Text
+    if (!text.data) continue
+    if (!first) first = text
+    last = text
+  }
+  if (!first || !last) return null
+  const part = document.createRange()
+  // 选区端点落在本页内就用真实端点，否则说明选区盖过了整页，取本页首尾文字
+  if (frame.contains(range.startContainer)) {
+    part.setStart(range.startContainer, range.startOffset)
+  } else {
+    part.setStart(first, 0)
+  }
+  if (frame.contains(range.endContainer)) {
+    part.setEnd(range.endContainer, range.endOffset)
+  } else {
+    part.setEnd(last, last.data.length)
+  }
+  return part
 }
 
 /** 两次选区高亮是否等价（避免 selectionchange 反复触发时的无谓重渲染） */
@@ -1082,7 +1066,6 @@ export const PdfPages = memo(function PdfPages({
   compact = false,
   focusAnnotation,
   pdfSide = 'source',
-  layoutBlocks,
   highlights = EMPTY_HIGHLIGHTS,
   onOpenHighlight,
 }: Props) {
@@ -1093,13 +1076,84 @@ export const PdfPages = memo(function PdfPages({
   const total = Math.max(1, pageCount)
   const fitComparison = compact && !reviewMode
   const [pdfFailed, setPdfFailed] = useState(false)
+  // 原文本机副本 / blob URL 失效（离线缓存被回收、本机副本损坏）时，退回到后端 API
+  // 直链再试一次：原文栏必须由 pdf.js 正常渲染，不能只剩一个空白页框。
+  // 译文侧不做这个兜底——译文 PDF 失败时退回原文 PDF 是错的。
+  const [apiPdfFallback, setApiPdfFallback] = useState(false)
+  const apiPdfUrl = `/api/papers/${encodeURIComponent(paperId)}/file`
+  const effectivePdfUrl = pdfSide === 'source' && apiPdfFallback ? apiPdfUrl : pdfUrl
+  // 页图兜底：离线 blob 失效时逐页换回后端渲染的页图，避免整栏都是破图空白
+  const [pageSrcFix, setPageSrcFix] = useState<Record<number, string>>({})
+  const apiPageUrl = (page: number) =>
+    mediaUrl(`/api/papers/${encodeURIComponent(paperId)}/page/${page}.png?width=${RENDER_WIDTH}`)
   // react-pdf 在 PDF 加载完成前不会渲染 children；观察器必须等页面节点真正出现后再注册，
   // 否则一次空查询后就再也不会重跑，表现为只能看到前两页。
   const [pdfReady, setPdfReady] = useState(false)
   const [available, setAvailable] = useState(0)
   const [visible, setVisible] = useState<Set<number>>(
+    // 译文页的视觉由预渲染 PNG 承担，Page 只建透明文本层；逐字符文本层每页
+    // 30–50ms，首屏没必要为上下邻页提前建，等真正进入视口再加。
+    () =>
+      pdfSide === 'zh'
+        ? new Set([initialPage])
+        : new Set([initialPage - 1, initialPage, initialPage + 1]),
+  )
+  // 观察器回调里要按当前可见集合做增量更新，但不应因集合变化重建 observer。
+  const visibleRef = useRef(visible)
+  useEffect(() => {
+    visibleRef.current = visible
+  }, [visible])
+  // 译文页的视觉来自后端预渲染 PNG（PyMuPDF 每页 6–20ms），解码也远比 pdf.js
+  // 光栅化 CJK 页面便宜；因此它可以在滚动中立即出现，文本层仍冻结到停滚后再建。
+  const [rasterPages, setRasterPages] = useState<Set<number>>(
     () => new Set([initialPage - 1, initialPage, initialPage + 1]),
   )
+  // 页图请求失败（后端 404 / 生成失败）时回退到 pdf.js 画布，避免整页空白。
+  const [rasterFailed, setRasterFailed] = useState<Set<string>>(() => new Set())
+  const markRasterFailed = useCallback((src: string) => {
+    setRasterFailed((prev) => {
+      if (prev.has(src)) return prev
+      const next = new Set(prev)
+      next.add(src)
+      return next
+    })
+  }, [])
+  // 预取译文邻页 PNG：滚到新页时直接命中缓存/解码，不再等后端首字节。
+  // 只保留最近 8 页的引用，避免解码后的位图长期占内存。
+  const prefetchPool = useRef<Map<string, HTMLImageElement>>(new Map())
+  const prefetchPage = useCallback(
+    (page: number) => {
+      if (pdfSide !== 'zh') return
+      const src = pageUrls?.[page]
+      if (!src) return
+      const pool = prefetchPool.current
+      if (pool.has(src)) return
+      const image = new Image()
+      image.decoding = 'async'
+      image.src = src
+      pool.set(src, image)
+      while (pool.size > 8) {
+        const oldest = pool.keys().next().value
+        if (!oldest) break
+        pool.delete(oldest)
+      }
+    },
+    [pdfSide, pageUrls],
+  )
+  const prefetchAround = useCallback(
+    (pages: Iterable<number>) => {
+      if (pdfSide !== 'zh') return
+      for (const page of pages) {
+        for (let n = page - 2; n <= page + 2; n += 1) {
+          if (n >= 1 && n <= total) prefetchPage(n)
+        }
+      }
+    },
+    [pdfSide, prefetchPage, total],
+  )
+  useEffect(() => {
+    prefetchAround([initialPage])
+  }, [initialPage, prefetchAround])
   const [selection, setSelection] = useState<PdfSelection | null>(null)
   // 自定义选区高亮：原生 ::selection 按 span 逐块绘制，词间有缝、重叠处加深，
   // 这里改成按行合并的连续矩形，观感与标准 PDF 阅读器一致。
@@ -1149,32 +1203,14 @@ export const PdfPages = memo(function PdfPages({
   const peekTimer = useRef<number | null>(null)
   // 阅读区太窄时，右侧批注栏改到页面下方，避免把页面挤得过窄
   const [stackedNotes, setStackedNotes] = useState(false)
-  const useTextLayer = Boolean(pdfUrl) && !pdfFailed
-  const tableRegions = useMemo(() => {
-    const regions = new Map<number, TextBox[]>()
-    for (const block of layoutBlocks ?? []) {
-      const width = pageSizes?.[block.page - 1]?.[0]
-      if (block.kind !== 'table' || !width || block.bbox?.length !== 4) continue
-      const [left, top, right, bottom] = block.bbox
-      const caption = layoutBlocks?.find((candidate) => candidate.kind === 'caption' &&
-        candidate.page === block.page && candidate.bbox?.length === 4 &&
-        candidate.bbox[0] >= left && candidate.bbox[2] <= right &&
-        Math.abs(candidate.bbox[1] - top) < 14 && candidate.bbox[3] < bottom)
-      const page = regions.get(block.page) ?? []
-      page.push({ left: left / width, top: Math.max(top, caption?.bbox[3] ?? top) / width,
-        right: right / width, bottom: bottom / width })
-      regions.set(block.page, page)
-    }
-    return regions
-  }, [layoutBlocks, pageSizes])
-  const translatedSelection = useTranslatedPdfSelection({
-    enabled: pdfSide === 'zh' && useTextLayer && !pan,
-    documentKey: pdfUrl,
-    root: scrollRef,
-    tables: tableRegions,
-    onCommit: (next) => commitPdfSelection({ ...next, rects: [] }),
-  })
-  const clearTranslatedSelection = translatedSelection.clear
+  const useTextLayer = Boolean(effectivePdfUrl) && !pdfFailed
+  // 换了 PDF 源（版本/语言/兜底切换）时重置失败标记，避免一次失败永久回退到页图
+  useEffect(() => {
+    setPdfFailed(false)
+  }, [pdfUrl])
+  useEffect(() => {
+    if (pdfSide === 'source') setApiPdfFallback(false)
+  }, [pdfUrl, pdfSide])
   // ── 自动阅读重点落到原文 PDF ─────────────────────────────
   // 重排视图里重点画在段落文本上；原版 PDF 没有段落 DOM，只能按 quote_en
   // 在 pdf.js 文本层里做「忽略空白」的字符匹配，再换算成页内归一化矩形。
@@ -1324,11 +1360,6 @@ export const PdfPages = memo(function PdfPages({
       let callback = textLayerCallbacks.current.get(page)
       if (!callback) {
         callback = () => {
-          // 译文逐字符文本层合并成整行后再参与后续定位，避免成千上万的 span 拖垮滚动。
-          if (pdfSide === 'zh') {
-            const layer = frameRefs.current.get(page)?.querySelector<HTMLElement>('.textLayer')
-            if (layer) compactTranslatedTextLayer(layer)
-          }
           measurePageHighlights(page)
         }
         textLayerCallbacks.current.set(page, callback)
@@ -1356,17 +1387,14 @@ export const PdfPages = memo(function PdfPages({
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return
       setPalette(null)
-      if (pdfSide === 'zh') {
-        clearTranslatedSelection()
-        setSelection(null)
-      }
+      if (pdfSide === 'zh') setSelection(null)
       if (!activeTool && !pan) return
       onToolChange?.(null)
       window.getSelection()?.removeAllRanges()
     }
     document.addEventListener('keydown', onKey)
     return () => document.removeEventListener('keydown', onKey)
-  }, [activeTool, pan, onToolChange, pdfSide, clearTranslatedSelection])
+  }, [activeTool, pan, onToolChange, pdfSide])
 
   useEffect(() => {
     if (pdfSide === 'zh') setSelection(null)
@@ -1539,8 +1567,8 @@ export const PdfPages = memo(function PdfPages({
         rects.push(normalizeRect(rect, bounds))
       }
       if (!rects.length) continue
-      // 1.2 倍行高的横向空隙视为同一段（单词间距），更宽的间隙（栏缝/跳选）分开
-      next.push({ page: Number(pageNode.dataset.page), rects: mergeLineRects(rects, 1.2) })
+      // 0.9 倍行高的横向空隙视为同一段（单词/字距）；栏缝通常 ≥ 1 倍行高，保持分开
+      next.push({ page: Number(pageNode.dataset.page), rects: mergeLineRects(rects, 0.9) })
     }
     setSelectionRects((prev) => (sameSelectionRects(prev, next) ? prev : next))
   }, [])
@@ -1563,6 +1591,25 @@ export const PdfPages = memo(function PdfPages({
   useEffect(() => {
     if (!useTextLayer) setSelectionRects((prev) => (prev.length ? [] : prev))
   }, [useTextLayer])
+
+  /**
+   * 三击：把原生选区扩到整行。
+   *
+   * 译文文本层合并后「一行（一栏内）」正好是一个 span，直接选中它的内容即可，
+   * 不需要像以前那样自己按几何模型找行的首尾——也就不会把相邻栏的行一起选进来。
+   */
+  const selectLineAt = (frame: HTMLElement, x: number, y: number) => {
+    const caret = caretAtPoint(frame, x, y)
+    const span = caret?.node.parentElement
+    if (!span || !span.closest('.textLayer')) return
+    const range = document.createRange()
+    range.selectNodeContents(span)
+    const sel = window.getSelection()
+    if (!sel) return
+    sel.removeAllRanges()
+    sel.addRange(range)
+    queueSelectionSync()
+  }
 
   /**
    * 在文字之间的空白处按下：把起点吸附到最近的字符，并手动建立选区。
@@ -1830,13 +1877,15 @@ export const PdfPages = memo(function PdfPages({
     let scrolling = false
     let scrollTimer = 0
     let pending: Set<number> | null = null
+    const samePages = (prev: Set<number>, next: Set<number>) =>
+      prev.size === next.size && [...next].every((page) => prev.has(page))
+    const setRaster = (next: Set<number>) =>
+      setRasterPages((prev) => (samePages(prev, next) ? prev : next))
     const applyPending = () => {
       const next = pending
       pending = null
       if (!next) return
-      setVisible((prev) =>
-        prev.size === next.size && [...next].every((page) => prev.has(page)) ? prev : next,
-      )
+      setVisible((prev) => (samePages(prev, next) ? prev : next))
     }
     const onScroll = () => {
       scrolling = true
@@ -1844,7 +1893,7 @@ export const PdfPages = memo(function PdfPages({
       scrollTimer = window.setTimeout(() => {
         scrolling = false
         applyPending()
-      }, 180)
+      }, 120)
     }
     // 单页阅读保持原来的即时渲染；只有对照模式才冻结，避免滚动中看见空白。
     if (fitComparison) root.addEventListener('scroll', onScroll, { passive: true })
@@ -1858,39 +1907,43 @@ export const PdfPages = memo(function PdfPages({
             else inViewport.delete(page)
           }
           if (!inViewport.size) return
-          // 预加载固定数量的邻页。仅侧栏宽度变化时，当前页周围的画布和字体可直接复用。
+          // 页图预载：上一页 + 视口内 + 下方两页；文本层只给真正在视口里的页，
+          // 避免多建几页逐字符文本层把主线程堵住（每页 30–50ms）。
           const first = Math.min(...inViewport)
           const last = Math.min(total, Math.max(first + 2, ...inViewport))
-          const next = new Set<number>()
-          for (let page = Math.max(1, first - 1); page <= last; page += 1) next.add(page)
-          // 滚动中只记下目标集合，不挂载/卸载页；停滚 180ms 后再应用。
+          const rasterNext = new Set<number>()
+          for (let page = Math.max(1, first - 1); page <= last; page += 1) rasterNext.add(page)
+          const textNext = new Set<number>(inViewport)
+          // 译文页图可以在滚动中立即出现（PNG 解码便宜），文本层仍冻结到停滚后再建，
+          // 同时提前取邻页 PNG。
+          setRaster(rasterNext)
+          prefetchAround(rasterNext)
+          // 滚动中只记下文本层目标集合，不挂载/卸载 Page；停滚 120ms 后再应用。
           if (scrolling) {
-            pending = next
+            pending = textNext
             return
           }
           pending = null
-          setVisible((prev) =>
-            prev.size === next.size && [...next].every((page) => prev.has(page)) ? prev : next,
-          )
+          setVisible((prev) => (samePages(prev, textNext) ? prev : textNext))
           return
         }
-        setVisible((prev) => {
-          let changed = false
-          const next = new Set(prev)
-          for (const entry of entries) {
-            const page = Number((entry.target as HTMLElement).dataset.page)
-            if (!page) continue
-            if (entry.isIntersecting) {
-              if (!next.has(page)) {
-                next.add(page)
-                changed = true
-              }
-            } else if (next.delete(page)) {
+        let changed = false
+        const next = new Set(visibleRef.current)
+        for (const entry of entries) {
+          const page = Number((entry.target as HTMLElement).dataset.page)
+          if (!page) continue
+          if (entry.isIntersecting) {
+            if (!next.has(page)) {
+              next.add(page)
               changed = true
             }
+          } else if (next.delete(page)) {
+            changed = true
           }
-          return changed ? next : prev
-        })
+        }
+        if (!changed) return
+        setVisible(next)
+        setRasterPages(next)
       },
       { root, rootMargin: fitComparison ? '0px' : pdfSide === 'zh' ? '320px 0px' : '900px 0px' },
     )
@@ -1900,34 +1953,51 @@ export const PdfPages = memo(function PdfPages({
       if (fitComparison) root.removeEventListener('scroll', onScroll)
       if (scrollTimer) window.clearTimeout(scrollTimer)
     }
-  }, [useTextLayer, total, pdfReady, pdfSide, fitComparison])
+  }, [useTextLayer, total, pdfReady, pdfSide, fitComparison, prefetchAround])
 
-  /** 读取当前 window.getSelection()：选中文字 + 页码 + 每行归一化矩形 */
+  /**
+   * 读取当前 window.getSelection()：选中文字 + 页码 + 每行归一化矩形。
+   *
+   * 阅读顺序与选区本身都交给浏览器（与 pdf.js 官方阅读器、Zotero 一致），这里只做
+   * 两件事：把 Range 按页裁开（跨页时一页一条引文），以及把 client rects 归一化。
+   */
   const readSelection = (frame: HTMLElement): PdfSelection | null => {
     const sel = window.getSelection()
     if (!sel || sel.isCollapsed || sel.rangeCount === 0) return null
     const range = sel.getRangeAt(0)
-    if (!frame.contains(range.startContainer) || !frame.contains(range.endContainer)) {
-      return null
+    const scroller = scrollRef.current
+    if (!scroller || !scroller.contains(range.commonAncestorContainer)) return null
+    const pages: SelectedPdfPage[] = []
+    for (const pageNode of scroller.querySelectorAll<HTMLElement>('[data-page]')) {
+      const number = Number(pageNode.dataset.page || 0)
+      const pageFrame = pageNode.querySelector<HTMLElement>('.pdf-page-frame')
+      if (!number || !pageFrame) continue
+      const part = clipRangeToFrame(range, pageFrame)
+      if (!part) continue
+      const quote = part.toString().replace(/\s+/g, ' ').trim()
+      if (!quote) continue
+      const bounds = pageFrame.getBoundingClientRect()
+      // 有限阈值：栏内单词间距并成一条，但左右栏之间的大间隙不连，
+      // 跨栏选中时荧光笔/下划线不会变成一条横贯两栏的长条。
+      const rects = mergeLineRects(
+        [...part.getClientRects()]
+          .filter((rect) => rect.width > 1 && rect.height > 1)
+          .map((rect) => normalizeRect(rect, bounds))
+          .filter((rect) => rect.w > 0 && rect.h > 0),
+        0.9,
+      )
+      if (rects.length) pages.push({ page: number, quote, rects })
     }
-    const quote = sel.toString().replace(/\s+/g, ' ').trim()
-    if (!quote) return null
-    const page = Number(
-      frame.closest<HTMLElement>('[data-page]')?.dataset.page || 0,
-    )
-    if (!page) return null
-    const frameRect = frame.getBoundingClientRect()
-    // 有限阈值：栏内单词间距（约 0.6 行高）并成一条，但左右栏之间的大间隙不连，
-    // 跨栏选中时荧光笔/下划线不会变成一条横贯两栏的长条。
-    const rects = mergeLineRects(
-      [...range.getClientRects()]
-        .filter((rect) => rect.width > 1 && rect.height > 1)
-        .map((rect) => normalizeRect(rect, frameRect))
-        .filter((rect) => rect.w > 0 && rect.h > 0),
-      1.2,
-    )
-    if (!rects.length) return null
-    return { page, quote, rects, rect: range.getBoundingClientRect() }
+    if (!pages.length) return null
+    const anchor = Number(frame.closest<HTMLElement>('[data-page]')?.dataset.page || 0)
+    const host = pages.find((part) => part.page === anchor) ?? pages[0]
+    return {
+      page: host.page,
+      quote: pages.map((part) => part.quote).join('\n\n'),
+      rects: host.rects,
+      pages,
+      rect: range.getBoundingClientRect(),
+    }
   }
 
   const createAnnotation = async (
@@ -1939,7 +2009,6 @@ export const PdfPages = memo(function PdfPages({
   ) => {
     if (!annotationActions) return
     setSelection(null)
-    clearTranslatedSelection()
     window.getSelection()?.removeAllRanges()
     try {
       for (const part of current.pages ?? [current]) {
@@ -1992,7 +2061,6 @@ export const PdfPages = memo(function PdfPages({
   const pickTool = (next: PdfTool) => {
     setPalette(null)
     setSelection(null)
-    clearTranslatedSelection()
     onToolChange?.((tool ?? null) === next ? null : next)
     setEditing(null)
     window.getSelection()?.removeAllRanges()
@@ -2003,8 +2071,9 @@ export const PdfPages = memo(function PdfPages({
     if (pan) return
     // 自由绘制工具自己处理落笔，不做文本选择
     if (isPdfDrawTool(activeTool)) return
-    // 双击的第二下用于「跳到批注」，不再触发划词工具条
-    if (event.detail > 1) return
+    // 三击由 click 里的整行选区自己提交，这里不重复触发
+    if (event.detail >= 3) return
+    // 双击选词同样要弹工具条；双击命中已有批注时由双击处理逻辑清掉选区
     const frame = event.currentTarget
     window.setTimeout(() => commitSelection(frame), 0)
   }
@@ -2077,11 +2146,15 @@ export const PdfPages = memo(function PdfPages({
    */
   const onFrameClick = (event: ReactMouseEvent<HTMLDivElement>) => {
     if (event.detail > 1 && pdfSide === 'zh') {
-      if (event.detail === 3) translatedSelection.selectClick(event.currentTarget, event.clientX, event.clientY, true)
+      // 三击：把原生选区扩到整行。译文层合并后一行就是一个 span，左右栏各自独立。
+      if (event.detail === 3) {
+        selectLineAt(event.currentTarget, event.clientX, event.clientY)
+        const frame = event.currentTarget
+        window.setTimeout(() => commitSelection(frame), 0)
+      }
       return
     }
     if (pan || activeTool || reviewMode || !annotationActions || event.button !== 0) return
-    if (translatedSelection.pages.length) return
     const sel = window.getSelection()
     if (sel && !sel.isCollapsed && sel.toString().trim()) return
     const hit = hitAnnotationAt(event)
@@ -2123,13 +2196,8 @@ export const PdfPages = memo(function PdfPages({
       event.preventDefault()
       event.stopPropagation()
       window.getSelection()?.removeAllRanges()
-      clearTranslatedSelection()
       setSelection(null)
       onOpenAnnotation(hit.annotation)
-      return
-    }
-    if (pdfSide === 'zh' && window.getSelection()?.isCollapsed) {
-      translatedSelection.selectClick(event.currentTarget, event.clientX, event.clientY, false)
       return
     }
     // 没命中用户标注时，再看是否点在自动阅读重点上：切到左侧「阅读重点」
@@ -2177,6 +2245,10 @@ export const PdfPages = memo(function PdfPages({
     points: { x: number; y: number }[]
   } | null>(null)
   const [liveDraw, setLiveDraw] = useState<LiveDraw | null>(null)
+  // 橡皮拖拽中的实时笔迹；null 表示当前没有擦除操作
+  const [erasePreview, setErasePreview] = useState<Map<string, PdfStroke[]> | null>(null)
+  const eraseRef = useRef<EraseSession | null>(null)
+  const eraserRingRef = useRef<HTMLDivElement | null>(null)
   const [lasers, setLasers] = useState<LaserDraw[]>([])
   const laserTimers = useRef<number[]>([])
   useEffect(
@@ -2214,6 +2286,112 @@ export const PdfPages = memo(function PdfPages({
     return { color: '#3f86d6', width: 1.4, opacity: 1 }
   }
 
+  /**
+   * 橡皮：把一处采样点当作圆形橡皮擦过去。
+   *
+   * 像素橡皮只去掉命中半径内的点，剩下的连续点各自成一条笔迹（相当于把一笔切断）；
+   * 笔画橡皮只要碰到笔迹就整笔删除。
+   */
+  const eraseStrokesAt = (point: { x: number; y: number }, rect: DOMRect) => {
+    const session = eraseRef.current
+    if (!session) return
+    const prefs = eraserPrefs()
+    const radius = Math.max(2, prefs.size / 2)
+    const near = (x: number, y: number) =>
+      Math.hypot((x - point.x) * rect.width, (y - point.y) * rect.height) <= radius
+    let changed = false
+    for (const target of session.targets) {
+      const strokes = session.strokes.get(target.id) ?? target.strokes ?? []
+      if (!strokes.length) continue
+      const kept: PdfStroke[] = []
+      for (const stroke of strokes) {
+        if (!stroke.points.some(([x, y]) => near(x, y))) {
+          kept.push(stroke)
+          continue
+        }
+        changed = true
+        if (prefs.mode === 'stroke') continue
+        let run: PdfStroke['points'] = []
+        for (const [x, y] of stroke.points) {
+          if (near(x, y)) {
+            if (run.length >= 2) kept.push({ ...stroke, points: run })
+            run = []
+          } else {
+            run.push([x, y])
+          }
+        }
+        if (run.length >= 2) kept.push({ ...stroke, points: run })
+      }
+      session.strokes.set(target.id, kept)
+    }
+    if (changed) setErasePreview(new Map(session.strokes))
+  }
+
+  /** 橡皮移动采样：按半径插值补点，快速拖动也不会漏掉中间的笔迹 */
+  const eraseAlong = (point: { x: number; y: number }, rect: DOMRect) => {
+    const session = eraseRef.current
+    if (!session) return
+    const radius = Math.max(2, eraserPrefs().size / 2)
+    const from = session.last
+    const dist = Math.hypot((point.x - from.x) * rect.width, (point.y - from.y) * rect.height)
+    const steps = Math.min(64, Math.max(1, Math.ceil(dist / Math.max(2, radius / 2))))
+    for (let i = 1; i <= steps; i += 1) {
+      const t = i / steps
+      eraseStrokesAt(
+        { x: from.x + (point.x - from.x) * t, y: from.y + (point.y - from.y) * t },
+        rect,
+      )
+    }
+    session.last = point
+  }
+
+  /** 松开鼠标：把擦过的标注按新笔迹重写（整条擦净则删除标注） */
+  const commitErase = (session: EraseSession) => {
+    if (!annotationActions) return
+    for (const target of session.targets) {
+      const strokes = session.strokes.get(target.id)
+      if (!strokes || !target.page) continue
+      if (sameStrokes(strokes, target.strokes ?? [])) continue
+      const points = strokes.flatMap((stroke) => stroke.points)
+      const rects = points.length ? [bboxOf(points.map(([x, y]) => ({ x, y })))] : []
+      void (async () => {
+        try {
+          await annotationActions.remove(target.id)
+          if (!strokes.length) return
+          await annotationActions.create({
+            block_id: DRAW_STROKE_BLOCK_ID,
+            source: 'en',
+            start: 0,
+            end: 0,
+            quote: target.quote,
+            color: target.color,
+            kind: target.kind,
+            line_style: null,
+            page: target.page ?? undefined,
+            rects,
+            strokes,
+            pdf_side: pdfSide,
+          })
+        } catch (err) {
+          console.warn('橡皮擦除失败：', err)
+        }
+      })()
+    }
+  }
+
+  /** 橡皮光标圆环：跟随鼠标，直径与当前橡皮大小一致 */
+  const updateEraserRing = (clientX: number, clientY: number) => {
+    const node = eraserRingRef.current
+    if (!node) return
+    const zoom = uiZoom()
+    const size = eraserPrefs().size
+    node.style.width = `${size / zoom}px`
+    node.style.height = `${size / zoom}px`
+    node.style.left = `${clientX / zoom}px`
+    node.style.top = `${clientY / zoom}px`
+    node.style.opacity = '1'
+  }
+
   const beginDraw = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (!isDrawTool || !annotationActions) return false
     const hit = frameAtPoint(event.clientX, event.clientY)
@@ -2226,6 +2404,24 @@ export const PdfPages = memo(function PdfPages({
     const p = normPoint(event.clientX, event.clientY, hit.rect)
     const drawTool = activeTool as PdfDrawTool
     drawRef.current = { page: hit.page, frame: hit.frame, tool: drawTool, points: [p] }
+    if (drawTool === 'eraser') {
+      // 只擦自由绘制的笔迹（荧光笔涂抹、手写勾画），划词批注与自动重点不受影响
+      eraseRef.current = {
+        frame: hit.frame,
+        targets: annotations.filter(
+          (item) =>
+            item.page === hit.page &&
+            Boolean(item.strokes?.length) &&
+            isDrawStrokeAnnotation(item) &&
+            annotationOnSide(item, pdfSide),
+        ),
+        strokes: new Map(),
+        last: p,
+      }
+      setLiveDraw(null)
+      eraseStrokesAt(p, hit.rect)
+      return true
+    }
     // 激光笔也要进实时层：落笔即出现，按住移动时笔迹跟着鼠标实时延伸
     setLiveDraw({ page: hit.page, tool: drawTool, points: [p], ...drawStyleFor(drawTool) })
     return true
@@ -2236,6 +2432,10 @@ export const PdfPages = memo(function PdfPages({
     if (!d) return
     const rect = d.frame.getBoundingClientRect()
     const p = normPoint(event.clientX, event.clientY, rect)
+    if (d.tool === 'eraser') {
+      eraseAlong(p, rect)
+      return
+    }
     if (d.tool === 'rect') {
       d.points = [d.points[0], p]
     } else {
@@ -2292,6 +2492,13 @@ export const PdfPages = memo(function PdfPages({
       event.currentTarget.releasePointerCapture(event.pointerId)
     } catch {
       /* 指针已释放 */
+    }
+    if (d.tool === 'eraser') {
+      const session = eraseRef.current
+      eraseRef.current = null
+      setErasePreview(null)
+      if (commit && session) commitErase(session)
+      return
     }
     if (!commit) return
     if (d.tool === 'laser') {
@@ -2390,7 +2597,6 @@ export const PdfPages = memo(function PdfPages({
         event.preventDefault()
         event.stopPropagation()
         setSelection(null)
-        clearTranslatedSelection()
         window.getSelection()?.removeAllRanges()
         const hit = annotationActions ? hitAnnotationAtPoint(event.clientX, event.clientY) : null
         if (hit) {
@@ -2405,28 +2611,26 @@ export const PdfPages = memo(function PdfPages({
       }}
       onPointerDown={(event) => {
         if (isDrawTool) {
+          if (activeTool === 'eraser') updateEraserRing(event.clientX, event.clientY)
           beginDraw(event)
           setSelection(null)
           setAnnToolbar(null)
           return
         }
         onPanPointerDown(event)
-        if (translatedSelection.begin(event)) {
-          setSelection(null)
-          setAnnToolbar(null)
-          if (peekTimer.current) window.clearTimeout(peekTimer.current)
-          peekTimer.current = null
-          return
-        }
         beginBlankSelection(event)
       }}
       onPointerMove={(event) => {
+        if (activeTool === 'eraser') updateEraserRing(event.clientX, event.clientY)
         if (drawRef.current) {
           moveDraw(event)
           return
         }
         onPanPointerMove(event)
         continueBlankSelection(event)
+      }}
+      onPointerLeave={() => {
+        if (eraserRingRef.current) eraserRingRef.current.style.opacity = '0'
       }}
       onPointerUp={(event) => {
         if (drawRef.current) {
@@ -2446,13 +2650,24 @@ export const PdfPages = memo(function PdfPages({
       }}
     >
 
+      {activeTool === 'eraser' && (
+        <div ref={eraserRingRef} className="pdf-eraser-ring" aria-hidden />
+      )}
+
       {useTextLayer ? (
         <Document
-          file={pdfUrl ?? undefined}
+          file={effectivePdfUrl ?? undefined}
           loading={null}
           onLoadStart={() => setPdfReady(false)}
           onLoadSuccess={() => setPdfReady(true)}
-          onLoadError={() => setPdfFailed(true)}
+          onLoadError={() => {
+            // 原文侧先退到后端直链（本机副本/blob 失效时常见），再不行才改用页图
+            if (pdfSide === 'source' && !apiPdfFallback && pdfUrl !== apiPdfUrl) {
+              setApiPdfFallback(true)
+              return
+            }
+            setPdfFailed(true)
+          }}
         >
           <div className={pagesClass} ref={pagesRef}>
             {pages.map((page) => {
@@ -2485,29 +2700,54 @@ export const PdfPages = memo(function PdfPages({
                       onDoubleClick={onFrameDoubleClick}
                       onClick={onFrameClick}
                     >
-                      {visible.has(page) && (
-                        <div
-                          className="pdf-page-canvas"
-                          ref={fitComparison ? setComparisonCanvas : undefined}
-                          style={{
-                            width: `${renderWidth}px`,
-                            aspectRatio: ratio,
-                            transform: fitComparison ? undefined : `scale(${pageScale})`,
-                            transformOrigin: 'top left',
-                          }}
-                        >
-                          <MemoPage
-                            pageNumber={page}
-                            width={renderWidth}
-                            devicePixelRatio={pdfPixelRatio()}
-                            renderTextLayer
-                            renderAnnotationLayer={false}
-                            onRenderTextLayerSuccess={getTextLayerCallback(page)}
-                            loading={PAGE_LOADING_NODE}
-                            error={PAGE_ERROR_NODE}
-                          />
-                        </div>
-                      )}
+                      {(() => {
+                        // 译文页的视觉层用后端预渲染 PNG：CJK 页面由 pdf.js 光栅化
+                        // 要 20–50ms/页，PyMuPDF 生成只要 6–20ms，解码也便宜。
+                        // Page 只保留透明文本层（renderMode="none"），划词/批注不受影响。
+                        const rasterSrc = pdfSide === 'zh' ? pageUrls?.[page] : undefined
+                        const raster =
+                          rasterSrc && !rasterFailed.has(rasterSrc) && rasterPages.has(page)
+                        return (
+                          <>
+                            {raster && rasterSrc && (
+                              <img
+                                className="pdf-page-raster"
+                                src={rasterSrc}
+                                alt=""
+                                draggable={false}
+                                decoding="async"
+                                onError={() => markRasterFailed(rasterSrc)}
+                              />
+                            )}
+                            {visible.has(page) && (
+                              <div
+                                className="pdf-page-canvas"
+                                ref={fitComparison ? setComparisonCanvas : undefined}
+                                style={{
+                                  width: `${renderWidth}px`,
+                                  aspectRatio: ratio,
+                                  transform: fitComparison ? undefined : `scale(${pageScale})`,
+                                  transformOrigin: 'top left',
+                                }}
+                              >
+                                <MemoPage
+                                  className={raster ? 'pdf-page-raster-host' : undefined}
+                                  pageNumber={page}
+                                  width={renderWidth}
+                                  devicePixelRatio={pdfPixelRatio()}
+                                  renderMode={raster ? 'none' : 'canvas'}
+                                  canvasBackground={raster ? 'transparent' : undefined}
+                                  renderTextLayer
+                                  renderAnnotationLayer={false}
+                                  onRenderTextLayerSuccess={getTextLayerCallback(page)}
+                                  loading={PAGE_LOADING_NODE}
+                                  error={PAGE_ERROR_NODE}
+                                />
+                              </div>
+                            )}
+                          </>
+                        )
+                      })()}
                       {pdfSide === 'source' && (
                         <PdfAutoHighlightLayer rects={autoRects[page] ?? EMPTY_AUTO} />
                       )}
@@ -2516,7 +2756,12 @@ export const PdfPages = memo(function PdfPages({
                         annotations={annotations}
                         pdfSide={pdfSide}
                       />
-                      <PdfInkLayer page={page} annotations={annotations} pdfSide={pdfSide} />
+                      <PdfInkLayer
+                        page={page}
+                        annotations={annotations}
+                        pdfSide={pdfSide}
+                        erasePreview={erasePreview}
+                      />
                       <PdfDrawOverlay page={page} live={liveDraw} lasers={lasers} />
                       {(() => {
                         if (!focusAnnotation) return null
@@ -2536,10 +2781,7 @@ export const PdfPages = memo(function PdfPages({
                         )
                       })()}
                       <PdfSelectionLayer
-                        rects={
-                          translatedSelection.pages.find((item) => item.page === page)?.rects ??
-                          selectionRects.find((item) => item.page === page)?.rects ?? EMPTY_RECTS
-                        }
+                        rects={selectionRects.find((item) => item.page === page)?.rects ?? EMPTY_RECTS}
                       />
                     </div>
                     <figcaption>第 {page} 页</figcaption>
@@ -2585,14 +2827,14 @@ export const PdfPages = memo(function PdfPages({
                     onClick={onFrameClick}
                   >
                     <img
-                      src={
-                        pageUrls?.[page] ??
-                        mediaUrl(
-                          `/api/papers/${encodeURIComponent(paperId)}/page/${page}.png?width=${RENDER_WIDTH}`,
-                        )
-                      }
+                      src={pageSrcFix[page] ?? pageUrls?.[page] ?? apiPageUrl(page)}
                       alt={`第 ${page} 页`}
                       loading={Math.abs(page - initialPage) <= 1 ? 'eager' : 'lazy'}
+                      onError={() =>
+                        setPageSrcFix((prev) =>
+                          prev[page] ? prev : { ...prev, [page]: apiPageUrl(page) },
+                        )
+                      }
                       onLoad={() => {
                         if (page === initialPage && !jumped.current) {
                           jumped.current = true
@@ -2600,7 +2842,12 @@ export const PdfPages = memo(function PdfPages({
                         }
                       }}
                     />
-                    <PdfInkLayer page={page} annotations={annotations} pdfSide={pdfSide} />
+                    <PdfInkLayer
+                      page={page}
+                      annotations={annotations}
+                      pdfSide={pdfSide}
+                      erasePreview={erasePreview}
+                    />
                     <PdfDrawOverlay page={page} live={liveDraw} lasers={lasers} />
                   </div>
                   <figcaption>第 {page} 页</figcaption>
@@ -2645,7 +2892,6 @@ export const PdfPages = memo(function PdfPages({
               ? () => {
                   const current = selection
                   setSelection(null)
-                  clearTranslatedSelection()
                   window.getSelection()?.removeAllRanges()
                   onAskQuote({
                     text: current.quote,
@@ -2657,7 +2903,6 @@ export const PdfPages = memo(function PdfPages({
           }
           onClose={() => {
             setSelection(null)
-            if (!translatedSelection.isDragging()) clearTranslatedSelection()
             window.getSelection()?.removeAllRanges()
           }}
         />

@@ -6942,6 +6942,109 @@ html[data-sidebar='collapsed'] .library {
   cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24'%3E%3Ccircle cx='5' cy='5' r='2.6' fill='%23e11d48'/%3E%3Ccircle cx='5' cy='5' r='6' fill='%23e11d48' opacity='0.22'/%3E%3C/svg%3E") 5 5, crosshair;
 }
 
+/* 橡皮：隐藏系统光标，改用自绘圆环指示当前橡皮大小 */
+.pdf-view[data-tool='eraser'],
+.pdf-view[data-tool='eraser'] .pdf-pages,
+.pdf-view[data-tool='eraser'] .pdf-pages * {
+  cursor: none;
+  user-select: none;
+}
+
+.pdf-eraser-ring {
+  position: fixed;
+  z-index: 60;
+  border-radius: 50%;
+  border: 1.5px solid rgba(31, 39, 51, 0.68);
+  background: rgba(255, 255, 255, 0.42);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.75);
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+  opacity: 0;
+}
+
+/* 顶栏橡皮按钮 + 右侧设置小箭头 */
+.pdf-eraser-tool {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.pdf-annot-tool-btn.pdf-eraser-caret {
+  width: 13px;
+}
+
+.pdf-annot-tool-btn.pdf-eraser-caret svg {
+  width: 9px;
+  height: 9px;
+}
+
+/* 橡皮设置：像素橡皮 / 笔画橡皮与大小 */
+.pdf-eraser-panel {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  width: 210px;
+  padding: 10px;
+  border: 1px solid var(--line, #e6ebf2);
+  border-radius: 6px;
+  background: #fff;
+  box-shadow: 0 8px 24px rgba(17, 24, 39, 0.16);
+}
+
+.pdf-eraser-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--ink-2, #56606c);
+}
+
+.pdf-eraser-label {
+  flex: none;
+  width: 26px;
+}
+
+.pdf-eraser-seg {
+  display: inline-flex;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 4px;
+  background: rgba(51, 106, 182, 0.08);
+}
+
+.pdf-eraser-seg button {
+  padding: 3px 9px;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--ink-2, #56606c);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.pdf-eraser-seg button[data-active='true'] {
+  background: #fff;
+  color: #264a7a;
+  box-shadow: 0 1px 3px rgba(17, 24, 39, 0.16);
+}
+
+.pdf-eraser-row input[type='range'] {
+  flex: 1;
+  min-width: 0;
+  accent-color: #3f86d6;
+}
+
+.pdf-eraser-size {
+  flex: none;
+  width: 34px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
 /* PDF 阅读顶部的标注工具条：随页面滚动吸附在顶部居中 */
 .pdf-annot-toolbar {
   display: inline-flex;
@@ -7269,7 +7372,7 @@ html[data-sidebar='collapsed'] .library {
   position: absolute;
   left: 0;
   right: 0;
-  padding: 8px 9px 7px;
+  padding: 6px 8px;
   border: 1px solid var(--line);
   border-left: 2px solid var(--line-2);
   border-radius: 3px;
@@ -7322,9 +7425,10 @@ html[data-sidebar='collapsed'] .library {
 .pdf-margin-head {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   color: var(--faint);
   font-size: 10.5px;
+  line-height: 1.4;
 }
 
 .pdf-margin-index {
@@ -7381,10 +7485,10 @@ html[data-sidebar='collapsed'] .library {
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 3;
   overflow: hidden;
-  margin: 6px 0;
+  margin: 4px 0 4px;
   color: var(--ink-2);
   font-size: 12px;
-  line-height: 1.6;
+  line-height: 1.45;
 }
 
 .pdf-margin-input {
@@ -7399,8 +7503,9 @@ html[data-sidebar='collapsed'] .library {
   cursor: pointer;
 }
 
+/* 折叠态在同样的卡片高度里多给一行引用文字：压缩行高与内外间距抵消行数增加 */
 .pdf-margin-card.is-collapsed .pdf-margin-quote {
-  -webkit-line-clamp: 1;
+  -webkit-line-clamp: 2;
 }
 
 .pdf-margin-card:not(.is-collapsed) .pdf-margin-quote {
@@ -7438,13 +7543,38 @@ html[data-sidebar='collapsed'] .library {
    容器连续变化（拖动分隔条 / 展开侧栏 / 窗口缩放）时不再逐帧重绘 canvas。 */
 .pdf-page-canvas {
   position: relative;
-  background: #fff;
+  /* 白底由页框承担；画布保持透明，否则会盖住下层的译文页图。 */
+  background: transparent;
   /* 画布只承载本页栅格内容，隔离其布局与绘制范围。 */
   contain: layout paint;
 }
 
 .pdf-page-canvas .react-pdf__Page {
   margin: 0;
+}
+
+/* 译文页视觉层：后端预渲染 PNG 铺满页框，pdf.js 只叠透明文本层负责划词。
+   img 必须在 Page 之下；Page 显式铺满并透明，文本层才能与图片严格对齐。 */
+.pdf-page-frame .pdf-page-raster {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: fill;
+  user-select: none;
+  -webkit-user-drag: none;
+  pointer-events: none;
+}
+
+/* react-pdf 的 Page 自带内联 position:relative，这里不要改成 absolute：
+   让它留在画布的内容流顶部，文本层才能与页框/图片同高。 */
+.pdf-page-canvas .pdf-page-raster-host {
+  position: relative;
+  z-index: 1;
+  width: 100%;
+  height: 100%;
+  background: transparent !important;
 }
 
 /* 原生选区高亮隐藏，改由 .pdf-selection-layer 统一绘制。
@@ -10691,7 +10821,28 @@ html[data-sidebar='collapsed'] .library {
 
 .notes-sidebar .note-card {
   content-visibility: auto;
-  contain-intrinsic-block-size: auto 150px;
+  contain-intrinsic-block-size: auto 96px;
+  padding: 6px 8px;
+}
+
+/* 批注栏卡片排布收紧：同样的卡片高度里放下更多引用文字 */
+.notes-sidebar .notes-panel {
+  gap: 6px;
+}
+
+.notes-sidebar .note-meta {
+  gap: 5px;
+}
+
+.notes-sidebar .note-quotes {
+  gap: 2px;
+  margin: 4px 0 4px;
+}
+
+.notes-sidebar .note-quote {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
 }
 
 .notes-sidebar-head {
@@ -10781,7 +10932,7 @@ html[data-sidebar='collapsed'] .library {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 12px;
+  padding: 10px;
 }
 
 /* 标题已显示条数，去掉批注栏内部重复的说明段 */
@@ -10850,14 +11001,6 @@ html[data-sidebar='collapsed'] .library {
   }
 }
 
-.notes-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  font-size: 11.5px;
-  color: var(--muted);
-}
-
 .notes-empty {
   padding: 18px 4px;
   color: var(--muted);
@@ -10907,17 +11050,6 @@ html[data-sidebar='collapsed'] .library {
   color: var(--faint);
   font-size: 11.5px;
   line-height: 1.6;
-}
-
-.notes-head > span {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.notes-head .link-btn {
-  flex: none;
 }
 
 /* 标注类型色标：荧光笔是实心小方块，批注是彩色细横条 */
@@ -11093,9 +11225,16 @@ html[data-sidebar='collapsed'] .library {
   cursor: pointer;
 }
 
-/* 折叠态只预览首行引用：类型标签不竖排换行，定位按钮与 PDF 标签收进展开态 */
+/* 折叠态预览：原文/译文各保留两行，把卡片右侧与行间的空白换成可见文字 */
 .notes-sidebar .note-card.is-collapsed .note-quotes {
-  max-height: 24px;
+  max-height: none;
+  overflow: visible;
+}
+
+.notes-sidebar .note-card.is-collapsed .note-quote {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
   overflow: hidden;
 }
 
@@ -11114,13 +11253,14 @@ html[data-sidebar='collapsed'] .library {
 }
 
 .note-preview {
-  margin: 6px 0 0;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  margin: 4px 0 0;
   color: var(--muted);
   font-size: 11.5px;
-  line-height: 1.55;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  line-height: 1.45;
 }
 
 /* ── 文献库：阅读进度 ───────────────────────────────── */

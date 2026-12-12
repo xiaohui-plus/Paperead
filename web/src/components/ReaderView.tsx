@@ -441,13 +441,14 @@ export function ReaderView({ paperId, onBack }: Props) {
     paperId !== 'demo'
       ? `/api/papers/${encodeURIComponent(paperId)}/translated-pdf?lang=${encodeURIComponent(targetLang)}&v=${translatedPdfVersion}`
       : ''
-  // 译文 PDF 加载失败时，用译文页图保留页面预览。
+  // 译文页图：双栏右侧的视觉层（PNG 由后端 PyMuPDF 预渲染并缓存），
+  // 宽度按「显示宽度 × 整站 1.2 缩放 × 2 倍像素」取，保证高 DPI 下不发虚。
   const translatedPageUrls = useMemo(() => {
     const map: Record<number, string> = {}
     const count = Math.max(1, paper?.page_count || 1)
     for (let n = 1; n <= count; n += 1) {
       map[n] = mediaUrl(
-        `/api/papers/${encodeURIComponent(paperId)}/translated-page/${n}.png?lang=${encodeURIComponent(targetLang)}&v=${translatedPdfVersion}`,
+        `/api/papers/${encodeURIComponent(paperId)}/translated-page/${n}.png?lang=${encodeURIComponent(targetLang)}&width=1800&v=${translatedPdfVersion}`,
       )
     }
     return map

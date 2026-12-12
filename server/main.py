@@ -221,6 +221,32 @@ def _has_user_data() -> bool:
 mimetypes.add_type("image/svg+xml", ".svg")
 
 @asynccontextmanager
+def _strip_existing_engine_pdfs() -> None:
+    """清理已翻译论文里历史遗留的 BabelDOC 调试描边框。
+
+    新版引擎已不再画调试框，但升级前生成的 ``babeldoc.*.pdf`` 仍带彩色
+    描边框，且不会自动重译。启动时按最新调色板就地清理，老用户无需重译
+    即可去框；已清理/正常产物内部 removed=0 直接跳过，重复启动安全。
+    """
+    try:
+        from server.babeldoc_engine import _strip_debug_drawings
+    except Exception:
+        return
+    try:
+        files = list((DATA_DIR / "papers").glob("*_translated/*/babeldoc.*.pdf"))
+    except Exception:
+        return
+    cleaned = 0
+    for path in files:
+        try:
+            _strip_debug_drawings(path)
+            cleaned += 1
+        except Exception as exc:  # 文件被占用/损坏时跳过，下次启动再试
+            log.debug("清理历史调试框失败：%s %s", path, exc)
+    if cleaned:
+        log.info("启动清理历史调试框：扫描 %s 个引擎产物", cleaned)
+
+
 async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
     """进程启动钩子。
 
@@ -276,6 +302,12 @@ async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
         _recover_translation_jobs()
     except Exception as exc:
         log.warning("恢复翻译任务失败：%s", exc)
+    # 升级后历史译文 PDF 仍带旧版调试框（图片周围红线），启动时后台就地清掉。
+    threading.Thread(
+        target=_strip_existing_engine_pdfs,
+        name="engine-debug-strip",
+        daemon=True,
+    ).start()
     try:
         yield
     finally:

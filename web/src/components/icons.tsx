@@ -428,6 +428,17 @@ export function IconPen() {
   )
 }
 
+/** 橡皮：擦掉荧光笔/手写笔迹 */
+export function IconEraser() {
+  return (
+    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round">
+      <path d="m15.5 3.5 5 5a1.6 1.6 0 0 1 0 2.3l-8 8H7.4l-3.9-3.9a1.6 1.6 0 0 1 0-2.3l9.7-9.1a1.6 1.6 0 0 1 2.3 0Z" />
+      <path d="m9 9 6.5 6.5" />
+      <path d="M7.5 20.5H21" opacity=".55" />
+    </svg>
+  )
+}
+
 export function IconAutoHighlight() {
   return (
     <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">

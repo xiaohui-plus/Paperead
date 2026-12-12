@@ -57,32 +57,6 @@ function sidesOf(item: Annotation): { en: string; zh: string } {
   return { en: item.quote, zh: pair?.source === 'zh' ? pair.quote : '' }
 }
 
-/** 把批注和荧光笔导出为 Markdown，方便粘进综述或 Zotero 笔记。 */
-export function downloadNotes(paper: Paper, annotations: Annotation[]): void {
-  const pageOf = new Map(paper.blocks.map((b) => [b.id, b.page]))
-  const lines: string[] = [`# ${paper.title || '论文'} · 标注`, '']
-  const ordered = [...annotations].sort(
-    (a, b) =>
-      pageOfAnnotation(a, pageOf) - pageOfAnnotation(b, pageOf) ||
-      positionOf(a) - positionOf(b),
-  )
-  for (const item of ordered) {
-    const page = pageOfAnnotation(item, pageOf) || '?'
-    const sides = sidesOf(item)
-    lines.push(`- P${page} · ${TYPE_LABEL[item.kind]} · ${item.color}`)
-    if (sides.en) lines.push(`  > 原文：${sides.en.replace(/\n+/g, ' ')}`)
-    if (sides.zh) lines.push(`  > 译文：${sides.zh.replace(/\n+/g, ' ')}`)
-    if (item.note.trim()) lines.push(`  ${item.note.trim().replace(/\n+/g, '\n  ')}`)
-  }
-  const blob = new Blob([lines.join('\n')], { type: 'text/markdown;charset=utf-8' })
-  const url = URL.createObjectURL(blob)
-  const a = document.createElement('a')
-  a.href = url
-  a.download = `${(paper.title || 'paper').slice(0, 40)}-notes.md`
-  a.click()
-  URL.revokeObjectURL(url)
-}
-
 /**
  * 批注栏：正文里划词产生的荧光笔（填色）和下划线批注都收在这里，按页码排序。
  * 在原文上划的标注会在译文出现后自动补上对应片段，卡片同时展示原文与译文。
@@ -153,8 +127,6 @@ export const CommentsPanel = memo(function CommentsPanel({
         ),
     [annotations, pageOf, sideFilter],
   )
-  const comments = items.filter((item) => item.kind === 'comment').length
-  const highlights = items.length - comments
 
   if (!items.length) {
     return (
@@ -169,15 +141,6 @@ export const CommentsPanel = memo(function CommentsPanel({
 
   return (
     <div className="tab-body notes-panel" ref={notesRef}>
-      <div className="notes-head">
-        <span>
-          {items.length} 条标注
-          {comments > 0 && highlights > 0 ? ` · 批注 ${comments} · 荧光笔 ${highlights}` : ''}
-        </span>
-        <button className="link-btn" onClick={() => downloadNotes(paper, items)}>
-          导出 Markdown
-        </button>
-      </div>
       <p className="notes-intro">
         原版 PDF 与重排正文都能划词；原文标注会同步标到译文同一句（PDF 页暂不映射译文）。
       </p>
