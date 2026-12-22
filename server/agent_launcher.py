@@ -169,7 +169,9 @@ class AgentLauncher:
             env["PAPEREAD_LLM_BASE"] = (
                 f"http://127.0.0.1:{self.server_port}/api/llm-proxy/v1"
             )
-            env["PAPEREAD_LLM_KEY"] = self.server_token
+            # 代理在 PAPEREAD_TOKEN 为空时不校验 Authorization，但 dsh 的
+            # provider 要求 apiKeyEnv 非空，否则整轮直接 MISSING_CREDENTIAL。
+            env["PAPEREAD_LLM_KEY"] = self.server_token or "paperead-local-proxy"
         env.setdefault("PAPEREAD_MODEL", DEFAULT_MODEL)
 
         tmp = self.data_dir / "tmp"

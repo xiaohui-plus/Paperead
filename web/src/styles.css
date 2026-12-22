@@ -402,11 +402,13 @@ textarea {
 /* ── 阅读器式顶栏：侧栏开合 + 缩放分栏 + 页码 ─────────── */
 .topbar.is-reader {
   gap: 10px;
+  min-width: 0;
 }
 
-/* 双栏头部改为绝对定位覆盖后，靠它把工具区推到最右 */
+/* 顶部工具区是顶栏的普通 flex 子项：固定宽度、不参与收缩；
+   中间缩放/页码区靠 flex 伸展占位，二者永远不会互相覆盖 */
 .topbar.is-reader .tools {
-  margin-left: auto;
+  flex: none;
 }
 
 .topbar-lead {
@@ -425,7 +427,9 @@ textarea {
   align-items: center;
   justify-content: center;
   gap: 10px;
-  flex: 1 1 auto;
+  /* 不收缩：收缩会让「缩放 + 页码」压到右侧工具按钮上；空间不足时整体
+     向右让位，由外层裁掉屏幕外部分，而不是互相重叠 */
+  flex: 1 0 auto;
   min-width: 0;
 }
 
@@ -434,16 +438,17 @@ textarea {
   flex: none;
 }
 
-/* 双栏顶栏：按分栏比例切成两段，两个「缩放 + 页码」分别贴着左栏/右栏的左上角 */
+/* 双栏顶栏：作为顶栏中段的一列，两个「缩放 + 页码」分别贴住中段两端
+   （原文组靠左、译文组靠右）。它与其他顶栏子项（侧栏/返回、右侧工具区）
+   都是普通 flex 兄弟项，顺序占位、边界相接，绝不会互相覆盖；空间不足时
+   因「不收缩」而整体向右让位，由外层裁掉屏幕外部分，而不是把控件叠在一起。
+   注意不要在这里用 overflow:hidden —— 那会裁掉缩放档位下拉菜单。 */
 .reader-controls.is-dual {
-  position: absolute;
-  inset: 0;
-  display: grid;
-  grid-template-columns: var(--dual-split, 50%) minmax(0, 1fr);
+  display: flex;
   align-items: center;
-  justify-content: stretch;
-  gap: 0;
-  pointer-events: none;
+  justify-content: space-between;
+  gap: 12px;
+  flex: 1 0 auto;
 }
 
 .reader-controls.is-dual .reader-pane-head {
@@ -451,35 +456,13 @@ textarea {
   align-items: center;
   justify-content: flex-start;
   gap: 10px;
-  min-width: 0;
-  justify-self: start;
-  pointer-events: none;
-}
-
-.reader-controls.is-dual .reader-pane-head > * {
-  pointer-events: auto;
-}
-
-/* 左栏头部让开顶栏的列表/返回图标；右栏头部从分栏中线右侧开始 */
-.reader-controls.is-dual .reader-pane-head:first-child {
-  margin-left: 96px;
-}
-
-.reader-controls.is-dual .reader-pane-head:last-child {
-  margin-left: 10px;
+  flex: 0 0 auto;
+  white-space: nowrap;
 }
 
 @media (max-width: 980px) {
   .reader-controls.is-dual {
-    position: static;
-    display: flex;
-    justify-content: center;
-    gap: 12px;
-    pointer-events: auto;
-  }
-
-  .reader-controls.is-dual .reader-pane-head {
-    margin-left: 0;
+    gap: 8px;
   }
 }
 
@@ -7055,6 +7038,115 @@ html[data-sidebar='collapsed'] .library {
   border-left: 1px solid var(--line, #e6ebf2);
   border-right: 1px solid var(--line, #e6ebf2);
   flex: none;
+}
+
+/* 顶栏标注工具：宽屏平铺全部图标；窄屏折叠成「标注」按钮 + 浮层（用到时点开，
+   只露出一个按钮，避免整条工具把顶栏顶出屏幕）。 */
+.pdf-annot-trigger {
+  display: none;
+  align-items: center;
+  gap: 1px;
+  height: 26px;
+  padding: 0 4px;
+  border-radius: 4px;
+  color: var(--ink-2, #56606c);
+  cursor: pointer;
+}
+.pdf-annot-trigger svg {
+  width: 15px;
+  height: 15px;
+}
+.pdf-annot-trigger:hover {
+  background: rgba(51, 106, 182, 0.08);
+  color: var(--ink, #1f2733);
+}
+.pdf-annot-trigger[data-active='true'] {
+  background: rgba(51, 106, 182, 0.14);
+  color: #264a7a;
+}
+.pdf-annot-items {
+  display: contents;
+}
+
+/* 窄屏：标注条折叠为单按钮 + 浮层，并逐级收紧顶栏间距/尺寸，保证任何宽度都不溢出 */
+@media (max-width: 1180px) {
+  .topbar.is-reader {
+    gap: 8px;
+    padding: 0 10px;
+  }
+  .reader-controls.is-dual {
+    gap: 8px;
+  }
+  .reader-pane-head {
+    gap: 6px;
+  }
+  .topbar.is-reader .segmented button {
+    padding: 4px 8px;
+  }
+  .pdf-annot-toolbar {
+    position: relative;
+    padding: 0 2px;
+  }
+  .pdf-annot-trigger {
+    display: inline-flex;
+  }
+  .pdf-annot-items {
+    display: none;
+    position: absolute;
+    top: calc(100% + 8px);
+    right: -2px;
+    z-index: 45;
+    align-items: center;
+    gap: 2px;
+    padding: 6px;
+    background: #fff;
+    border: 1px solid var(--line, #e6ebf2);
+    border-radius: 4px;
+    box-shadow: 0 8px 24px rgba(17, 24, 39, 0.16);
+  }
+  .pdf-annot-toolbar[data-open='true'] .pdf-annot-items {
+    display: inline-flex;
+  }
+}
+
+@media (max-width: 1024px) {
+  .topbar.is-reader {
+    gap: 6px;
+    padding: 0 8px;
+  }
+  .topbar.is-reader .icon-btn {
+    width: 26px;
+    height: 26px;
+  }
+  .topbar.is-reader .segmented button {
+    padding: 4px 6px;
+    font-size: 11px;
+  }
+  .topbar.is-reader .pdf-annot-tool-btn {
+    width: 24px;
+    height: 24px;
+  }
+}
+
+@media (max-width: 900px) {
+  .topbar.is-reader {
+    gap: 4px;
+    padding: 0 6px;
+  }
+  .topbar.is-reader .segmented button {
+    padding: 3px 5px;
+    font-size: 10.5px;
+  }
+  .topbar.is-reader .reader-pager {
+    font-size: 11px;
+  }
+  .topbar.is-reader .pdf-zoom-value {
+    min-width: 44px;
+    padding: 0 4px;
+  }
+  .topbar.is-reader .zoom-step {
+    width: 20px;
+  }
 }
 
 .pdf-annot-tool-btn {

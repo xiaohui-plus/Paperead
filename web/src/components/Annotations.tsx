@@ -1309,6 +1309,17 @@ export function PdfAnnotToolbar({
   }
   const [eraserOpen, setEraserOpen] = useState(false)
   const [eraser, setEraser] = useState(eraserPrefs)
+  // 窄屏时把整条标注工具收进「标注」按钮的浮层里（宽屏 CSS 会忽略此状态直接平铺）
+  const [open, setOpen] = useState(false)
+  const rootRef = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (!open) return
+    const onDown = (event: PointerEvent) => {
+      if (rootRef.current && !rootRef.current.contains(event.target as Node)) setOpen(false)
+    }
+    document.addEventListener('pointerdown', onDown)
+    return () => document.removeEventListener('pointerdown', onDown)
+  }, [open])
   const updateEraser = (next: { mode?: EraserMode; size?: number }) => {
     const merged = {
       mode: next.mode ?? eraser.mode,
@@ -1322,9 +1333,12 @@ export function PdfAnnotToolbar({
     if (activeTool !== 'eraser') onPick('eraser')
     setEraserOpen((prev) => !prev)
   }
+  const currentTool: PdfTool = pan ? 'hand' : (activeTool ?? 'hand')
   return (
     <div
+      ref={rootRef}
       className="pdf-annot-toolbar"
+      data-open={open}
       role="toolbar"
       aria-label="标注工具"
       onPointerDown={(event) => event.stopPropagation()}
@@ -1333,6 +1347,19 @@ export function PdfAnnotToolbar({
         event.stopPropagation()
       }}
     >
+      <button
+        type="button"
+        className="pdf-annot-trigger"
+        data-active={open}
+        aria-expanded={open}
+        title="标注工具"
+        aria-label="标注工具"
+        onClick={() => setOpen((v) => !v)}
+      >
+        <PdfToolIcon tool={currentTool} />
+        <IconChevronDown />
+      </button>
+      <div className="pdf-annot-items">
       {ORDER.map((tool) => {
         const active = tool === 'hand' ? pan : activeTool === tool
         if (tool !== 'eraser') {
@@ -1345,7 +1372,7 @@ export function PdfAnnotToolbar({
               aria-pressed={active}
               title={LABEL[tool]}
               aria-label={LABEL[tool]}
-              onClick={() => onPick(tool)}
+              onClick={() => { onPick(tool); setOpen(false) }}
             >
               <PdfToolIcon tool={tool} />
             </button>
@@ -1360,7 +1387,7 @@ export function PdfAnnotToolbar({
               aria-pressed={active}
               title={LABEL[tool]}
               aria-label={LABEL[tool]}
-              onClick={() => onPick(tool)}
+              onClick={() => { onPick(tool); setOpen(false) }}
             >
               <PdfToolIcon tool={tool} />
             </button>
@@ -1414,6 +1441,7 @@ export function PdfAnnotToolbar({
           </span>
         )
       })}
+      </div>
     </div>
   )
 }

@@ -35,11 +35,12 @@ interface Props {
 }
 
 const NAV: { key: NavKey; label: string; icon: () => ReactElement }[] = [
+  // 研究 / 写综述是本产品的智能体主入口，放在最前面
+  { key: 'research', label: '研究', icon: IconCompass },
+  { key: 'review', label: '写综述报告', icon: IconList },
   { key: 'library', label: '文献库', icon: IconBook },
   { key: 'notes', label: '笔记广场', icon: IconEdit },
   { key: 'search', label: '文献检索', icon: IconSearch },
-  { key: 'research', label: '研究', icon: IconCompass },
-  { key: 'review', label: '写综述报告', icon: IconList },
 ]
 
 const COLLAPSE_KEY = 'paperead.sidebarCollapsed'
