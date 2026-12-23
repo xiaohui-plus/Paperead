@@ -93,7 +93,7 @@ npm run build:portable
 **解法**：把安装包复制到 `$env:TEMP` 再运行。
 
 ```powershell
-Copy-Item "src-tauri\target\release\bundle\nsis\Paperead_0.1.5_x64-setup.exe" "$env:TEMP\p.exe" -Force
+Copy-Item "src-tauri\target\release\bundle\nsis\Paperead_0.2.48_x64-setup.exe" "$env:TEMP\p.exe" -Force
 Start-Process "$env:TEMP\p.exe" -ArgumentList "/S" -Wait
 ```
 
@@ -119,17 +119,17 @@ Error: EISDIR: illegal operation on a directory, lstat 'C:'
 
 **症状**：上传返回 413 / 提示附件过大。
 **原因**：Gitee 发行版附件单文件 100 MB 封顶。
-**0.1.6 的解法**：**安装包不再内置 pandoc**（它一个人就 117 MB），改成首次启动自动下载：
+**现行解法**：**安装包不再内置 pandoc**（它一个人就 117 MB），改成首次启动自动下载：
 
 - `stage-tools.ps1` 只把 pandoc 缓存在 `.tmp/tools`，并复制一份 `release/pandoc-2.19.2-windows-x86_64.zip` 作为下载源
 - 安装包只带 sidecar + agent，体积回落到 70 MB 左右
-- 便携版仍由 `build-portable.ps1` 把 pandoc 放进 `resources/tools`，完全离线
+- 便携版仍由 `build-portable.ps1` 把 pandoc 放进 `resources/tools`，仅用于本地调试，不随正式版本发布
 - 下载地址和 sha256 在 `server/research/pandoc_setup.py`；Gitee 发行版必须把 `pandoc-*.zip` 一起传上去
 
 **其他省体积手段**（仍然有效）：
 
 - `stage-agent.ps1` 删掉 pdb / sourcemap / `.d.ts` / 测试 / 文档 / 非 x64 预编译：agent 333 MB → 197 MB
-- 便携版仍然 > 100 MB，只发 GitHub，Gitee 不放
+- 便携版仍然 > 100 MB，只用于本地调试，不随正式版本发布
 
 ---
 
@@ -140,7 +140,7 @@ Error: EISDIR: illegal operation on a directory, lstat 'C:'
 **解法**：
 
 - 先把代码、脚本、版本号全部改完，**最后才打 tag**
-- 已经发出去就别 force 改 tag，直接发下一个 patch 版本（0.1.5 → 0.1.6）
+- 已经发出去就别 force 改 tag，直接发下一个 patch 版本（0.2.47 → 0.2.48）
 - 本地构建和 CI 构建可能体积不同，功能一致即可，不必强行对齐
 
 ### 坑 6：安卓构建链是本地私有的
@@ -210,7 +210,7 @@ LaTeX 相关单元测试：
 
 ```powershell
 $env:GITEE_TOKEN = "私人令牌（需要 releases 权限）"
-npm run release:publish -- -Version 0.1.7
+npm run release:publish -- -Version 0.2.48
 ```
 
 脚本（`scripts/release-publish.ps1`）依次做四件事：
