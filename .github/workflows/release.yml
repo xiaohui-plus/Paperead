@@ -124,11 +124,9 @@ jobs:
             PDF 与阅读数据默认保存在 `%LOCALAPPDATA%\\Paperead\\data`。
             模型配置、文献与设置也都存在这里，覆盖安装 / 自动更新不会清除。
 
-            ## Android arm64
+            ## 本轮发布说明
 
-            - 安装包：`Paperead_*_android-arm64.apk`
-            - 自动更新清单：`android.json`
-            - 安装后连接电脑端 Paperead 服务使用，支持文献库、阅读、翻译、问答与系统分享打开论文
+            - 本轮仅发布 Windows x64 安装包，不包含 Android APK。
 
             ## 通用
 

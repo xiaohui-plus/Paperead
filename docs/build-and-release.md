@@ -70,7 +70,7 @@ npm run build:portable
 | 校验和 | `release/SHA256SUMS.txt` | 覆盖本次发布的桌面安装包等物料 |
 | 依赖下载源 | `release/babeldoc-engine-*`、`node-*-lite.zip`、`pandoc-*.zip` | 仅在有更新时随 `latest` 固定发行版上传 |
 
-> 正式发布只提供 Windows x64 安装包（exe + zip 备用）和 Android arm64 APK，不再上传便携包、源码包等额外产物。
+> 正式发布只提供 Windows x64 安装包（exe + zip 备用），Android arm64 APK 按需发布（未构建 APK 时 `release-publish.ps1` 自动跳过 Android 物料），不再上传便携包、源码包等额外产物。
 
 ---
 
@@ -325,7 +325,7 @@ Invoke-RestMethod -Method Delete `
 - [ ] 版本号 `0.2.x` 已用 `scripts/set_version.py` 改完
 - [ ] `.github/workflows/release.yml` 的 `releaseBody` 更新说明已同步本次功能
 - [ ] `npm run build:installer` 成功，安装包 < 100 MB
-- [ ] `npm run build:android` 成功，`release/Paperead_x.y.z_android-arm64.apk` 已生成
+- [ ] 需要发布 Android 时：`npm run build:android` 成功，`release/Paperead_x.y.z_android-arm64.apk` 已生成；不发布 Android 时确认 `release/` 没有本轮 APK
 - [ ] `release/` 已放入 exe + `.sig`，生成 zip、`latest.json`（url 指向 Gitee 直链）、`android.json`、`SHA256SUMS.txt`
 - [ ] `npm run verify:release` 通过
 - [ ] 装一遍：进程在、agent ready、pandoc 自动下载成功、docx/latex 导出成功
@@ -341,10 +341,10 @@ Invoke-RestMethod -Method Delete `
 - [ ] 安装包签名状态已确认（`Get-AuthenticodeSignature` 为 `Valid`，或在更新说明中提示未签名）
 - [ ] Gitee 发行版已创建，附件齐全、下载链接返回 200
 - [ ] Gitee `latest` 固定发行版的 `latest.json` 与 `android.json` 已替换为本次版本（更新检查第一位端点）
-- [ ] **两个平台版本号、更新说明、安装包与 APK 完全一致**
+- [ ] **两个平台版本号、更新说明、安装包完全一致**（同轮发布 APK 时 APK 也一致）
 - [ ] `latest.json` 可访问、内嵌下载 url 有效（国内拉取主通道）
 - [ ] README 下载链接（GitHub + Gitee）已同步
-- [ ] 正式发布只包含 Windows exe/zip 与 Android APK，未上传便携包或源码包
+- [ ] 正式发布只包含 Windows exe/zip（及按需发布的 Android APK），未上传便携包或源码包
 
 ---
 
