@@ -125,3 +125,16 @@ def test_prefix_many_uses_one_hidden_curl(monkeypatch: pytest.MonkeyPatch) -> No
     assert texts == ["prefix-body", "prefix-body"]
     assert "--parallel" in calls[0][0]
     _assert_hidden(calls[0][1])
+
+def test_old_windows_curl_falls_back_without_losing_descriptions(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(notes_http, "_parallel_supported", None)
+    calls = []
+    def old_curl(command, **kwargs):
+        calls.append(command)
+        return subprocess.CompletedProcess(command, 2, stdout=b"", stderr=b"curl: option --parallel: is unknown")
+    monkeypatch.setattr(notes_http, "run_hidden", old_curl)
+    monkeypatch.setattr(notes_http, "http_get_prefix", lambda url, **kw: "preview:" + url)
+    urls = ["https://example.invalid/a.md", "https://example.invalid/b.md"]
+    assert notes_http.http_get_prefix_many(urls) == ["preview:" + url for url in urls]
+    assert notes_http.http_get_prefix_many(urls) == ["preview:" + url for url in urls]
+    assert len(calls) == 1  # don't repeatedly attempt the unsupported flag

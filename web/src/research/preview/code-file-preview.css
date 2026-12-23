@@ -1,0 +1,56 @@
+
+.workspace-preview-shell .code-file-preview {
+  background: var(--bg, #fff);
+  height: 100%;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+}
+.workspace-preview-shell .code-file-preview .code-preview-body {
+  padding: 8px 0 20px;
+  font: 12.5px/1.7 var(--mono, Consolas, monospace);
+  min-width: max-content;
+  width: 100%;
+  box-sizing: border-box;
+}
+.workspace-preview-shell .code-file-preview .code-preview-line {
+  display: flex;
+  align-items: baseline;
+  padding-right: 14px;
+  gap: 9px;
+  min-height: 21px;
+  white-space: pre;
+  color: var(--ink, #202b3c);
+}
+.workspace-preview-shell .code-file-preview .code-preview-line:hover { background: rgba(107,130,160,.06); }
+.workspace-preview-shell .code-file-preview .code-line-gutter {
+  position: sticky;
+  left: 0;
+  flex: 0 0 48px;
+  min-width: 48px;
+  display: flex;
+  align-items: center;
+  padding-left: 4px;
+  gap: 4px;
+  background: var(--bg, #fff);
+  color: #8790a0;
+  user-select: none;
+}
+.workspace-preview-shell .code-file-preview .code-line-gutter i { width: 28px; flex: none; font-size: 11px; text-align: right; color: inherit; }
+.code-fold, .code-fold-spacer { display: grid; place-items: center; width: 12px; height: 15px; border: 0; background: transparent; padding: 0; color: #8996a5; flex: none; }
+.code-fold { cursor: pointer; }
+.code-fold[aria-expanded=true] svg { transform: rotate(90deg); }
+.code-fold svg { width: 10px; height: 10px; }
+.code-fold-placeholder { color: #8090a5; margin-left: 5px; background: rgba(110,130,160,.10); border-radius: 4px; padding: 0 4px; }
+.code-file-preview [data-token=key] { color: #9b3451; }
+.code-file-preview [data-token=string] { color: #287254; }
+.code-file-preview [data-token=number] { color: #355fc9; }
+.code-file-preview [data-token=keyword] { color: #8055bf; }
+.code-file-preview [data-token=comment] { color: #768597; font-style: italic; }
+.code-file-preview [data-token=punctuation] { color: #65748e; }
+@media (prefers-color-scheme: dark) {
+  .code-file-preview [data-token=key] { color: #ea8da5; }
+  .code-file-preview [data-token=string] { color: #7dc8a2; }
+  .code-file-preview [data-token=number] { color: #8ab4ff; }
+  .code-file-preview [data-token=keyword] { color: #bfa1f4; }
+}

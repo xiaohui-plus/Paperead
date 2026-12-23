@@ -21,6 +21,9 @@ from fastapi import APIRouter, Header, HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
+from paperead.env import DEEPSEEK_KEY_REF, resolve_model_key
+from server import model_settings
+
 log = logging.getLogger(__name__)
 
 SSE_MEDIA = "text/event-stream"
@@ -35,7 +38,7 @@ ENV_BASE = os.environ.get("PAPEREAD_LLM_BASE", "https://api.deepseek.com").rstri
 ENV_KEY = (
     os.environ.get("PAPEREAD_LLM_KEY")
     or os.environ.get("PAPEREAD_API_KEY")
-    or os.environ.get("DEEPSEEK_API_KEY", "")
+    or (DEEPSEEK_KEY_REF if os.environ.get("DEEPSEEK_API_KEY") else "")
 )
 ENV_MODEL = os.environ.get("PAPEREAD_MODEL", "deepseek-v4-flash")
 
@@ -49,22 +52,11 @@ class ResearchModelIn(BaseModel):
     label: str = ""
 
 
-def _mask(key: str) -> str:
-    if len(key) <= 8:
-        return "****"
-    return f"{key[:4]}****{key[-4:]}"
-
-
 def _shared_answer_models(
     data_dir: Path,
 ) -> tuple[str, list[dict[str, str]]]:
     """读取设置页保存的统一模型配置，返回当前选中的 id 与全部可用回答模型。"""
-    try:
-        payload = json.loads(
-            (data_dir / "model-settings.json").read_text(encoding="utf-8")
-        )
-    except (FileNotFoundError, json.JSONDecodeError, OSError):
-        return "", []
+    payload = model_settings.read_settings(data_dir / "model-settings.json")
     settings = payload.get("settings") if isinstance(payload, dict) else None
     if not isinstance(settings, dict):
         return "", []
@@ -88,7 +80,7 @@ def _shared_answer_models(
             {
                 "id": str(item.get("id") or ""),
                 "base_url": base_url,
-                "api_key": api_key,
+                "api_key": model_settings.REFERENCE + item["id"] if item.get("id") else api_key,
                 "model": model,
                 "label": str(item.get("label") or ""),
             }
@@ -336,15 +328,22 @@ def build_llm_proxy_router(data_dir: Path, token: str) -> APIRouter:
         if token and authorization != f"Bearer {token}":
             raise HTTPException(status_code=403, detail="unauthorized")
 
+    def current_reference() -> str:
+        return model_settings.stored_key(
+            data_dir / "model-settings.json", state["api_key"], state["base_url"]
+        )
+
     @router.get("/api/research/model")
     def get_model() -> dict[str, Any]:
         sync_shared()
+        ref = current_reference()
         return {
             "base_url": state["base_url"],
-            "api_key": _mask(state["api_key"]),
+            "api_key": "",
+            "key_source": model_settings.source(ref),
             "model": state["model"],
             "label": state["label"],
-            "configured": bool(state["api_key"]),
+            "configured": bool(resolve_model_key(ref, state["base_url"])),
         }
 
     @router.put("/api/research/model")
@@ -365,8 +364,16 @@ def build_llm_proxy_router(data_dir: Path, token: str) -> APIRouter:
         authorization: str | None = Header(default=None),
     ):
         authorize(authorization)
+        try:
+            body = await request.json()
+        except ValueError:
+            raise HTTPException(status_code=400, detail="invalid json body") from None
+        if not isinstance(body, dict):
+            raise HTTPException(status_code=400, detail="invalid json body")
+        # 在最后一次 await 之后一起读取密钥与地址，避免并发切换模型时错配。
         sync_shared()
-        if not state["api_key"]:
+        api_key = resolve_model_key(current_reference(), state["base_url"])
+        if not api_key:
             return JSONResponse(
                 {
                     "error": {
@@ -377,18 +384,12 @@ def build_llm_proxy_router(data_dir: Path, token: str) -> APIRouter:
                 status_code=503,
             )
 
-        try:
-            body = await request.json()
-        except ValueError:
-            raise HTTPException(status_code=400, detail="invalid json body") from None
-        if not isinstance(body, dict):
-            raise HTTPException(status_code=400, detail="invalid json body")
         body["model"] = state["model"]
         _adapt_body_for_model(body, state["model"])
 
         url = _join(state["base_url"], "/chat/completions")
         headers = {
-            "authorization": f"Bearer {state['api_key']}",
+            "authorization": f"Bearer {api_key}",
             "content-type": "application/json",
             "accept": request.headers.get("accept", "text/event-stream"),
             # 代理不转发上游的 content-encoding，压缩后的流会把 agent 的 SSE
@@ -632,8 +633,16 @@ def build_llm_proxy_router(data_dir: Path, token: str) -> APIRouter:
         anthropic_version: str | None = Header(default=None, alias="anthropic-version"),
     ):
         authorize(authorization)
+        try:
+            body = await request.json()
+        except ValueError:
+            raise HTTPException(status_code=400, detail="invalid json body") from None
+        if not isinstance(body, dict):
+            raise HTTPException(status_code=400, detail="invalid json body")
         sync_shared()
-        if not state["api_key"]:
+        ref = current_reference()
+        api_key = resolve_model_key(ref, state["base_url"])
+        if not api_key:
             return JSONResponse(
                 {
                     "error": {
@@ -644,19 +653,15 @@ def build_llm_proxy_router(data_dir: Path, token: str) -> APIRouter:
                 status_code=503,
             )
 
-        try:
-            body = await request.json()
-        except ValueError:
-            raise HTTPException(status_code=400, detail="invalid json body") from None
-        if not isinstance(body, dict):
-            raise HTTPException(status_code=400, detail="invalid json body")
         body["model"] = state["model"]
 
         base = _anthropic_base(state["base_url"])
+        if ref == DEEPSEEK_KEY_REF and base != "https://api.deepseek.com/anthropic/v1":
+            raise HTTPException(status_code=400, detail="环境变量密钥仅可用于 DeepSeek 官方搜索接口")
         url = f"{base}/messages"
         headers = {
-            "x-api-key": state["api_key"],
-            "authorization": f"Bearer {state['api_key']}",
+            "x-api-key": api_key,
+            "authorization": f"Bearer {api_key}",
             "anthropic-version": anthropic_version or "2023-06-01",
             "content-type": "application/json",
             "accept": request.headers.get("accept", "application/json"),

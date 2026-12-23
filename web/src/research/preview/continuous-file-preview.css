@@ -1,0 +1,42 @@
+/* Outer document pane is deliberately clipped; each renderer owns exactly
+   one bounded scrolling viewport, never an unbounded/hidden content area. */
+.project-preview[data-kind="pdf"] > .project-preview-body[data-kind="pdf"],
+.project-preview[data-kind="docx"] > .project-preview-body[data-kind="docx"],
+.project-preview[data-kind="pptx"] > .project-preview-body[data-kind="pptx"] {
+  flex:1 1 0; min-height:0; min-width:0; height:auto; padding:0; overflow:hidden;
+}
+.project-preview .pdf-preview,.project-preview .docx-preview,.project-preview .ppt-preview {
+  height:100%; min-height:0; min-width:0; display:flex; flex-direction:column; overflow:hidden;
+}
+.project-preview .docx-preview {padding:0;}
+.project-preview .pdf-preview-scroll,.project-preview .docx-preview-host,.project-preview .ppt-preview-host {
+  flex:1 1 0; min-height:0; min-width:0; height:auto; overflow:auto; overscroll-behavior:contain;
+  scroll-behavior:auto; touch-action:pan-x pan-y; scrollbar-width:thin;
+}
+.project-preview .pdf-preview-scroll {display:block; padding:12px;background:#eef3fa;}
+.project-preview .pdf-preview-scroll .react-pdf__Document {
+  width:max-content;min-width:100%;display:flex;flex-direction:column;align-items:center;
+}
+.project-preview .pdf-preview-sheet {flex:none;margin:0 auto 12px;background:#fff;position:relative;box-shadow:0 2px 10px #253a5522;}
+.project-preview .pdf-preview-scroll .react-pdf__Page {box-shadow:none;}
+.project-preview .pdf-preview-toolbar {flex-wrap:nowrap;white-space:nowrap;overflow-x:auto;scrollbar-width:none;background:#fff;padding:5px 8px;}
+.project-preview .pdf-preview-toolbar::-webkit-scrollbar {display:none;}
+.project-preview .pdf-preview-toolbar button {flex:none;}
+.project-preview .docx-preview-host {padding:12px;background:#eef3fa;}
+.project-preview .docx-preview .docx-wrapper {width:100%;min-width:0;padding:0;align-items:center;}
+.project-preview .docx-preview .docx-wrapper > section.docx {flex:none;margin:0 auto 12px;}
+.project-preview .ppt-preview-host {padding:12px;background:#eef3fa;}
+.project-preview .ppt-preview-host .pptx-preview-wrapper {height:auto!important;max-height:none!important;overflow:visible!important;}
+.project-preview .extended-page-scroll {flex:1 1 0;min-height:0;min-width:0;overflow:auto;overscroll-behavior:contain;touch-action:pan-x pan-y;}
+.extended-page-stack {margin-inline:auto;min-width:0;}
+.extended-page-card {position:relative;margin:0 auto 12px;background:#fff;box-shadow:0 2px 10px #253a551c;border-radius:3px;overflow:hidden;}
+.project-preview .extended-page-card img {width:100%;max-width:100%;height:auto;max-height:none;border:0;margin:0;box-shadow:none;object-fit:contain;}
+.continuous-preview-placeholder {display:grid;place-content:center;position:absolute;inset:0;color:#8c9db5;font-size:12px;pointer-events:none;}
+.continuous-preview-scroll:focus {outline:none;}
+.continuous-preview-scroll[data-pan="true"] {cursor:grab;user-select:none;}
+.continuous-preview-scroll[data-pan="true"] :is(.textLayer,.react-pdf__Page,.docx,.pptx-preview-wrapper) {cursor:grab;user-select:none;}
+.continuous-preview-scroll[data-dragging="true"],.continuous-preview-scroll[data-dragging="true"] * {cursor:grabbing!important;user-select:none!important;}
+.preview-hand-toggle svg{width:14px;height:14px;display:block;}
+.preview-hand-toggle[aria-pressed="true"] {color:#1765a9!important;background:#e4f0ff!important;border-color:#b9d5f1!important;}
+.preview-hand-float {position:absolute;z-index:4;top:8px;right:14px;width:28px;height:28px;display:grid;place-items:center;padding:0;border:1px solid #dce5ef;border-radius:8px;background:#fffffff0;color:#637b93;box-shadow:0 2px 8px #253a5514;cursor:pointer;}
+.preview-hand-float:hover{background:#edf5ff;color:#1765a9;}

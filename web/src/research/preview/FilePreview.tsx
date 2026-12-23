@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { IconClose, IconDownload } from '../../components/icons'
 import { FileTypeIcon } from '../../components/fileTypeIcons'
 import { Markdown } from '../../components/Markdown'
@@ -8,6 +8,11 @@ import {
   type ProjectFile,
 } from '../../lib/researchApi'
 import { SpreadsheetPreview } from './SpreadsheetPreview'
+import { CodeFilePreview } from './CodeFilePreview'
+import { detectKind, KIND_LABEL, type PreviewKind } from './filePreviewKind'
+import { RichFilePreview, PagedFilePreview, ArchiveFilePreview, NotebookFilePreview, NativeMediaPreview } from './ExtendedFilePreview'
+import { fetchPreviewText } from './previewText'
+import './continuous-file-preview.css'
 
 // pdf.js 体积较大，只有真正打开 PDF 时才加载。
 const PdfViewer = lazy(() =>
@@ -22,73 +27,6 @@ const DocxPreview = lazy(() =>
   import('./DocxPreview').then((module) => ({ default: module.DocxPreview })),
 )
 
-type PreviewKind =
-  | 'image'
-  | 'svg'
-  | 'pdf'
-  | 'pptx'
-  | 'docx'
-  | 'markdown'
-  | 'csv'
-  | 'sheet'
-  | 'audio'
-  | 'video'
-  | 'code'
-  | 'download'
-
-interface PreviewTarget {
-  name: string
-  mime?: string
-}
-
-const IMAGE_RE = /\.(png|jpe?g|gif|webp|svg|bmp|avif|ico)$/i
-const MARKDOWN_RE = /\.(md|mdx|markdown)$/i
-const CSV_RE = /\.(csv|tsv)$/i
-const SHEET_RE = /\.(xlsx|xls|xlsm|ods)$/i
-const PPTX_RE = /\.pptx$/i
-const PPTX_MIME =
-  'application/vnd.openxmlformats-officedocument.presentationml.presentation'
-const DOCX_RE = /\.docx$/i
-const DOCX_MIME =
-  'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
-const AUDIO_RE = /\.(mp3|wav|ogg|m4a|flac|aac)$/i
-const VIDEO_RE = /\.(mp4|webm|mov|mkv|m4v)$/i
-const CODE_RE =
-  /\.(txt|text|json|jsonl|ya?ml|toml|xml|html?|css|scss|less|jsx?|tsx?|vue|svelte|py|r|jl|m|c|h|cpp|hpp|cc|cs|go|rs|java|kt|swift|php|rb|pl|lua|sh|bash|zsh|ps1|bat|cmd|sql|log|bib|tex|cfg|ini|conf|env|gitignore|csv)$/i
-
-const KIND_LABEL: Record<PreviewKind, string> = {
-  image: '图片',
-  svg: '矢量图',
-  pdf: 'PDF',
-  pptx: 'PPT',
-  docx: 'Word',
-  markdown: 'Markdown',
-  csv: '表格',
-  sheet: 'Excel',
-  audio: '音频',
-  video: '视频',
-  code: '文本',
-  download: '文件',
-}
-
-/** 按 MIME + 扩展名挑对应的预览器。 */
-function detectKind(file: PreviewTarget): PreviewKind {
-  const name = file.name
-  const mime = (file.mime || '').toLowerCase()
-  if (mime === 'image/svg+xml' || /\.svg$/i.test(name)) return 'svg'
-  if (mime.startsWith('image/') || IMAGE_RE.test(name)) return 'image'
-  if (mime === 'application/pdf' || /\.pdf$/i.test(name)) return 'pdf'
-  if (mime === PPTX_MIME || PPTX_RE.test(name)) return 'pptx'
-  if (mime === DOCX_MIME || DOCX_RE.test(name)) return 'docx'
-  if (mime === 'text/markdown' || MARKDOWN_RE.test(name)) return 'markdown'
-  if (CSV_RE.test(name)) return 'csv'
-  if (SHEET_RE.test(name)) return 'sheet'
-  if (mime.startsWith('audio/') || AUDIO_RE.test(name)) return 'audio'
-  if (mime.startsWith('video/') || VIDEO_RE.test(name)) return 'video'
-  if (CODE_RE.test(name) || mime.startsWith('text/')) return 'code'
-  return 'download'
-}
-
 /** 读取纯文本内容（Markdown / CSV / 代码共用）。 */
 function useFileText(url: string, enabled: boolean) {
   const [text, setText] = useState('')
@@ -101,11 +39,8 @@ function useFileText(url: string, enabled: boolean) {
     setLoading(true)
     setError(null)
     setText('')
-    fetch(url)
-      .then((response) => {
-        if (!response.ok) throw new Error(`读取失败（HTTP ${response.status}）`)
-        return response.text()
-      })
+    const controller = new AbortController()
+    fetchPreviewText(url, controller.signal)
       .then((value) => {
         if (alive) setText(value)
       })
@@ -119,13 +54,12 @@ function useFileText(url: string, enabled: boolean) {
       })
     return () => {
       alive = false
+      controller.abort()
     }
   }, [url, enabled])
 
   return { text, error, loading }
 }
-
-const MAX_CODE_LINES = 4000
 
 /**
  * SVG 走文本 + Blob URL 渲染：不依赖服务端返回的 Content-Type。
@@ -174,28 +108,6 @@ function SvgPreview({ url, name }: { url: string; name: string }) {
 }
 
 /** 代码 / 纯文本：等宽字体 + 行号。 */
-function CodePreview({ text }: { text: string }) {
-  const lines = useMemo(() => text.split('\n'), [text])
-  const shown = lines.slice(0, MAX_CODE_LINES)
-  return (
-    <div className="code-preview">
-      <pre className="code-preview-body">
-        {shown.map((line, index) => (
-          <span className="code-preview-line" key={index}>
-            <i>{index + 1}</i>
-            <code>{line || ' '}</code>
-          </span>
-        ))}
-      </pre>
-      {lines.length > MAX_CODE_LINES && (
-        <p className="code-preview-note">
-          文件较长，仅显示前 {MAX_CODE_LINES} 行，可下载查看完整内容。
-        </p>
-      )}
-    </div>
-  )
-}
-
 function PreviewBody({
   url,
   name,
@@ -211,13 +123,11 @@ function PreviewBody({
   if (kind === 'svg') {
     return <SvgPreview url={url} name={name} />
   }
-  if (kind === 'image') {
-    return (
-      <div className="project-preview-image-wrap">
-        <img src={url} alt={name} className="project-preview-image" />
-      </div>
-    )
-  }
+  if (kind === 'image' || kind === 'audio' || kind === 'video') return <NativeMediaPreview key={url} url={url} name={name} kind={kind}/>
+  if (kind === 'rich') return <RichFilePreview key={url} url={url} name={name}/>
+  if (kind === 'book' || kind === 'raster') return <PagedFilePreview key={url} url={url} name={name} kind={kind}/>
+  if (kind === 'archive') return <ArchiveFilePreview key={url} url={url} name={name}/>
+  if (kind === 'notebook') return <NotebookFilePreview key={url} url={url} name={name}/>
   if (kind === 'pdf') {
     return (
       <Suspense fallback={<p className="project-preview-note">正在加载 PDF 组件…</p>}>
@@ -242,20 +152,6 @@ function PreviewBody({
   if (kind === 'csv' || kind === 'sheet') {
     return <SpreadsheetPreview url={url} name={name} kind={kind} />
   }
-  if (kind === 'audio') {
-    return (
-      <div className="project-preview-media-wrap">
-        <audio controls src={url} className="project-preview-media" />
-      </div>
-    )
-  }
-  if (kind === 'video') {
-    return (
-      <div className="project-preview-media-wrap">
-        <video controls src={url} className="project-preview-media" />
-      </div>
-    )
-  }
   if (kind === 'markdown') {
     if (error) return <p className="project-preview-note">{error}</p>
     if (loading) return <p className="project-preview-note">正在读取文件…</p>
@@ -268,11 +164,11 @@ function PreviewBody({
   if (kind === 'code') {
     if (error) return <p className="project-preview-note">{error}</p>
     if (loading) return <p className="project-preview-note">正在读取文件…</p>
-    return <CodePreview text={text} />
+    return <CodeFilePreview key={url} text={text} name={name} />
   }
   return (
     <div className="project-preview-note">
-      暂不支持内嵌预览，请
+      {/\.(doc|ppt|pps|wps|pages|key|numbers)$/i.test(name) ? '旧版或专有办公格式请先转换为 DOCX/PPTX/XLSX/PDF，或' : '此格式暂不支持内嵌预览，请'}
       <a href={url} download={name}>
         下载文件
       </a>
@@ -285,10 +181,11 @@ interface Props {
   projectId: string
   file: ProjectFile
   onClose: () => void
+  hideHeader?: boolean
 }
 
 /** 文件预览：按类型分派到图片 / PDF / Markdown / 表格 / 音视频 / 代码预览器。 */
-export function FilePreview({ projectId, file, onClose }: Props) {
+export function FilePreview({ projectId, file, onClose, hideHeader = false }: Props) {
   const url = researchApi.fileContentUrl(projectId, file.id)
   const kind = detectKind(file)
   const rootRef = useRef<HTMLDivElement>(null)
@@ -300,7 +197,7 @@ export function FilePreview({ projectId, file, onClose }: Props) {
 
   return (
     <div className="project-preview" data-kind={kind} ref={rootRef}>
-      <header className="project-preview-head">
+      {!hideHeader && <header className="project-preview-head">
         <div className="project-preview-heading">
           <FileTypeIcon name={file.name} mime={file.mime} />
           <div>
@@ -319,7 +216,7 @@ export function FilePreview({ projectId, file, onClose }: Props) {
             <IconClose />
           </button>
         </div>
-      </header>
+      </header>}
 
       <div className="project-preview-body" data-kind={kind}>
         <PreviewBody url={url} name={file.name} kind={kind} />
@@ -339,10 +236,11 @@ interface LocalProps {
   url: string
   file: LocalPreviewFile
   onClose: () => void
+  hideHeader?: boolean
 }
 
 /** 工作文件夹里的真实文件：与项目文件预览共用同一套渲染器。 */
-export function LocalFilePreview({ url, file, onClose }: LocalProps) {
+export function LocalFilePreview({ url, file, onClose, hideHeader = false }: LocalProps) {
   const kind = detectKind(file)
   const rootRef = useRef<HTMLDivElement>(null)
 
@@ -352,7 +250,7 @@ export function LocalFilePreview({ url, file, onClose }: LocalProps) {
 
   return (
     <div className="project-preview" data-kind={kind} ref={rootRef}>
-      <header className="project-preview-head">
+      {!hideHeader && <header className="project-preview-head">
         <div className="project-preview-heading">
           <FileTypeIcon name={file.name} mime={file.mime} />
           <div>
@@ -371,7 +269,7 @@ export function LocalFilePreview({ url, file, onClose }: LocalProps) {
             <IconClose />
           </button>
         </div>
-      </header>
+      </header>}
 
       <div className="project-preview-body" data-kind={kind}>
         <PreviewBody url={url} name={file.name} kind={kind} />

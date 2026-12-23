@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
+import { IconHand } from '../../components/icons'
+import { usePreviewPan } from './continuousPreview'
 
 interface Props {
   url: string
@@ -10,7 +12,7 @@ interface Viewer {
   destroy(): void
 }
 
-const MIN_WIDTH = 320
+const MIN_WIDTH = 150
 const MAX_WIDTH = 1080
 /** 两侧留白，避免被预览区 padding 挤到横向滚动。 */
 const HOST_PADDING = 18
@@ -27,6 +29,8 @@ export function PptxPreview({ url, name }: Props) {
   const [width, setWidth] = useState(0)
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(true)
+  const [hand, setHand] = useState(false)
+  const pan = usePreviewPan(hand)
 
   useEffect(() => {
     let alive = true
@@ -107,7 +111,8 @@ export function PptxPreview({ url, name }: Props) {
 
   return (
     <div className="ppt-preview">
-      <div ref={host} className="ppt-preview-host" aria-label={`${name} 幻灯片预览`} />
+      <div ref={host} className="ppt-preview-host continuous-preview-scroll" aria-label={`${name} 连续幻灯片预览`} tabIndex={0} {...pan}/>
+      {!loading && !error && <button type="button" className="preview-hand-float preview-hand-toggle" aria-label="手形拖动预览" aria-pressed={hand} title="手形拖动" onClick={()=>setHand(v=>!v)}><IconHand/></button>}
       {error ? (
         <p className="project-preview-note">{error}</p>
       ) : loading ? (

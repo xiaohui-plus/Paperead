@@ -19,7 +19,7 @@ from pydantic import BaseModel, Field
 from paperead.notes_import import collect_notes, parse_note
 from server.notes_catalog import NotesCatalog
 
-from paperead.notes_import import _parse_front_matter
+from paperead.notes_import import _parse_front_matter, _blocks_from_body, _strip_noise
 from server.notes_http import (
     MAX_PDF_BYTES,
     http_download,
@@ -49,6 +49,10 @@ class MirrorInstallIn(BaseModel):
 class MirrorLocalIn(BaseModel):
     conference: str = Field(..., min_length=4)
     path: str = Field(..., min_length=1)
+
+
+class DescriptionsIn(BaseModel):
+    paths: list[str] = Field(default_factory=list, max_length=30)
 
 
 def _to_pdf_url(url: str) -> str:
@@ -137,9 +141,10 @@ def _parse_online(path: str, mirror: NotesMirror | None = None) -> Any:
     """
     rel = path[len("docs/") :]
     if mirror is not None:
-        local = mirror.note_path(rel)
-        if local is not None:
-            return parse_note(local, root=mirror.root / "docs")
+        resolved = mirror.resolve_note(rel)
+        if resolved is not None:
+            local, docs_root = resolved
+            return parse_note(local, root=docs_root)
     root = Path(tempfile.mkdtemp(prefix="paperead-note-"))
     docs = root / "docs"
     target = docs / rel
@@ -151,11 +156,35 @@ def _parse_online(path: str, mirror: NotesMirror | None = None) -> Any:
         shutil.rmtree(root, ignore_errors=True)
 
 
-def _description_from_text(text: str) -> str:
-    if not text:
+def _clean_excerpt(text: str) -> str:
+    if not text or re.match(r"^\s*(?:\*\*)?(?:会议|arxiv|关键词|关键字|标签|作者|代码|论文链接|原文链接|链接|conference|tags?|authors?|code|keywords)\s*(?:\*\*)?\s*[:：]", text, re.I):
         return ""
-    meta, _ = _parse_front_matter(text)
-    return str(meta.get("description") or "").strip()
+    text = re.sub(r"!\[[^\]]*\]\([^)]*\)", "", text)
+    text = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", text)
+    text = re.sub(r"https?://\S+|<[^>]+>", "", text)
+    text = " ".join(text.replace("**", "").replace("__", "").strip().split())
+    return (text[:260].rstrip() + "…") if len(text) > 260 else text
+
+
+def _description_from_text(text: str) -> str:
+    """Real note metadata, or an excerpt of its own first meaningful prose."""
+    text = (text or "").lstrip("\ufeff \r\n\t")
+    if not text.startswith(("---", "#")):
+        # Never interpret an HTTP error/CDN error page as a paper abstract.
+        return ""
+    meta, body = _parse_front_matter(text)
+    for key in ("description", "summary", "abstract"):
+        value = meta.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    if body == text and text.startswith("---"):
+        return ""  # truncated or incomplete front matter
+    for block in _blocks_from_body(_strip_noise(body)):
+        if block.kind == "para":
+            value = _clean_excerpt(block.text)
+            if len(value) >= 20:
+                return value
+    return ""
 
 
 def _mirror_description(path: str, mirror: NotesMirror | None) -> str | None:
@@ -167,7 +196,8 @@ def _mirror_description(path: str, mirror: NotesMirror | None) -> str | None:
     if local is None:
         return None
     try:
-        text = local.read_text(encoding="utf-8")[:8192]
+        with local.open(encoding="utf-8-sig", errors="replace") as handle:
+            text = handle.read(8192)
     except OSError:
         return None
     if not text:
@@ -244,6 +274,38 @@ def build_router(
 ) -> APIRouter:
     router = APIRouter(prefix="/api/notes", tags=["notes"])
 
+    def valid_catalog_path(path: str) -> bool:
+        parts = path.split("/")
+        return (len(parts) == 4 and parts[0] == "docs" and path.endswith(".md")
+                and len(path) < 1024 and "\\" not in path and ":" not in path
+                and all(part not in ("", ".", "..") for part in parts))
+
+    def seed_local_descriptions(paths: list[str]) -> None:
+        # Already-downloaded public excerpts are returned with the list itself.
+        # The network API is used only for entries not in either local cache.
+        if catalog is None:
+            return
+        fresh: dict[str, str] = {}
+        for path in paths:
+            if not valid_catalog_path(path) or catalog.description_of(path):
+                continue
+            desc = _mirror_description(path, mirror)
+            if not desc:
+                rel = path[len("docs/"):]
+                note = store.get(store.note_id(rel))
+                if note:
+                    desc = str(note.get("description") or "").strip()
+                    if not desc:
+                        for block in note.get("blocks") or []:
+                            if block.get("kind") == "para":
+                                desc = _clean_excerpt(str(block.get("text") or ""))
+                                if len(desc) >= 20:
+                                    break
+                                desc = ""
+            if desc:
+                fresh[path] = desc
+        catalog.remember_descriptions(fresh)
+
     @router.post("/import")
     def import_notes(payload: ImportIn):
         target = Path(payload.path).expanduser()
@@ -292,6 +354,7 @@ def build_router(
             for row in store.list()
             if row.get("source_path")
         }
+        seed_local_descriptions([item["path"] for item in data["items"]])
         for item in data["items"]:
             title = titles.get(item["path"][len("docs/") :])
             if title:
@@ -324,8 +387,9 @@ def build_router(
         data = catalog.list(
             conference=conference, field=field, limit=limit, offset=offset
         )
-        # 列表立即返回；摘要由前端分批调用 /catalog/descriptions 补齐，
-        # 否则 30 篇 × 两个源的网络等待会把接口拖到一分钟以上。
+        # Seed from the local or read-only mirror immediately, then fetch
+        # missing public excerpts asynchronously via /catalog/descriptions.
+        seed_local_descriptions([item["path"] for item in data["items"]])
         for item in data["items"]:
             item["description"] = catalog.description_of(item["path"])
         return {
@@ -334,15 +398,23 @@ def build_router(
             "themes": catalog.themes(conference, field),
         }
 
-    @router.get("/catalog/descriptions")
-    def catalog_descriptions(paths: str = Query("")):
+    def descriptions_for(paths: list[str]):
         if catalog is None:
             raise HTTPException(status_code=503, detail="笔记目录未启用")
-        wanted = [part.strip() for part in paths.split(",") if part.strip()][:30]
+        wanted = list(dict.fromkeys(path.strip() for path in paths if valid_catalog_path(path.strip())))[:30]
+        seed_local_descriptions(wanted)
         missing = [path for path in wanted if not catalog.description_of(path)]
         if missing:
             catalog.remember_descriptions(_fetch_descriptions(missing, mirror))
         return {"descriptions": {path: catalog.description_of(path) for path in wanted}}
+
+    @router.get("/catalog/descriptions")
+    def catalog_descriptions(paths: str = Query("")):
+        return descriptions_for(paths.split(","))
+
+    @router.post("/catalog/descriptions")
+    def catalog_descriptions_post(payload: DescriptionsIn):
+        return descriptions_for(payload.paths)
 
     @router.get("/mirror")
     def mirror_status():

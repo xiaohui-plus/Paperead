@@ -136,7 +136,19 @@ def find_pandoc() -> str | None:
         downloaded = None
     if downloaded is not None:
         return str(downloaded)
-    return shutil.which("pandoc") or shutil.which("pandoc.exe")
+    from server.dependency_paths import find_system_executable, reused_dependency_file
+
+    found = find_system_executable("pandoc") or find_system_executable("pandoc.exe")
+    if found:
+        return found
+    for env_key in ("LOCALAPPDATA", "PROGRAMFILES", "ProgramFiles(x86)"):
+        base = os.environ.get(env_key)
+        if base:
+            for candidate in (Path(base) / "Pandoc" / "pandoc.exe", Path(base) / "Programs" / "Pandoc" / "pandoc.exe"):
+                if candidate.is_file():
+                    return str(candidate)
+    reused = reused_dependency_file("tools", "pandoc", "pandoc.exe")
+    return str(reused) if reused else None
 
 
 # 引擎探测缓存：首启加载页会每 1.5 秒查一次依赖状态，逐次扫目录 + ``which`` 太浪费；
@@ -176,7 +188,9 @@ def find_engines(refresh: bool = False) -> list[str]:
                 break
         if name in found:
             continue
-        which = shutil.which(name) or shutil.which(f"{name}.exe")
+        from server.dependency_paths import find_system_executable
+
+        which = find_system_executable(name) or find_system_executable(f"{name}.exe")
         if which:
             found[name] = which
     result = [found[name] for name in ("xelatex", "pdflatex", "lualatex") if name in found]
@@ -194,7 +208,9 @@ def find_bibtex() -> str | None:
         exe = directory / "bibtex.exe"
         if exe.is_file():
             return str(exe)
-    return shutil.which("bibtex") or shutil.which("bibtex.exe")
+    from server.dependency_paths import find_system_executable
+
+    return find_system_executable("bibtex") or find_system_executable("bibtex.exe")
 
 
 def _search_bin_dirs() -> list[Path]:
@@ -204,6 +220,12 @@ def _search_bin_dirs() -> list[Path]:
         from server import tex_setup
 
         candidates.append(tex_setup.bin_dir())
+        from server.dependency_paths import dependency_data_roots
+
+        candidates.extend(
+            root / "engines" / "miktex" / "portable" / "texmfs" / "install" / "miktex" / "bin" / "x64"
+            for root in dependency_data_roots()[1:]
+        )
     except Exception:  # noqa: BLE001 - 下载模块不可用时不拖累导出
         pass
 

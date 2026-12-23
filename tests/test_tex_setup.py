@@ -219,7 +219,7 @@ def test_find_engines_prefers_tex_bin_dir(
         (bin_dir / name).write_bytes(b"")
 
     monkeypatch.setattr(latex, "_search_bin_dirs", lambda: [bin_dir])
-    monkeypatch.setattr(latex.shutil, "which", lambda name: None)
+    monkeypatch.setattr(latex.shutil, "which", lambda *args, **kwargs: None)
     latex.reset_engine_cache()
 
     engines = latex.find_engines()

@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import './reader-tabs.css'
 import { LibraryPage } from './components/LibraryPage'
 import { NotesPage } from './components/NotesPage'
 import { ReaderView } from './components/ReaderView'
@@ -7,9 +8,11 @@ import type { NavKey } from './components/Sidebar'
 import { MobileSetupScreen } from './components/MobileSetup'
 import { SpikePage } from './research/SpikePage'
 import { ResearchShell } from './research/ResearchShell'
+import type { ProjectOpenOptions } from './research/SidebarProjects'
 import { ResearchHome } from './research/ResearchHome'
 import { ProjectPage } from './research/ProjectPage'
-import type { ProjectKind } from './lib/researchApi'
+import { researchApi, type ProjectKind } from './lib/researchApi'
+import { readProjectCache } from './research/researchCache'
 import { prefetchDaily } from './lib/scholar'
 import { listPlugins, startPairingWait } from './lib/plugins'
 import { hasMobileServer, isMobileShell, loadOfflineMode } from './lib/mobile'
@@ -33,6 +36,7 @@ interface Route {
   projectId: string | null
   sessionId: string | null
   rename: boolean
+  projectKind?: ProjectKind
 }
 
 function readRoute(): Route {
@@ -43,7 +47,8 @@ function readRoute(): Route {
   const rename = params.get('rename') === '1'
   const mobile = isMobileShell()
   if (raw === 'project' && projectId && !mobile) {
-    return { view: 'project', projectId, sessionId, rename }
+    const kind = params.get('kind')
+    return { view: 'project', projectId, sessionId, rename, projectKind: kind === 'research' || kind === 'review' ? kind : undefined }
   }
   if ((raw === 'research' || raw === 'review') && !mobile) {
     return { view: raw, projectId: null, sessionId: null, rename: false }
@@ -65,10 +70,47 @@ function currentSpike(): boolean {
   return new URLSearchParams(window.location.search).get('research') === 'spike'
 }
 
+interface OpenPaper { id: string; title: string }
+
+function rememberPaper(tabs: OpenPaper[], id: string): OpenPaper[] {
+  return tabs.some(t => t.id === id) ? tabs : [...tabs, { id, title: id === 'demo' ? '示例论文' : '论文' }]
+}
+
 export default function App() {
   const [paperId, setPaperId] = useState<string | null>(currentPaperId)
+  const [openPapers, setOpenPapers] = useState<OpenPaper[]>(() => {
+    const id = currentPaperId()
+    return id ? rememberPaper([], id) : []
+  })
+  const namePaper = useCallback((id: string, title: string) => {
+    if (!title.trim()) return
+    setOpenPapers(tabs => tabs.map(tab => tab.id === id && tab.title !== title ? { ...tab, title } : tab))
+  }, [])
+  const tabStrip = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    tabStrip.current?.querySelector('[data-selected="true"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+  }, [paperId, openPapers.length])
   const [spike, setSpike] = useState(currentSpike)
   const [route, setRoute] = useState<Route>(readRoute)
+  // Normal in-app navigation already knows the project's kind. Old deep
+  // links carry only the ID, so resolve metadata before choosing the shell.
+  const [projectKinds, setProjectKinds] = useState<Record<string, ProjectKind>>({})
+  const [kindLookupError, setKindLookupError] = useState<{ id: string; message: string } | null>(null)
+  const cachedProjectKind = route.projectId ? readProjectCache(route.projectId)?.project?.kind : undefined
+  const knownProjectKind = route.projectId ? projectKinds[route.projectId] ?? cachedProjectKind : undefined
+  useEffect(() => {
+    if (route.view !== 'project' || !route.projectId || knownProjectKind) return
+    const id = route.projectId
+    let alive = true
+    setKindLookupError(null)
+    void researchApi.getProject(id).then(project => {
+      if (alive) setProjectKinds(prev => ({ ...prev, [id]: project.kind }))
+    }).catch(error => {
+      if (alive) setKindLookupError({ id, message: error instanceof Error ? error.message : '项目加载失败' })
+    })
+    return () => { alive = false }
+  }, [route.view, route.projectId, knownProjectKind])
+
   // 笔记广场无独立首页：从侧栏再次进入时重挂载，回到默认会议/领域。
   const [notesEpoch, setNotesEpoch] = useState(0)
   // 首页发出的首条消息：不进 URL（刷新不应重发），只随本次导航传给会话页。
@@ -76,7 +118,9 @@ export default function App() {
 
   useEffect(() => {
     const onPop = () => {
-      setPaperId(currentPaperId())
+      const id = currentPaperId()
+      setPaperId(id)
+      if (id) setOpenPapers(tabs => rememberPaper(tabs, id))
       setSpike(currentSpike())
       setRoute(readRoute())
       setInitialText(null)
@@ -107,19 +151,32 @@ export default function App() {
   }, [paperId])
 
   const navigatePaper = (id: string | null) => {
+    if (id && id === paperId) return
     const url = new URL(window.location.href)
-    if (id) url.searchParams.set('p', id)
+    if (id) {
+      url.searchParams.set('p', id)
+      setOpenPapers(tabs => rememberPaper(tabs, id))
+    }
     else url.searchParams.delete('p')
     // 视图模式属于「当前这篇论文」：打开新论文时不能继承上一篇的
     // 原版 PDF / 全文翻译双栏，否则顶栏会带上上一篇的翻译图标。
     url.searchParams.delete('view')
     url.searchParams.delete('full')
-    if (!id) url.hash = ''
+    url.hash = ''
+    url.searchParams.delete('tab')
+    url.searchParams.delete('ask')
     window.history.pushState({}, '', url)
     setPaperId(id)
     setRoute(readRoute())
     setInitialText(null)
     if (id) window.scrollTo(0, 0)
+  }
+
+  const closePaper = (id: string) => {
+    const index = openPapers.findIndex(tab => tab.id === id)
+    const rest = openPapers.filter(tab => tab.id !== id)
+    setOpenPapers(rest)
+    if (paperId === id) navigatePaper(rest[Math.min(index, rest.length - 1)]?.id ?? null)
   }
 
   const goView = (view: Exclude<View, 'project'>) => {
@@ -130,6 +187,7 @@ export default function App() {
     url.searchParams.delete('id')
     url.searchParams.delete('sid')
     url.searchParams.delete('rename')
+    url.searchParams.delete('kind')
     url.hash = ''
     if (view === 'search') {
       url.searchParams.set('v', 'search')
@@ -158,7 +216,7 @@ export default function App() {
 
   const openProject = (
     projectId: string,
-    options?: { rename?: boolean; sessionId?: string; initialText?: string },
+    options?: ProjectOpenOptions & { kind?: ProjectKind },
   ) => {
     const url = new URL(window.location.href)
     url.searchParams.set('view', 'project')
@@ -166,24 +224,44 @@ export default function App() {
     url.searchParams.delete('v')
     url.searchParams.delete('p')
     url.hash = ''
+    const kind = options?.kind ?? projectKinds[projectId] ?? readProjectCache(projectId)?.project?.kind
+    if (kind) {
+      url.searchParams.set('kind', kind)
+      setProjectKinds(prev => prev[projectId] === kind ? prev : { ...prev, [projectId]: kind })
+    } else {
+      url.searchParams.delete('kind')
+    }
     if (options?.sessionId) url.searchParams.set('sid', options.sessionId)
     else url.searchParams.delete('sid')
     if (options?.rename) url.searchParams.set('rename', '1')
     else url.searchParams.delete('rename')
-    window.history.pushState({}, '', url)
+    // A selected row is not a new history entry unless its destination
+    // changes. Back/forward still moves between distinct project sessions.
+    const changed = url.href !== window.location.href
+    if (!changed && options?.initialText === undefined) return
+    if (changed) window.history.pushState({}, '', url)
     setPaperId(null)
     setRoute(readRoute())
     setInitialText(options?.initialText ?? null)
-    window.scrollTo(0, 0)
   }
 
   const selectSession = (sessionId: string | null) => {
     const url = new URL(window.location.href)
     if (sessionId) url.searchParams.set('sid', sessionId)
     else url.searchParams.delete('sid')
+    url.searchParams.delete('rename')
+    if (url.href === window.location.href) return
     window.history.pushState({}, '', url)
     setRoute(readRoute())
     setInitialText(null)
+  }
+
+  const consumeRename = () => {
+    const url = new URL(window.location.href)
+    if (!url.searchParams.has('rename')) return
+    url.searchParams.delete('rename')
+    window.history.replaceState({}, '', url)
+    setRoute(readRoute())
   }
 
   const onNav = (key: NavKey) => {
@@ -197,46 +275,57 @@ export default function App() {
     return <MobileSetupScreen />
   }
 
-  if (paperId) {
-    return <ReaderView key={paperId} paperId={paperId} onBack={() => navigatePaper(null)} />
-  }
-
+  const renderHome = () => {
   if (spike) {
     return <SpikePage />
   }
 
-  if (route.view === 'project' && route.projectId) {
-    return (
-      <ProjectPage
-        key={route.projectId}
-        projectId={route.projectId}
-        sessionId={route.sessionId}
-        initialRename={route.rename}
-        initialText={initialText}
-        onInitialTextConsumed={() => setInitialText(null)}
-        onBack={(kind: ProjectKind) => goView(kind)}
-        onSelectSession={selectSession}
-      />
-    )
-  }
-
-  if (route.view === 'research' || route.view === 'review') {
-    const kind: ProjectKind = route.view
+  if (route.view === 'research' || route.view === 'review' ||
+      (route.view === 'project' && route.projectId)) {
+    const visitingProject = route.view === 'project' && Boolean(route.projectId)
+    const kind: ProjectKind = visitingProject
+      ? knownProjectKind ?? route.projectKind ?? 'research'
+      : route.view === 'review' ? 'review' : 'research'
+    const awaitingKind = visitingProject && !knownProjectKind && !route.projectKind && kindLookupError?.id !== route.projectId
     return (
       <ResearchShell
+        key={kind}
         kind={kind}
         active={kind}
+        activeProjectId={visitingProject ? route.projectId : null}
+        activeSessionId={visitingProject ? route.sessionId : null}
         onNav={onNav}
-        onOpenProject={openProject}
+        onOpenProject={(id, options) => openProject(id, { ...options, kind })}
       >
-        {(projects, start, createProject, openSettings) => (
-          <ResearchHome
-            kind={kind}
-            projects={projects}
-            onStart={start}
-            onCreateProject={createProject}
-            onOpenSettings={openSettings}
-          />
+        {(projects, start, createProject, openSettings, workspace) => (
+          visitingProject && route.projectId ? (
+            awaitingKind ? (
+              <div className="research-project-loading" role="status">正在加载项目…</div>
+            ) : (
+              <ProjectPage
+                key={route.projectId}
+                embedded
+                projectId={route.projectId}
+                sessionId={route.sessionId}
+                initialRename={route.rename}
+                initialText={initialText}
+                onInitialTextConsumed={() => setInitialText(null)}
+                onInitialRenameConsumed={consumeRename}
+                onBack={(kind: ProjectKind) => goView(kind)}
+                onSelectSession={selectSession}
+                workspaceRevision={workspace.revision}
+                onWorkspaceChanged={workspace.onWorkspaceChanged}
+              />
+            )
+          ) : (
+            <ResearchHome
+              kind={kind}
+              projects={projects}
+              onStart={start}
+              onCreateProject={createProject}
+              onOpenSettings={openSettings}
+            />
+          )
         )}
       </ResearchShell>
     )
@@ -267,4 +356,38 @@ export default function App() {
       onNav={onNav}
     />
   )
+  }
+
+  if (!openPapers.length) return renderHome()
+  return (
+    <div className="paper-session">
+      <nav className="paper-session-tabs" aria-label="已打开的论文">
+        <button className="paper-session-home" type="button" aria-label="返回主页" title="返回主页，保留全部论文" aria-current={!paperId ? 'page' : undefined} onClick={() => navigatePaper(null)}>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m3 10 9-7 9 7v10H3z"/><path d="M9 20v-7h6v7"/></svg>
+          <span>主页</span>
+        </button>
+        <div className="paper-session-strip" ref={tabStrip} role="tablist" onWheel={event => {
+          if (Math.abs(event.deltaY) > Math.abs(event.deltaX)) event.currentTarget.scrollLeft += event.deltaY
+        }}>
+          {openPapers.map(tab => (
+            <div key={tab.id} className="paper-session-tab" data-selected={paperId === tab.id}>
+              <button type="button" className="paper-session-select" role="tab" aria-selected={paperId === tab.id} title={tab.title} onClick={() => navigatePaper(tab.id)}>
+                <span>{tab.title}</span>
+              </button>
+              <button type="button" className="paper-session-close" aria-label={'关闭 ' + tab.title} title="关闭论文" onClick={() => closePaper(tab.id)}>×</button>
+            </div>
+          ))}
+        </div>
+      </nav>
+      <div className="paper-session-stage">
+        {!paperId && <div className="paper-session-homeview">{renderHome()}</div>}
+        {openPapers.map(tab => (
+          <section className="paper-session-reader" data-active={paperId === tab.id} aria-hidden={paperId !== tab.id} inert={paperId !== tab.id} key={tab.id}>
+            <ReaderView paperId={tab.id} active={paperId === tab.id} onTitle={namePaper} onBack={() => navigatePaper(null)} />
+          </section>
+        ))}
+      </div>
+    </div>
+  )
+
 }

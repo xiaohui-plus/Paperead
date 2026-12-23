@@ -113,3 +113,44 @@ def test_descriptions_are_cached(
     client.get("/api/notes/catalog/descriptions", params={"paths": paths})
 
     assert calls["count"] == 0
+
+def test_local_description_cache_and_readonly_mirror_are_in_initial_list(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from server.notes_mirror import NotesMirror
+    primary = tmp_path / "source"
+    installed = tmp_path / "installed"
+    path_a = TREE["tree"][0]["path"]
+    path_b = TREE["tree"][1]["path"]
+    (installed / "notes").mkdir(parents=True)
+    (installed / "notes" / "descriptions.json").write_text(json.dumps({path_a: "Public cached description."}), encoding="utf-8")
+    mirror_file = installed / "notes-mirror" / path_b
+    mirror_file.parent.mkdir(parents=True, exist_ok=True)
+    mirror_file.write_text(FRONT, encoding="utf-8")
+    catalog = NotesCatalog(primary, readonly_roots=(installed,))
+    mirror = NotesMirror(primary, readonly_roots=(installed,))
+    monkeypatch.setattr("server.notes_catalog.http_get_text", lambda *a, **k: json.dumps(TREE))
+    catalog._items = catalog._fetch()
+    catalog._state = "ready"
+    catalog._updated_at = __import__("time").time()
+    store = NoteStore(primary)
+    monkeypatch.setattr(notes_api, "http_get_prefix_many", lambda *a, **k: pytest.fail("local descriptions should never call the network"))
+    app = FastAPI()
+    app.include_router(build_router(store, NoteSearch(store, primary / "search.db"), paper_store=None,
+                                    parse_task=lambda pid: None, public=lambda row: row,
+                                    catalog=catalog, mirror=mirror))
+    client = TestClient(app)
+    result = client.get("/api/notes/catalog/field", params={"conference": "CVPR2026", "field": "llm_reasoning"}).json()
+    previews = {row["path"]: row["description"] for row in result["items"]}
+    assert previews[path_a] == "Public cached description."
+    assert previews[path_b] == "一句话摘要：把概念分解成子概念后逐轮审议。"
+    post = client.post("/api/notes/catalog/descriptions", json={"paths": [path_a, path_b]}).json()["descriptions"]
+    assert post == previews
+    assert notes_api._parse_online(path_b, mirror).source_path == path_b[len("docs/"):]
+    # Public mirror and cache are read-only; don't mutate the installed copy.
+    assert json.loads((installed / "notes" / "descriptions.json").read_text(encoding="utf-8")) == {path_a: "Public cached description."}
+
+
+def test_actual_prose_excerpt_only_when_front_matter_has_no_description() -> None:
+    raw = "# Demo\n\n**会议**: CVPR2026\n**代码**: https://example.invalid\n\n## Abstract\n\nAn actual paragraph from the paper note describes the research method and its result."
+    assert notes_api._description_from_text(raw).startswith("An actual paragraph")
+    assert notes_api._description_from_text("404: Not Found") == ""
+    assert notes_api._description_from_text("\ufeff" + FRONT) == "一句话摘要：把概念分解成子概念后逐轮审议。"

@@ -1,12 +1,16 @@
-import { useMemo, type CSSProperties, type RefObject } from 'react'
+import { useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from 'react'
 import type { Paper, ReaderContextItem, ReaderQuoteDraft, ViewMode } from '../types'
 import { isFlowBlock, prepareBlocks } from '../lib/blocks'
 import type { Annotation, ReadingHighlight } from '../lib/library'
-import type { AnnotationActions } from './Annotations'
+import type { AnnotationActions, PdfTool } from './Annotations'
 import { BlockView } from './BlockView'
+import { WordCommentMargin } from './WordCommentMargin'
 
 interface Props {
   paper: Paper
+  reviewMode?: boolean
+  focusAnnotation?: { id: string; at: number } | null
+  tool?: PdfTool | null
   mode: ViewMode
   scale: number
   scrollRef: RefObject<HTMLDivElement | null>
@@ -35,6 +39,9 @@ interface Props {
 
 export function Reader({
   paper,
+  reviewMode = false,
+  focusAnnotation,
+  tool = null,
   mode,
   scale,
   scrollRef,
@@ -54,7 +61,7 @@ export function Reader({
   onOpenHighlight,
 }: Props) {
   const prepared = useMemo(() => prepareBlocks(paper.blocks), [paper.blocks])
-  const flow = prepared.filter((r) => isFlowBlock(r.block))
+  const flow = useMemo(() => prepared.filter((r) => isFlowBlock(r.block)), [prepared])
   const refs = paper.blocks.filter((b) => b.kind === 'reference')
   // 文末/页底的作者简介、通讯方式与声明：与作者信息一样折叠在最后，
   // 默认不占用正文阅读空间。
@@ -72,10 +79,37 @@ export function Reader({
     .filter(Boolean)
     .join(' ')
   const authors = paper.authors || blockAuthors
-
-  return (
-    <div className="main-scroll" ref={scrollRef}>
+  const sourceRef = useRef<HTMLElement>(null)
+  const [stacked, setStacked] = useState(false)
+  const marginItems = useMemo(() => {
+    const blockIds = new Set(flow.map(r => r.block.id))
+    return annotations.filter(item => !item.page && blockIds.has(item.block_id) &&
+      (effectiveMode === 'bilingual' || item.source === effectiveMode || item.pair?.source === effectiveMode))
+      .sort((a,b)=> (paper.blocks.findIndex(block=>block.id===a.block_id) - paper.blocks.findIndex(block=>block.id===b.block_id)) || a.start-b.start)
+  }, [annotations, flow, effectiveMode, paper.blocks])
+  const pageOf = useMemo(() => new Map(paper.blocks.map(b=>[b.id,b.page])), [paper.blocks])
+  useLayoutEffect(() => {
+    if (!reviewMode || !scrollRef.current) return
+    const el = scrollRef.current
+    const measure = () => setStacked(el.clientWidth < 680)
+    measure()
+    const ro = new ResizeObserver(measure)
+    ro.observe(el)
+    return () => ro.disconnect()
+  },[reviewMode,scrollRef])
+  const locate = (item: Annotation) => {
+    const target = sourceRef.current?.querySelector<HTMLElement>('[data-aid="' + CSS.escape(item.id) + '"]:not([data-pair])') ??
+      sourceRef.current?.querySelector<HTMLElement>('[data-aid="' + CSS.escape(item.id) + '"]')
+    if (target) {
+      target.scrollIntoView({block:'center',behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'auto':'smooth'})
+      target.classList.add('word-comment-anchor-flash')
+      window.setTimeout(()=>target.classList.remove('word-comment-anchor-flash'),900)
+    }
+    onOpenAnnotation?.(item)
+  }
+  const document = (
       <article
+        ref={sourceRef}
         className={`reader mode-${effectiveMode}`}
         style={{ '--read-scale': String(scale) } as CSSProperties}
       >
@@ -123,6 +157,7 @@ export function Reader({
           <BlockView
             key={rb.block.id}
             rb={rb}
+            tool={tool}
             mode={effectiveMode}
             terms={terms}
             hasTranslation={hasTranslation && canTranslate && autoTranslate}
@@ -163,6 +198,14 @@ export function Reader({
           </details>
         )}
       </article>
+  )
+  return (
+    <div className={'main-scroll' + (reviewMode ? ' is-comment-review' : '')} ref={scrollRef} data-annot-tool={tool ?? "select"}>
+      {reviewMode ? <div className={'reader-review-layout' + (stacked ? ' is-stacked' : '')}>
+        {document}
+        <WordCommentMargin items={marginItems} stacked={stacked} sourceRef={sourceRef} actions={annotationActions}
+          focusAnnotation={focusAnnotation} pageOf={item=>pageOf.get(item.block_id)} onLocate={locate}/>
+      </div> : document}
     </div>
   )
 }

@@ -33,6 +33,9 @@ import { tourBus } from '../tour/tourBus'
 
 interface Props {
   running: boolean
+  /** Side consultation is read-only and does not change global preferences. */
+  sideChat?: boolean
+  submitting?: boolean
   placeholder?: string
   autoFocus?: boolean
   hint?: string
@@ -112,6 +115,8 @@ function sizeText(size: number): string {
 /** 研究/综述输入框：模式 + 附件 + @ 引用 + / 指令 + 模型 + 圆形发送。 */
 export function Composer({
   running,
+  sideChat = false,
+  submitting = false,
   placeholder,
   autoFocus = false,
   hint,
@@ -130,7 +135,7 @@ export function Composer({
   workspaceName,
   onPickWorkspace,
 }: Props) {
-  const prefs = useRef(loadPrefs())
+  const prefs = useRef(sideChat ? { mode: 'standard' as ResearchMode, permission: 'read-only' as PermissionPreset } : loadPrefs())
   const [mode, setMode] = useState<ResearchMode>(prefs.current.mode)
   const [localPermission, setLocalPermission] = useState<PermissionPreset>(
     prefs.current.permission,
@@ -142,7 +147,7 @@ export function Composer({
   })
   const [confirming, setConfirming] = useState<PermissionPreset | null>(null)
   const appliedFor = useRef<string | null>(null)
-  const currentPermission = permission ?? localPermission
+  const currentPermission = sideChat ? 'read-only' : permission ?? localPermission
   const [draft, setDraft] = useState('')
   const textarea = useRef<HTMLTextAreaElement>(null)
   const fileInput = useRef<HTMLInputElement>(null)
@@ -190,11 +195,11 @@ export function Composer({
   useEffect(() => {
     setModels(listResearchModels())
     setModel(selectedResearchModel())
-    void syncResearchModel()
-  }, [])
+    if (!sideChat) void syncResearchModel()
+  }, [sideChat])
 
   useEffect(() => {
-    if (!sessionId) {
+    if (!sessionId || sideChat) {
       setCommands([])
       return
     }
@@ -210,9 +215,10 @@ export function Composer({
     return () => {
       alive = false
     }
-  }, [sessionId])
+  }, [sessionId, sideChat])
 
   const chooseModel = (next: ModelProfile) => {
+    if (sideChat) return
     setResearchModel(next)
     setModel(next)
     tourBus.emit('composer:model-changed', { model: next.label })
@@ -220,11 +226,12 @@ export function Composer({
 
   const changeMode = (next: ResearchMode) => {
     setMode(next)
-    savePrefs(next, localPermission)
+    if (!sideChat) savePrefs(next, localPermission)
     setMenu(null)
   }
 
   const changePermission = async (next: PermissionPreset) => {
+    if (sideChat) return
     setMenu(null)
     setConfirming(null)
     setLocalPermission(next)
@@ -240,7 +247,7 @@ export function Composer({
   }
 
   useEffect(() => {
-    if (!sessionId || !empty || appliedFor.current === sessionId) return
+    if (sideChat || !sessionId || !empty || appliedFor.current === sessionId) return
     appliedFor.current = sessionId
     if (permission) return
     const pref = prefs.current.permission
@@ -253,10 +260,10 @@ export function Composer({
       .catch(() => {
         // 空会话下发偏好失败不打扰用户，发送后仍可手动切换
       })
-  }, [sessionId, empty, permission, onCommandResult])
+  }, [sessionId, empty, permission, onCommandResult, sideChat])
 
   const addFiles = async (files: File[]) => {
-    if (!projectId || files.length === 0) return
+    if (sideChat || !projectId || files.length === 0) return
     setUploading(true)
     setUploadError('')
     const added: ProjectFile[] = []
@@ -449,6 +456,7 @@ export function Composer({
   }
 
   const submit = () => {
+    if (submitting || (sideChat && running)) return
     const text = draft.trim()
     if (!text) return
     const extras: string[] = []
@@ -529,7 +537,7 @@ export function Composer({
       openMenu('mention', (tail.match(/@([^\s@]*)$/)?.[1] ?? '').trim())
       return
     }
-    if (/(^|\s)\/[a-z0-9_-]*$/.test(tail)) {
+    if (!sideChat && /(^|\s)\/[a-z0-9_-]*$/.test(tail)) {
       openMenu('slash', '')
       return
     }
@@ -546,7 +554,7 @@ export function Composer({
         onDragOver={(event) => {
           if (!projectId) return
           event.preventDefault()
-          setDragging(true)
+          if (!sideChat) setDragging(true)
         }}
         onDragLeave={(event) => {
           if (event.currentTarget.contains(event.relatedTarget as Node)) return
@@ -556,7 +564,7 @@ export function Composer({
           if (!projectId) return
           event.preventDefault()
           setDragging(false)
-          void addFiles(Array.from(event.dataTransfer.files))
+          if (!sideChat) void addFiles(Array.from(event.dataTransfer.files))
         }}
       >
         {(attachments.length > 0 || mentions.length > 0) && (
@@ -619,7 +627,7 @@ export function Composer({
             const files = Array.from(event.clipboardData.files)
             if (files.length > 0 && projectId) {
               event.preventDefault()
-              void addFiles(files)
+              if (!sideChat) void addFiles(files)
             }
           }}
           onKeyDown={onKeyDown}
@@ -698,7 +706,7 @@ export function Composer({
                 </div>
               )}
             </div>
-            {projectId && (
+            {projectId && !sideChat && (
               <>
                 <input
                   ref={fileInput}
@@ -721,6 +729,7 @@ export function Composer({
                 </button>
               </>
             )}
+            {sideChat ? <span className="rc-side-readonly" title="侧边对话只读权限"><IconShield />只读分析</span> : (
             <div className="rc-mode-wrap">
               <button
                 type="button"
@@ -783,6 +792,7 @@ export function Composer({
                 </div>
               )}
             </div>
+            )}
             <button
               type="button"
               className="rc-icon"
@@ -802,6 +812,7 @@ export function Composer({
             >
               <IconAt />
             </button>
+            {!sideChat && <>
             <button
               type="button"
               className="rc-icon"
@@ -825,15 +836,13 @@ export function Composer({
                 <span className="rc-folder-name">{folderLabel}</span>
               </button>
             )}
+            </>}
           </div>
           <div className="rc-right">
             {hintText && <span className="rc-hint">{hintText}</span>}
-            <ModelPicker
-              models={models}
-              current={model}
-              onChoose={chooseModel}
-              onManage={onOpenSettings}
-            />
+            {sideChat ? <span className="rc-side-model" title="沿用项目当前模型">{model?.label || '当前模型'}</span> : (
+              <ModelPicker models={models} current={model} onChoose={chooseModel} onManage={onOpenSettings} />
+            )}
             {running ? (
               <button className="rc-send is-stop" title="停止" onClick={onStop}>
                 <IconStop />
@@ -842,7 +851,7 @@ export function Composer({
               <button
                 className="rc-send"
                 title="发送"
-                disabled={!draft.trim()}
+                disabled={submitting || !draft.trim()}
                 onClick={submit}
               >
                 <IconArrowUp />

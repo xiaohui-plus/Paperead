@@ -5,15 +5,13 @@
  * （旧版随机端口、或固定端口被占用顺延）所有设置都会像「升级后丢了」。数据目录
  * 与端口无关，所以这里把设置整份备份过去，启动时只补本地缺失的键。
  */
-import { apiUrl, hasMobileServer, isMobileShell } from './mobile';
+import { apiFetch, apiUrl, hasMobileServer, isMobileShell } from './mobile';
 
 const STORAGE_KEY = 'paperead.models';
 const PULLED_KEY = 'paperead.models.pulled';
 const SETTINGS_PREFIX = 'paperead.';
 const APP_SETTINGS_API = '/api/settings/app';
 const APP_SETTINGS_LIMIT = 256 * 1024;
-
-let pushTimer: number | null = null;
 
 /** 只用于本机运行状态，换端口后重建即可，不必持久化。 */
 const TRANSIENT_KEYS = new Set([
@@ -29,7 +27,7 @@ function isTransient(key: string): boolean {
 
 /** 模型配置单独走 model-settings.json，避免两份副本互相覆盖。 */
 function isMirrored(key: string): boolean {
-  return key.startsWith(SETTINGS_PREFIX) && key !== STORAGE_KEY && !isTransient(key);
+  return key.startsWith(SETTINGS_PREFIX) && key !== STORAGE_KEY && key !== 'paperead.llm' && !isTransient(key);
 }
 
 /** 失败后重试，避免启动早期服务未就绪时把配置悄悄丢掉。 */
@@ -73,45 +71,47 @@ function readRemote(payload: unknown): Record<string, unknown> | null {
     : null;
 }
 
-/** 桌面端保存设置后调用（同源 PUT），失败不影响本地使用。 */
-export function pushModelSettings(settings: unknown): void {
-  if (isMobileShell()) return;
-  if (typeof window === 'undefined') return;
-  if (pushTimer !== null) window.clearTimeout(pushTimer);
-  pushTimer = window.setTimeout(() => {
-    pushTimer = null;
-    void putSettings('/api/settings/models', JSON.stringify({ settings }));
-  }, 800);
+/** 桌面端等服务确认保存后才缓存返回的引用，输入的新密钥不写入浏览器。 */
+export async function pushModelSettings(settings: unknown): Promise<unknown> {
+  if (isMobileShell()) return settings;
+  const res = await fetch('/api/settings/models', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ settings }),
+  });
+  const data = await res.json().catch(() => null);
+  const saved = readRemote(data);
+  if (!res.ok || !saved) {
+    throw new Error(typeof data?.detail === 'string' ? data.detail : '模型设置保存失败，请检查本地服务');
+  }
+  return saved;
 }
 
 /**
  * 桌面端启动时先恢复一次模型配置。
  *
  * 主窗口是 `http://127.0.0.1:<port>`，旧版本端口随机，localStorage 会跟着换
- * 命名空间；数据目录里的 model-settings.json 才是稳定副本。本地为空时从后端
- * 拉回来，升级 / 换端口后不用重新填 Key。
+ * 命名空间。优先读取数据目录里的配置，只有服务端没有配置时才迁移旧浏览器数据。
  */
 export async function restoreModelSettings(): Promise<boolean> {
   if (isMobileShell()) return false;
   if (typeof window === 'undefined') return false;
   try {
-    const text = localStorage.getItem(STORAGE_KEY);
-    if (text) {
-      try {
-        const parsed = JSON.parse(text) as { models?: unknown };
-        if (Array.isArray(parsed?.models) && parsed.models.length > 0) {
-          // 本地有配置：顺手补一份到数据目录，防止副本缺失后换端口读不到
-          void putSettings('/api/settings/models', JSON.stringify({ settings: parsed }));
-          return false;
-        }
-      } catch {
-        // 坏数据继续走恢复流程
-      }
-    }
-    const response = await fetch(apiUrl('/api/settings/models'));
+    const response = await fetch('/api/settings/models', { cache: 'no-store' });
     if (!response.ok) return false;
-    const remote = readRemote(await response.json());
-    if (!remote) return false;
+    let remote: unknown = readRemote(await response.json());
+    const text = localStorage.getItem(STORAGE_KEY);
+    if (!remote && text) {
+      const parsed = JSON.parse(text);
+      if (!Array.isArray(parsed?.models) || !parsed.models.length) return false;
+      if (parsed.models.some((m: { keyRef?: string; apiKey?: string }) =>
+        m?.keyRef || m?.apiKey?.startsWith('stored:model:'))) {
+        localStorage.removeItem(STORAGE_KEY);
+        return true;
+      }
+      remote = await pushModelSettings(parsed);
+    }
+    if (!remote || text === JSON.stringify(remote)) return false;
     localStorage.setItem(STORAGE_KEY, JSON.stringify(remote));
     return true;
   } catch {
@@ -179,7 +179,7 @@ export async function pullModelSettings(): Promise<boolean> {
     return false;
   }
   try {
-    const response = await fetch(apiUrl('/api/settings/models'));
+    const response = await apiFetch('/api/sync/mobile-models', { cache: 'no-store' });
     if (!response.ok) return false;
     const remote = readRemote(await response.json());
     if (!remote) return false;

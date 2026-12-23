@@ -25,8 +25,18 @@ export function lastAnnotationColor(kind: Kind): AnnotationColor {
 export function rememberAnnotationColor(kind: Kind, color: AnnotationColor): void {
   try {
     localStorage.setItem(keyOf(kind), color)
+    window.dispatchEvent(new Event('paperead:annotation-color'))
   } catch {
     /* 写不进去只影响记忆，不影响当前标注 */
+  }
+}
+
+export function subscribeAnnotationColor(onChange: () => void) {
+  window.addEventListener('paperead:annotation-color', onChange)
+  window.addEventListener('storage', onChange)
+  return () => {
+    window.removeEventListener('paperead:annotation-color', onChange)
+    window.removeEventListener('storage', onChange)
   }
 }
 
@@ -77,5 +87,74 @@ export function rememberEraserPrefs(next: EraserPrefs): void {
     localStorage.setItem(ERASER_SIZE_KEY, String(Math.round(next.size)))
   } catch {
     /* 写不进去只影响记忆，不影响当前橡皮 */
+  }
+}
+
+// Per-tool preferences: text marks retain their independent color, free-drawn tools
+// also persist width, opacity and straight-line mode. No unsupported controls.
+export type PenToolKey = 'highlight' | 'underline' | 'wavy' | 'marker' | 'pen' | 'rect' | 'laser'
+export interface PenPrefs {
+  color: AnnotationColor
+  width: number
+  opacity: number
+  straight: boolean
+}
+const PEN_KEY = 'paperead.penPrefs.'
+const penCache = new Map<PenToolKey, PenPrefs>()
+let penRevision = 0
+const defaultsForPen = (tool: PenToolKey): PenPrefs => ({
+  color: tool === 'rect' || tool === 'laser' ? 'pink' : lastAnnotationColor(tool === 'highlight' || tool === 'marker' ? 'highlight' : 'comment'),
+  width: tool === 'marker' ? 16 : tool === 'pen' ? 2.6 : tool === 'laser' ? 3 : 1.6,
+  opacity: tool === 'marker' ? .38 : tool === 'pen' ? .95 : 1,
+  straight: false,
+})
+export function penPrefs(tool: PenToolKey): PenPrefs {
+  const cached = penCache.get(tool)
+  if (cached) return cached
+  const defaults = defaultsForPen(tool)
+  try {
+    const raw = JSON.parse(localStorage.getItem(PEN_KEY + tool) ?? 'null')
+    if (raw && COLORS.includes(raw.color)) {
+      const item = {
+        color: raw.color as AnnotationColor,
+        width: typeof raw.width === 'number' && Number.isFinite(raw.width) ? Math.min(30, Math.max(1, raw.width)) : defaults.width,
+        opacity: typeof raw.opacity === 'number' && Number.isFinite(raw.opacity) ? Math.min(1, Math.max(.1, raw.opacity)) : defaults.opacity,
+        straight: raw.straight === true,
+      }
+      penCache.set(tool, item)
+      return item
+    }
+  } catch { /* optional preference */ }
+  return defaults
+}
+function broadcastPenChange() {
+  penRevision += 1
+  window.dispatchEvent(new Event('paperead:pen-prefs'))
+}
+export function rememberPenPrefs(tool: PenToolKey, next: PenPrefs) {
+  penCache.set(tool, next)
+  try { localStorage.setItem(PEN_KEY + tool, JSON.stringify(next)) } catch { /* session setting is retained */ }
+  broadcastPenChange()
+}
+export function resetPenPrefs(tool: PenToolKey) {
+  penCache.delete(tool)
+  try { localStorage.removeItem(PEN_KEY + tool) } catch { /* optional preference */ }
+  broadcastPenChange()
+}
+export const penPrefsRevision = () => penRevision
+export function subscribePenPrefs(onChange: () => void) {
+  const onLegacy = () => { penRevision += 1; onChange() }
+  const onStorage = (event: StorageEvent) => {
+    if (event.key && !event.key.startsWith(PEN_KEY) && event.key !== HL_KEY && event.key !== CM_KEY) return
+    penCache.clear()
+    onLegacy()
+  }
+  window.addEventListener('paperead:pen-prefs', onChange)
+  window.addEventListener('paperead:annotation-color', onLegacy)
+  window.addEventListener('storage', onStorage)
+  return () => {
+    window.removeEventListener('paperead:pen-prefs', onChange)
+    window.removeEventListener('paperead:annotation-color', onLegacy)
+    window.removeEventListener('storage', onStorage)
   }
 }

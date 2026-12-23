@@ -1,0 +1,38 @@
+/* A true periodic wave, with matching position/tangent at both tile edges.
+ * The old quadratic Q…T tile reflected the second control point outside its
+ * viewBox, cutting every second half-wave. The decoration now lives below
+ * the selected text box, not as a mask painted across the glyph box. */
+.pdf-annot-layer .pdf-annot-comment.pdf-annot-line-wavy {
+  background: none;
+  -webkit-mask: none;
+  mask: none;
+  border-radius: 0;
+  overflow: visible;
+}
+.pdf-annot-layer .pdf-annot-comment.pdf-annot-line-wavy::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 100%;
+  height: min(3.2px, 23%, var(--wave-room, 100%));
+  background-color: var(--annot-ink, #d4a200);
+  -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='8' height='4' viewBox='0 0 8 4' preserveAspectRatio='none'%3E%3Cpath d='M-4 2 C-2 3.8 -2 3.8 0 2 S2 .2 4 2 S6 3.8 8 2 S10 .2 12 2' stroke='black' stroke-width='1.05' stroke-linecap='round' fill='none'/%3E%3C/svg%3E");
+  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='8' height='4' viewBox='0 0 8 4' preserveAspectRatio='none'%3E%3Cpath d='M-4 2 C-2 3.8 -2 3.8 0 2 S2 .2 4 2 S6 3.8 8 2 S10 .2 12 2' stroke='black' stroke-width='1.05' stroke-linecap='round' fill='none'/%3E%3C/svg%3E");
+  -webkit-mask-repeat: repeat-x;
+  mask-repeat: repeat-x;
+  -webkit-mask-size: 8px 100%;
+  mask-size: 8px 100%;
+  -webkit-mask-position: left top;
+  mask-position: left top;
+  pointer-events: none;
+}
+/* Native decoration follows every wrapped text baseline in streaming/reflow
+ * reading. Keep the hairline thin, with enough offset to clear descenders. */
+.reader .cm.cm-wavy {
+  text-decoration-line: underline;
+  text-decoration-style: wavy;
+  text-decoration-thickness: 1px;
+  text-underline-offset: .24em;
+  text-decoration-skip-ink: none;
+}

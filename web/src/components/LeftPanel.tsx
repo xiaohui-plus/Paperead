@@ -37,6 +37,8 @@ export type TabKey =
 export interface PanelProps {
   paperId: string
   paper: Paper
+  active?: boolean
+  contentReady?: boolean
   outline: Block[]
   points: KeyPoint[]
   activeId: string
@@ -73,8 +75,8 @@ export interface PanelProps {
 }
 
 export const PANEL_TABS: { key: TabKey; label: string; icon: ReactNode }[] = [
+  { key: 'chat', label: '提问', icon: <IconChat /> },
   { key: 'guide', label: '导读', icon: <IconBookOpen /> },
-  { key: 'chat', label: '问答', icon: <IconChat /> },
   { key: 'files', label: '附件', icon: <IconFolder /> },
   { key: 'outline', label: '目录', icon: <IconList /> },
   { key: 'lineage', label: '脉络', icon: <IconKey /> },
@@ -85,7 +87,7 @@ export const PANEL_TABS: { key: TabKey; label: string; icon: ReactNode }[] = [
 
 function initialTab(): TabKey {
   const q = new URLSearchParams(window.location.search).get('tab')
-  return (PANEL_TABS.some((t) => t.key === q) ? q : 'guide') as TabKey
+  return (PANEL_TABS.some((t) => t.key === q) ? q : 'chat') as TabKey
 }
 
 /** 左侧栏与手机端底部面板共用的内容区。 */
@@ -93,6 +95,8 @@ export function PanelBody({
   tab,
   paperId,
   paper,
+  active = true,
+  contentReady = true,
   outline,
   points,
   activeId,
@@ -117,6 +121,8 @@ export function PanelBody({
     return (
       <ChatPanel
         paper={paper}
+        active={active}
+        contentReady={contentReady}
         paperId={paperId}
         onJump={onJump}
         onOpenSettings={() => onOpenSettings('answer')}
@@ -151,7 +157,8 @@ export function PanelBody({
 
   return (
     <div className="tab-body">
-      {tab === 'guide' && (
+      {tab === 'guide' && !contentReady && <div className="guide"><div className="guide-loading"><div className="spinner" />正在准备导读…</div></div>}
+      {tab === 'guide' && contentReady && (
         <GuidePanel
           paperId={paperId}
           onOpenSettings={() => onOpenSettings('answer')}
@@ -200,7 +207,7 @@ export const LeftPanel = memo(function LeftPanel(
         <span className="spark">
           <IconBookOpenText />
         </span>
-        <h2>阅读助手</h2>
+        <h2>智能阅读</h2>
         {props.onCollapse && (
           <button
             type="button"
@@ -231,7 +238,10 @@ export const LeftPanel = memo(function LeftPanel(
         ))}
       </nav>
 
-      <PanelBody {...props} tab={tab} />
+      <div style={{ display: tab === 'chat' ? 'contents' : 'none' }} inert={tab !== 'chat'}>
+        <PanelBody {...props} tab="chat" active={props.active !== false && tab === 'chat'} />
+      </div>
+      {tab !== 'chat' && <PanelBody {...props} tab={tab} />}
     </aside>
   )
 })

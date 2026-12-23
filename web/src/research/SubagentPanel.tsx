@@ -7,6 +7,7 @@ interface Props {
   parentSessionId: string
   open: boolean
   onClose: () => void
+  embedded?: boolean
   /** 选中某个子代理：在主区域打开它的完整会话视图。 */
   onOpenSubagent?: (address: SubagentAddressView) => void
 }
@@ -34,7 +35,7 @@ function itemLabel(item: SessionSubagent): string {
  * 会话在主区域打开（不再在面板里内嵌一个只读小容器）。每层按需
  * listSubagents(id) 懒加载，展开分支可见子代理派生的孙代理。
  */
-export function SubagentPanel({ parentSessionId, open, onClose, onOpenSubagent }: Props) {
+export function SubagentPanel({ parentSessionId, open, onClose, onOpenSubagent, embedded = false }: Props) {
   const [catalogs, setCatalogs] = useState<Record<string, CatalogState>>({})
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set())
 
@@ -97,7 +98,7 @@ export function SubagentPanel({ parentSessionId, open, onClose, onOpenSubagent }
       mode: item.mode,
       label: itemLabel(item),
     })
-    onClose()
+    if (!embedded) onClose()
   }
 
   const renderCatalog = (parentId: string, level: number) => {
@@ -168,14 +169,12 @@ export function SubagentPanel({ parentSessionId, open, onClose, onOpenSubagent }
   const rootCount = catalogs[parentSessionId]?.items.length ?? 0
 
   return (
-    <aside className="subagent-panel" aria-label="子代理">
+    <aside className={`subagent-panel${embedded ? " subagent-panel--embedded" : ""}`} aria-label="子代理">
       <header className="subagent-head">
         <IconBot />
         <strong>子代理</strong>
         <span className="subagent-count">{rootCount}</span>
-        <button type="button" className="subagent-close" onClick={onClose} aria-label="关闭子代理">
-          ×
-        </button>
+        {!embedded && <button type="button" className="subagent-close" onClick={onClose} aria-label="关闭子代理">×</button>}
       </header>
       <div className="subagent-body subagent-body--tree">
         <nav className="subagent-list" role="tree" aria-label="子代理目录">

@@ -179,6 +179,8 @@ export function ChatPanel({
   onJump,
   onOpenSettings,
   settingsVersion = 0,
+  active = true,
+  contentReady = true,
   contextItems = [],
   onRemoveContext,
   onClearContext,
@@ -192,6 +194,8 @@ export function ChatPanel({
   onJump?: (id: string) => void
   onOpenSettings?: () => void
   settingsVersion?: number
+  active?: boolean
+  contentReady?: boolean
   contextItems?: ReaderContextItem[]
   onRemoveContext?: (id: string) => void
   onClearContext?: () => void
@@ -357,11 +361,14 @@ export function ChatPanel({
     stickRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48
   }
 
-  const chooseModel = (id: string) => {
+  const chooseModel = async (id: string) => {
     const next = { ...settings, active: { ...settings.active, answer: id } }
-    saveModelSettings(next)
-    setSettings(next)
-    setPickerOpen(false)
+    try {
+      setSettings(await saveModelSettings(next))
+      setPickerOpen(false)
+    } catch {
+      setUploadError('切换模型失败，请检查本地服务后重试')
+    }
   }
 
   const addFiles = async (files: File[]) => {
@@ -388,6 +395,7 @@ export function ChatPanel({
     contexts: ReaderContextItem[] = contextItems,
     quoteRefs: ReaderQuote[] = quotes,
   ) => {
+    if (!contentReady) { setInput(question); return }
     if (busyRef.current) return
     busyRef.current = true
     setBusy(true)
@@ -693,7 +701,7 @@ export function ChatPanel({
 
   const submit = () => {
     const q = input.trim()
-    if (!q || busyRef.current) return
+    if (!q || busyRef.current || !contentReady) return
     stopVoice()
     setInput('')
     void ask(q)
@@ -702,7 +710,7 @@ export function ChatPanel({
   // 深链 ?ask=xxx 自动提问（也方便分享一个问题）；等历史恢复完再发，避免和恢复互相插队
   const asked = useRef(false)
   useEffect(() => {
-    if (!historyReady || asked.current) return
+    if (!historyReady || asked.current || !active || !contentReady || new URLSearchParams(window.location.search).get('p') !== paperId) return
     const q = new URLSearchParams(window.location.search).get('ask')
     if (!q) return
     asked.current = true
@@ -713,7 +721,7 @@ export function ChatPanel({
     url.searchParams.delete('ask')
     window.history.replaceState({}, '', url)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [historyReady])
+  }, [historyReady, active, contentReady, paperId])
 
   return (
     <div
@@ -1148,9 +1156,9 @@ export function ChatPanel({
               ) : (
                 <button
                   className="send"
-                  disabled={!input.trim()}
+                  disabled={!input.trim() || !contentReady}
                   onClick={submit}
-                  title="发送"
+                  title={contentReady ? "发送" : "阅读助手正在准备，可先输入问题"}
                 >
                   <IconSend />
                 </button>

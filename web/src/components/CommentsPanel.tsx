@@ -2,6 +2,7 @@ import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import type { Paper } from '../types'
 import type { Annotation, AnnotationColor } from '../lib/library'
 import { IconChevron } from './icons'
+import './word-comments.css'
 
 interface Props {
   paper: Paper
@@ -186,8 +187,9 @@ export const CommentsPanel = memo(function CommentsPanel({
                 className={`note-swatch note-${item.kind} note-${item.kind}-${item.color}`}
                 aria-hidden
               />
+              <span className="note-author">{item.kind === 'comment' || item.note.trim() ? '我的批注' : TYPE_LABEL[item.kind]}</span>
               <span>P{page || '?'}</span>
-              <span className="note-type">{TYPE_LABEL[item.kind]}</span>
+              <span className="note-type">{item.kind === 'comment' ? '' : TYPE_LABEL[item.kind]}</span>
               {isPdf && <span className="note-type note-type-quiet">PDF</span>}
               <button
                 className="link-btn note-jump"
@@ -198,6 +200,11 @@ export const CommentsPanel = memo(function CommentsPanel({
                 跳到原文
               </button>
             </div>
+            {collapsible && !expanded && item.note.trim() && (
+              <p className="note-preview" title={item.note.trim()}>
+                {item.note.trim()}
+              </p>
+            )}
             <div className="note-quotes">
               {sides.en && (
                 <p className="note-quote">
@@ -212,11 +219,6 @@ export const CommentsPanel = memo(function CommentsPanel({
                 </p>
               )}
             </div>
-            {collapsible && !expanded && item.note.trim() && (
-              <p className="note-preview" title={item.note.trim()}>
-                {item.note.trim()}
-              </p>
-            )}
             <textarea
               className="note-input"
               defaultValue={item.note}

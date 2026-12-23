@@ -18,6 +18,7 @@ from server.winproc import run_hidden
 
 USER_AGENT = "Paperead/notes (+https://github.com/xiaohui-plus/Paperead)"
 MAX_PDF_BYTES = 100 * 1024 * 1024
+_parallel_supported: bool | None = None
 
 
 def _curl(url: str, timeout: int) -> bytes:
@@ -86,7 +87,7 @@ def http_get_prefix(url: str, limit: int = 8192, timeout: int = 6) -> str:
     """
     try:
         completed = run_hidden(
-            ["curl", "-sL", "--max-time", str(timeout), "-A", USER_AGENT,
+            ["curl", "-fsL", "--max-time", str(timeout), "-A", USER_AGENT,
              "-r", f"0-{limit - 1}", url],
             capture_output=True,
             timeout=timeout + 10,
@@ -116,35 +117,54 @@ def http_get_prefix(url: str, limit: int = 8192, timeout: int = 6) -> str:
     raise RuntimeError("摘要拉取失败")
 
 
+def _prefix_many_fallback(urls: list[str], limit: int, timeout: int) -> list[str]:
+    """For old Windows curl, use a few hidden single requests rather than an
+    unsupported --parallel flag or an unbounded number of subprocesses."""
+    def fetch(url: str) -> str:
+        try:
+            return http_get_prefix(url, limit=limit, timeout=min(timeout, 6))
+        except Exception:
+            return ""
+    with ThreadPoolExecutor(max_workers=min(6, max(1, len(urls)))) as pool:
+        return list(pool.map(fetch, urls))
+
+
 def http_get_prefix_many(
     urls: list[str], limit: int = 8192, timeout: int = 12
 ) -> list[str]:
-    """一次 curl 进程并发取多条文件头。
-
-    摘要按篇各起一个 curl 时，进入一个领域就是几十个控制台进程；这里用
-    ``--parallel`` 把整批压到一个进程里，输出落到独立临时文件后再按顺序读回。
-    """
+    """Parallel curl where supported; bounded fallback on Windows 7.55."""
+    global _parallel_supported
     if not urls:
         return []
+    if _parallel_supported is False:
+        return _prefix_many_fallback(urls, limit, timeout)
 
     try:
         folder = Path(tempfile.mkdtemp(prefix="paperead-prefix-"))
     except OSError:
-        return [http_get_prefix(url, limit=limit, timeout=timeout) for url in urls]
+        return _prefix_many_fallback(urls, limit, timeout)
 
     try:
         files = [folder / f"{index}.part" for index in range(len(urls))]
         command = [
-            "curl", "-sL", "--parallel", "--parallel-max", "24",
+            "curl", "-fsL", "--parallel", "--parallel-max", "24",
             "--max-time", str(timeout), "-A", USER_AGENT,
         ]
         for url, target in zip(urls, files):
             command += ["-r", f"0-{limit - 1}", "-o", str(target), url]
         try:
-            run_hidden(command, capture_output=True, timeout=timeout + 20)
-        except (OSError, subprocess.SubprocessError):
-            return ["" for _ in urls]
-
+            result = run_hidden(command, capture_output=True, timeout=timeout + 20)
+            message = result.stderr.decode("utf-8", "replace").lower()
+            if result.returncode and "parallel" in message and ("unknown" in message or "unrecognized" in message or result.returncode == 2):
+                _parallel_supported = False
+                return _prefix_many_fallback(urls, limit, timeout)
+            if result.returncode == 0:
+                _parallel_supported = True
+        except OSError:
+            return _prefix_many_fallback(urls, limit, timeout)
+        except subprocess.SubprocessError:
+            # A timed-out batch can still have completed some independent files.
+            pass
         out: list[str] = []
         for target in files:
             try:

@@ -353,8 +353,8 @@ def status(refresh: bool = Query(False)) -> dict[str, Any]:
     if cached is not None:
         # 组件刚装好、缓存还写着「未检测到」时补测一次（下载完成 / 应用内安装完成）。
         stale = (
-            (download.get("installed") and not cached.get("pandoc", {}).get("found"))
-            or (tex.get("installed") and not cached.get("engines"))
+            ((download.get("usable") or download.get("installed")) and not cached.get("pandoc", {}).get("found"))
+            or ((tex.get("usable") or tex.get("installed")) and not cached.get("engines"))
             or (
                 (node.get("usable") or node.get("installed"))
                 and not cached.get("node", {}).get("usable")

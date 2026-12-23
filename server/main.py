@@ -2,7 +2,7 @@
 
 为什么需要它：国内厂商的 API 基本都不允许浏览器直连（CORS），
 所以「前端填 Key、直接调模型」这条路走不通，必须有一个本地代理。
-另外密钥只在浏览器 localStorage 里，随请求以 body 传给本服务，服务端不落盘。
+模型设置同步至本地数据目录。DeepSeek 可用环境变量引用，避免在设置中保存密钥。
 
 启动：
     pip install -e ".[server]"
@@ -28,6 +28,7 @@ import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
+from functools import lru_cache
 from pathlib import Path
 from urllib.parse import quote, unquote, urlparse
 
@@ -52,12 +53,13 @@ from fastapi.responses import (
     StreamingResponse,
 )
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, PrivateAttr, model_validator
 from starlette.background import BackgroundTask
 
 from paperead import __version__
 from paperead import llm as llm_mod
-from paperead.env import env
+from paperead.env import env, resolve_model_key
+from server import model_settings
 from paperead.formula import (
     read_cached_latex,
     recognize_equations,
@@ -122,6 +124,7 @@ from server.agent_launcher import AgentLauncher
 from server.ext_api import build_router as build_ext_router
 from server.notes_api import build_router as build_notes_router
 from server.notes_catalog import NotesCatalog
+from server.notes_cache import readonly_notes_roots
 from server.notes_mirror import NotesMirror
 from server.notes_search import NoteSearch
 from server.notes_store import NoteStore
@@ -372,8 +375,9 @@ app.include_router(
 
 # 外部论文笔记：独立存储与独立检索库，不混进文献库和论文检索结果。
 note_store = NoteStore(DATA_DIR)
-notes_catalog = NotesCatalog(DATA_DIR)
-notes_mirror = NotesMirror(DATA_DIR)
+_notes_readonly_roots = readonly_notes_roots(DATA_DIR)
+notes_catalog = NotesCatalog(DATA_DIR, readonly_roots=_notes_readonly_roots)
+notes_mirror = NotesMirror(DATA_DIR, readonly_roots=_notes_readonly_roots)
 app.include_router(
     build_notes_router(
         note_store,
@@ -516,6 +520,17 @@ class LLMConfigIn(BaseModel):
     api_key: str = Field(..., min_length=8)
     model: str = Field(..., min_length=1)
     timeout: float = 120.0
+    _runtime_key: str = PrivateAttr()
+
+    @model_validator(mode="after")
+    def validate_key_reference(self) -> LLMConfigIn:
+        key = model_settings.stored_key(MODEL_SETTINGS_PATH, self.api_key, self.base_url)
+        if not key:
+            raise ValueError("找不到与接口地址匹配的已保存密钥，请重新配置")
+        self._runtime_key = resolve_model_key(key, self.base_url)
+        if not self._runtime_key:
+            raise ValueError("请检查 DEEPSEEK_API_KEY 环境变量及 DeepSeek 官方接口地址")
+        return self
 
 
 class FormulaReq(BaseModel):
@@ -586,7 +601,7 @@ def _to_llm_config(req: LLMConfigIn | None) -> LLMConfig | None:
     if req is None:
         return None
     return LLMConfig(
-        api_key=req.api_key,
+        api_key=req._runtime_key,
         base_url=req.base_url.rstrip("/"),
         model=req.model,
         timeout=req.timeout,
@@ -894,7 +909,7 @@ async def formula(req: FormulaReq) -> dict:
 
     backend = OpenAICompatBackend(
         LLMConfig(
-            api_key=req.config.api_key,
+            api_key=req.config._runtime_key,
             base_url=req.config.base_url.rstrip("/"),
             model=req.config.model,
             timeout=req.config.timeout,
@@ -930,7 +945,7 @@ async def set_vision_config(req: VisionConfigReq) -> dict:
         _vision_config = None
         return {"ok": True, "configured": False}
     _vision_config = LLMConfig(
-        api_key=req.config.api_key,
+        api_key=req.config._runtime_key,
         base_url=req.config.base_url.rstrip("/"),
         model=req.config.model,
         timeout=req.config.timeout,
@@ -973,12 +988,6 @@ def _apply_scholar_key(name: str, value: str | None, fallback: str | None) -> No
         os.environ.pop(name, None)
 
 
-def _mask_key(key: str) -> str:
-    if not key:
-        return ""
-    return f"{key[:4]}••••{key[-4:]}" if len(key) > 8 else "••••"
-
-
 @app.post("/api/config/scholar")
 async def set_scholar_config(req: ScholarConfigReq) -> dict:
     _apply_scholar_key("PAPEREAD_CORE_API_KEY", req.coreApiKey, _CORE_KEY_ENV)
@@ -991,8 +1000,8 @@ async def get_scholar_config() -> dict:
     core = env("PAPEREAD_CORE_API_KEY", "") or ""
     s2 = env("PAPEREAD_S2_API_KEY", "") or ""
     return {
-        "core": {"configured": bool(core), "masked": _mask_key(core)},
-        "s2": {"configured": bool(s2), "masked": _mask_key(s2)},
+        "core": {"configured": bool(core), "environment": bool(_CORE_KEY_ENV)},
+        "s2": {"configured": bool(s2), "environment": bool(_S2_KEY_ENV)},
     }
 
 
@@ -1004,7 +1013,7 @@ async def ping(req: PingReq) -> dict:
 
     backend = OpenAICompatBackend(
         LLMConfig(
-            api_key=req.config.api_key,
+            api_key=req.config._runtime_key,
             base_url=req.config.base_url.rstrip("/"),
             model=req.config.model,
             timeout=min(req.config.timeout, 30),
@@ -1483,6 +1492,23 @@ def _engine_output_dir(paper_id: str, lang: str) -> Path:
 
 
 
+@lru_cache(maxsize=128)
+def _cached_pdf_sha256(path: Path, size: int, mtime_ns: int, ctime_ns: int) -> str:
+    # A changed/replaced file gets a distinct cache key. Page image requests
+    # never need to rehash an unchanged entire PDF.
+    with path.open("rb") as f:
+        h = hashlib.sha256()
+        for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            h.update(chunk)
+        return h.hexdigest()
+
+
+def _pdf_sha256(path: Path) -> str:
+    path = path.resolve()
+    st = path.stat()
+    return _cached_pdf_sha256(path, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+
+
 def _engine_pdf_meta(paper_id: str, lang: str, mode: str = "mono") -> dict | None:
     """BabelDOC 成品 PDF 的登记信息；缺失或语种不符时返回 None。
 
@@ -1502,8 +1528,21 @@ def _engine_pdf_meta(paper_id: str, lang: str, mode: str = "mono") -> dict | Non
     name = str(meta.get("file") or "babeldoc.mono.pdf")
     if mode == "dual" and meta.get("dual_file"):
         name = str(meta["dual_file"])
+    if Path(name).name != name:
+        return None
     path = base / name
     if not path.is_file():
+        return None
+    # New registrations bind the real artifact to the input document. Older
+    # metadata is accepted by its existing block-coverage safeguard.
+    try:
+        if meta.get("source_sha256"):
+            source = store.pdf_path(paper_id)
+            if not source or not source.is_file() or _pdf_sha256(source) != meta["source_sha256"]:
+                return None
+        if meta.get("pdf_sha256") and _pdf_sha256(path) != meta["pdf_sha256"]:
+            return None
+    except OSError:
         return None
     return {**meta, "path": path, "mode": "dual" if name == meta.get("dual_file") else "mono"}
 
@@ -1524,8 +1563,13 @@ def _mark_engine_pdf(paper_id: str, job: dict) -> None:
         "lang": lang,
         "pages": int(job.get("_engine_pages") or 0),
         "built_at": int(time.time()),
+        "native_pdf_verified": bool(job.get("_engine_pdf_verified")),
     }
     try:
+        source = store.pdf_path(paper_id)
+        if source:
+            meta["source_sha256"] = _pdf_sha256(source)
+        meta["pdf_sha256"] = _pdf_sha256(path)
         base.mkdir(parents=True, exist_ok=True)
         (base / "engine.json").write_text(
             json.dumps(meta, ensure_ascii=False), encoding="utf-8"
@@ -1575,11 +1619,16 @@ def _translated_pdf_gate(
     if engine is None:
         return (
             False,
-            "engine_missing",
-            "译文 PDF 需要由全局翻译引擎生成",
+            "pdf_missing" if babeldoc_engine.available(target) else "engine_missing",
+            "译文 PDF 尚未生成，请发起 PDF 翻译或继续上次任务",
             _engine_output_dir(paper_id, target) / "babeldoc.mono.pdf",
         )
     path = engine["path"]
+    # Native Rust output was verified independently against the source PDF.
+    # Reflow extraction may be incomplete or still parsing; don't hide a real
+    # layout PDF for that reason, nor require an installed engine to view it.
+    if engine.get("native_pdf_verified") and engine.get("source_sha256") and engine.get("pdf_sha256"):
+        return True, "", "", path
     blocks = store.read_blocks(paper_id)
     if blocks is None:
         return False, "parsing", "论文还在解析中", path
@@ -1666,6 +1715,11 @@ def _launch_translation_job(
     job["cancel_requested"] = False
     job["resume_available"] = False
     job["finished_at"] = 0
+    job["stage"] = ""
+    job["stage_done"] = 0
+    job["stage_total"] = 0
+    for field in ("_engine_pdf", "_engine_pages", "_engine_pdf_verified"):
+        job.pop(field, None)
     write_translation_job(DATA_DIR, job)
     _remember_job(job)
     task = asyncio.create_task(
@@ -1692,6 +1746,9 @@ def _recover_translation_jobs() -> None:
         if job.get("status") in {"running", "queued"}:
             job["status"] = "paused"
             job["resume_available"] = True
+            job["stage"] = ""
+            job["stage_done"] = 0
+            job["stage_total"] = 0
             job["error"] = {
                 "code": "interrupted",
                 "message": "服务重启，任务已暂停；点击继续即可从断点接着翻译。",
@@ -1802,6 +1859,9 @@ async def resume_translation_job(
         raise HTTPException(status_code=404, detail="翻译任务不存在")
     if job.get("status") not in {"paused", "failed", "cancelled"}:
         raise HTTPException(status_code=409, detail="任务不在可续跑状态")
+    if not babeldoc_engine.available(str(job.get("lang") or "zh-Hans")):
+        raise HTTPException(status_code=409, detail=_ENGINE_MISSING,
+                            headers={"X-Translation-Code": "engine_missing"})
     job["failures"] = []
     job["failed"] = 0
     _launch_translation_job(job, req.config)
@@ -1879,20 +1939,21 @@ async def build_translated_pdf_route(
     manifest = build_manifest(
         blocks, paper_id, target, report=read_report(DATA_DIR, paper_id, target)
     )
+    engine = _engine_pdf_meta(paper_id, target, mode)
+    verified = bool(engine and engine.get("native_pdf_verified") and engine.get("source_sha256") and engine.get("pdf_sha256"))
     allowed, code, message = coverage_guard(manifest)
-    if not allowed:
-        # 0 覆盖时绝不承认「翻译完成」，也不产出仍显示原文的 PDF。
+    if not allowed and not verified:
+        # 0 覆盖且无经过独立验证的成品时不能交付原文。
         raise HTTPException(
             status_code=409,
             detail=message,
             headers={"X-Translation-Code": code},
         )
-    engine = _engine_pdf_meta(paper_id, target, mode)
     if engine is None:
         raise HTTPException(
             status_code=409,
-            detail="译文 PDF 由全局翻译引擎产出，当前还没有成品；请重新发起一次全文翻译。",
-            headers={"X-Translation-Code": "engine_missing"},
+            detail="译文 PDF 当前还没有成品；请发起全文翻译或继续上次任务。",
+            headers={"X-Translation-Code": "pdf_missing" if babeldoc_engine.available(target) else "engine_missing"},
         )
     return {
         "status": (
@@ -2079,14 +2140,14 @@ async def make_guide(paper_id: str, req: GuideReq | None = None) -> dict:
         set_backend(
             OpenAICompatBackend(
                 LLMConfig(
-                    api_key=req.config.api_key,
+                    api_key=req.config._runtime_key,
                     base_url=req.config.base_url.rstrip("/"),
                     model=req.config.model,
                     timeout=req.config.timeout,
                 )
             )
         )
-    elif not env("PAPEREAD_API_KEY"):
+    elif not LLMConfig.from_env().api_key:
         raise HTTPException(status_code=400, detail="未配置模型，无法生成导读")
 
     _guiding.add(paper_id)
@@ -2527,7 +2588,7 @@ async def make_reading_highlights(paper_id: str, req: HighlightsReq) -> dict:
         set_backend(
             OpenAICompatBackend(
                 LLMConfig(
-                    api_key=req.config.api_key,
+                    api_key=req.config._runtime_key,
                     base_url=req.config.base_url.rstrip("/"),
                     model=req.config.model,
                     timeout=req.config.timeout,
@@ -2535,8 +2596,8 @@ async def make_reading_highlights(paper_id: str, req: HighlightsReq) -> dict:
             )
         )
         model = req.config.model
-    elif env("PAPEREAD_API_KEY"):
-        model = env("PAPEREAD_MODEL")
+    elif (defaults := LLMConfig.from_env()).api_key:
+        model = defaults.model
     else:
         raise HTTPException(status_code=400, detail="未配置模型，无法提取阅读重点")
 
@@ -2615,14 +2676,14 @@ async def make_lineage(paper_id: str, req: GuideReq | None = None) -> dict:
         set_backend(
             OpenAICompatBackend(
                 LLMConfig(
-                    api_key=req.config.api_key,
+                    api_key=req.config._runtime_key,
                     base_url=req.config.base_url.rstrip("/"),
                     model=req.config.model,
                     timeout=req.config.timeout,
                 )
             )
         )
-    elif not env("PAPEREAD_API_KEY"):
+    elif not LLMConfig.from_env().api_key:
         raise HTTPException(status_code=400, detail="未配置模型，无法生成脉络")
 
     _lineaging.add(paper_id)
@@ -2688,7 +2749,7 @@ def _apply_llm_config(config: LLMConfigIn | None) -> None:
             set_backend(
                 OpenAICompatBackend(
                     LLMConfig(
-                        api_key=config.api_key,
+                        api_key=config._runtime_key,
                         base_url=config.base_url.rstrip("/"),
                         model=config.model,
                         timeout=config.timeout,
@@ -2697,7 +2758,7 @@ def _apply_llm_config(config: LLMConfigIn | None) -> None:
             )
         except Exception as e:
             raise HTTPException(status_code=400, detail=f"模型配置有误：{e}") from e
-    elif not env("PAPEREAD_API_KEY"):
+    elif not LLMConfig.from_env().api_key:
         raise HTTPException(status_code=400, detail="未配置模型，无法回答")
 
 
@@ -4409,7 +4470,7 @@ async def translate_text_api(req: TranslateTextReq) -> dict:
     lang = _norm_lang(req.target_lang)
     backend = OpenAICompatBackend(
         LLMConfig(
-            api_key=req.config.api_key,
+            api_key=req.config._runtime_key,
             base_url=req.config.base_url.rstrip("/"),
             model=req.config.model,
             timeout=req.config.timeout,
@@ -4557,7 +4618,7 @@ async def translate_stream(paper_id: str, req: TranslateReq) -> StreamingRespons
 
     backend = OpenAICompatBackend(
         LLMConfig(
-            api_key=req.config.api_key,
+            api_key=req.config._runtime_key,
             base_url=req.config.base_url.rstrip("/"),
             model=req.config.model,
             timeout=req.config.timeout,
@@ -4835,7 +4896,7 @@ def _finish_job(
         job["status"] = "failed" if code in FATAL_CODES else "paused"
     elif report.get("status") == "succeeded":
         job["status"] = "succeeded"
-    elif report.get("status") == "failed":
+    elif report.get("status") == "failed" and not job.get("_engine_pdf_verified"):
         job["status"] = "failed"
     else:
         job["status"] = "partial"
@@ -4843,7 +4904,7 @@ def _finish_job(
     job["finished_at"] = int(time.time())
     job["resume_available"] = (
         job["status"] in {"paused", "failed", "cancelled"}
-        and int(report.get("pending") or 0) > 0
+        and (int(report.get("pending") or 0) > 0 or not job.get("_engine_pdf"))
     )
     # 引擎跑过的话，把它的成品 PDF 登记为译文 PDF（按最终 blocks 计算缓存键）。
     _mark_engine_pdf(paper_id, job)
@@ -4895,7 +4956,7 @@ async def _try_engine_translation(
             pass
 
     cfg_payload = {
-        "api_key": cfg.api_key,
+        "api_key": cfg._runtime_key,
         "base_url": cfg.base_url.rstrip("/"),
         "model": cfg.model,
         "lang": lang,
@@ -4915,6 +4976,7 @@ async def _try_engine_translation(
     )
     incremental = (
         bool(target_pages)
+        and _engine_pdf_meta(paper_id, lang) is not None
         and engine_pdf.is_file()
         and page_count > 0
         and len(target_pages) < page_count
@@ -5000,7 +5062,8 @@ async def _try_engine_translation(
     log.info("BabelDOC 映射结果：%s", stats)
     # engine_pdf_only：正文早就译完，这次只要引擎的成品 PDF，映射为空是正常的。
     pdf_only = bool(job.get("engine_pdf_only"))
-    if not mapped and not pdf_only:
+    verified_pdf = bool(saved_pdf and engine_stats.get("native_pdf_verified"))
+    if not mapped and not pdf_only and not verified_pdf:
         job["done"] = base_done
         return False
 
@@ -5031,6 +5094,7 @@ async def _try_engine_translation(
     # 否则后面 LLM 补齐的块会让 PDF 被判定过期。
     if saved_pdf:
         job["_engine_pdf"] = saved_pdf
+        job["_engine_pdf_verified"] = verified_pdf
         job["_engine_pages"] = page_count or len(il.get("page") or [])
     return bool(pending_pages or job.get("_engine_pdf"))
 
@@ -5063,7 +5127,7 @@ async def _run_translation_job(
         set_backend(
             OpenAICompatBackend(
                 LLMConfig(
-                    api_key=cfg.api_key,
+                    api_key=cfg._runtime_key,
                     base_url=cfg.base_url.rstrip("/"),
                     model=cfg.model,
                     timeout=cfg.timeout,
@@ -5087,7 +5151,8 @@ async def _run_translation_job(
             job["skipped"] = manifest["skipped"]
             _flush_job(paper_id, job, all_blocks)
             if not targets:
-                if job.get("engine_pdf_only"):
+                if job.get("engine_pdf_only") or _engine_pdf_meta(paper_id, lang) is None:
+                    job["engine_pdf_only"] = True
                     # 正文已有译文、只缺成品 PDF：跑一遍引擎补出成品。
                     if not await _try_engine_translation(
                         paper_id, job, cfg, all_blocks, [], manifest
@@ -6005,24 +6070,27 @@ app.include_router(
 
 # ── 模型配置同步（桌面 → 手机） ──────────────────────────────────────────
 #
-# 手机离开电脑后要能自己调模型翻译/问答，需要拿到同一份服务商配置。
-# 桌面端保存设置时把整个 `paperead.models` 推上来，手机连上后拉取覆盖本地。
-# 密钥因此会落在数据目录里，仅适用于自己的机器/服务器。
+# 桌面读写设置只返回引用，已配对手机显式同步时仍可取得独立调用所需的文件配置。
 
 MODEL_SETTINGS_PATH = DATA_DIR / "model-settings.json"
+_model_settings_lock = threading.Lock()
 
 
 def _read_model_settings() -> dict:
-    try:
-        raw = MODEL_SETTINGS_PATH.read_text(encoding="utf-8")
-        data = json.loads(raw)
-        return data if isinstance(data, dict) else {}
-    except (FileNotFoundError, json.JSONDecodeError, OSError):
-        return {}
+    return model_settings.read_settings(MODEL_SETTINGS_PATH)
 
 
 @app.get("/api/settings/models")
-def get_model_settings() -> dict:
+def get_model_settings(response: Response) -> dict:
+    response.headers["Cache-Control"] = "no-store"
+    return model_settings.public_settings(_read_model_settings())
+
+
+@app.get("/api/sync/mobile-models")
+def sync_mobile_models(request: Request, response: Response) -> dict:
+    if not TOKEN or request.headers.get("x-paperead-token") != TOKEN:
+        raise HTTPException(status_code=403, detail="请先与电脑配对")
+    response.headers["Cache-Control"] = "no-store"
     return _read_model_settings()
 
 
@@ -6031,15 +6099,20 @@ def put_model_settings(payload: dict) -> dict:
     settings = payload.get("settings")
     if not isinstance(settings, dict):
         raise HTTPException(status_code=400, detail="settings 必须是对象")
-    data = {
-        "settings": settings,
-        "updated_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
-    }
-    MODEL_SETTINGS_PATH.parent.mkdir(parents=True, exist_ok=True)
-    tmp = MODEL_SETTINGS_PATH.with_suffix(".tmp")
-    tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
-    os.replace(tmp, MODEL_SETTINGS_PATH)
-    return {"ok": True, "updated_at": data["updated_at"]}
+    with _model_settings_lock:
+        previous = _read_model_settings().get("settings")
+        try:
+            merged = model_settings.merge_settings(
+                settings, previous if isinstance(previous, dict) else {}
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        data = {"settings": merged, "updated_at": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
+        MODEL_SETTINGS_PATH.parent.mkdir(parents=True, exist_ok=True)
+        tmp = MODEL_SETTINGS_PATH.with_suffix(".tmp")
+        tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, MODEL_SETTINGS_PATH)
+    return {"ok": True, **model_settings.public_settings(data)}
 
 
 # ── 插件阅读接口（/api/ext/v1/reading/*） ────────────────────────────────
@@ -6373,6 +6446,7 @@ def relocate_storage_status(job_id: str) -> dict:
 APP_SETTINGS_PATH = DATA_DIR / "app-settings.json"
 APP_SETTINGS_VALUE_LIMIT = 256 * 1024
 APP_SETTINGS_KEY_LIMIT = 200
+_MODEL_SETTING_KEYS = {"paperead.models", "paperead.llm"}
 
 
 @app.get("/api/settings/app")
@@ -6381,7 +6455,12 @@ def get_app_settings() -> dict:
         data = json.loads(APP_SETTINGS_PATH.read_text(encoding="utf-8"))
     except (FileNotFoundError, json.JSONDecodeError, OSError):
         return {}
-    return data if isinstance(data, dict) else {}
+    if not isinstance(data, dict):
+        return {}
+    if isinstance(data.get("settings"), dict):
+        for key in _MODEL_SETTING_KEYS:
+            data["settings"].pop(key, None)
+    return data
 
 
 @app.put("/api/settings/app")
@@ -6393,7 +6472,7 @@ def put_app_settings(payload: dict) -> dict:
     for key, value in settings.items():
         if len(clean) >= APP_SETTINGS_KEY_LIMIT:
             break
-        if not isinstance(key, str) or not key.startswith("paperead."):
+        if not isinstance(key, str) or not key.startswith("paperead.") or key in _MODEL_SETTING_KEYS:
             continue
         if not isinstance(value, str) or len(value) > APP_SETTINGS_VALUE_LIMIT:
             continue

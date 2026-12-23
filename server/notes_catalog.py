@@ -232,8 +232,10 @@ def _items_from_entries(entries: Any) -> list[dict[str, Any]]:
 
 
 class NotesCatalog:
-    def __init__(self, data_dir: Path):
+    def __init__(self, data_dir: Path, readonly_roots: tuple[Path, ...] = ()):
         self.root = Path(data_dir) / "notes"
+        self._readonly_desc_paths = tuple(Path(root) / "notes" / "descriptions.json" for root in readonly_roots)
+        self._readonly_desc: dict[str, str] = {}
         # 从 Gitee 同步下来的会议分卷解压在 notes-mirror/docs：目录优先直接
         # 扫本地文件，国内用户刷新目录不再依赖 GitHub API。
         self.mirror_docs = Path(data_dir) / "notes-mirror" / "docs"
@@ -262,6 +264,16 @@ class NotesCatalog:
     # ── 缓存 ────────────────────────────────────────────
 
     def load(self) -> None:
+        self._readonly_desc.clear()
+        for path in self._readonly_desc_paths:
+            try:
+                loaded = json.loads(path.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    for key, value in loaded.items():
+                        if isinstance(value, str) and value.strip():
+                            self._readonly_desc.setdefault(str(key), value.strip())
+            except (OSError, ValueError):
+                continue
         self._hay.clear()
         self._en_index.clear()
         self._index_ready = False
@@ -519,13 +531,13 @@ class NotesCatalog:
         }
 
     def description_of(self, path: str) -> str:
-        return self._desc.get(path, "")
+        return self._desc.get(path) or self._readonly_desc.get(path, "")
 
     def remember_descriptions(self, mapping: dict[str, str]) -> None:
         fresh = {
             path: text
             for path, text in mapping.items()
-            if text and self._desc.get(path) != text
+            if text and self.description_of(path) != text
         }
         if not fresh:
             return

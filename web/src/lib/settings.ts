@@ -4,8 +4,7 @@
  * - 回答模型（answer）：论文问答、翻译、导读、脉络等所有文字任务。
  * - 识图模型（vision）：论文阅读里的图片理解（公式裁图 → LaTeX）。
  *
- * 两套配置可以指向不同服务商；密钥存在本机 localStorage，保存时同步一份到
- * 数据目录，手机离开电脑后靠它自己调模型（见 settingsSync.ts）。
+ * 桌面端从数据目录恢复模型，前端只缓存密钥引用，手机独立调用时使用本机配置。
  */
 
 import { pushModelSettings } from './settingsSync'
@@ -20,6 +19,8 @@ export interface ModelProfile {
   baseUrl: string
   model: string
   apiKey: string
+  keySource?: 'file' | 'environment'
+  keyConfigured?: boolean
   /** 预设 id，或 'custom' */
   provider: string
   /** 该服务商获取 API Key 的官方页面 */
@@ -618,7 +619,10 @@ function normalizeSettings(raw: unknown): ModelSettings {
       label: String(item.label ?? '').trim() || model,
       baseUrl,
       model,
-      apiKey: String(item.apiKey ?? ''),
+      apiKey: String(item.keyRef || item.apiKey || ''),
+      keySource: item.keySource === 'environment' || item.keySource === 'file'
+        ? item.keySource : undefined,
+      keyConfigured: typeof item.keyConfigured === 'boolean' ? item.keyConfigured : undefined,
       provider: String(item.provider ?? 'custom'),
       keyUrl: item.keyUrl ? String(item.keyUrl) : undefined,
       linkedFrom: item.linkedFrom === 'answer' ? 'answer' : undefined,
@@ -710,20 +714,16 @@ export function loadModelSettings(): ModelSettings {
 
   const migrated = migrateLegacy()
   if (migrated) {
-    saveModelSettings(migrated)
+    void saveModelSettings(migrated).catch(() => undefined)
     return migrated
   }
   return emptySettings()
 }
 
-export function saveModelSettings(settings: ModelSettings): void {
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(settings))
-  } catch {
-    // 配额满或隐私模式：保持内存状态可用，但下次打开会丢配置
-  }
-  // 桌面端顺手推一份到后端，手机连上来就能拿到同样的服务商与密钥
-  pushModelSettings(settings)
+export async function saveModelSettings(settings: ModelSettings): Promise<ModelSettings> {
+  const saved = normalizeSettings(await pushModelSettings(settings))
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(saved))
+  return saved
 }
 
 /** 某个角色当前选中的模型（可能还没填 Key）。 */
@@ -748,6 +748,7 @@ export function isModelReady(model: ModelProfile | null | undefined): boolean {
     model &&
       model.baseUrl.trim() &&
       model.model.trim() &&
+      model.keyConfigured !== false &&
       model.apiKey.trim().length >= 8,
   )
 }
@@ -808,7 +809,8 @@ export function linkVisionToAnswer(
 
   if (existing) {
     const unchanged =
-      existing.apiKey === answer.apiKey &&
+      (existing.apiKey === answer.apiKey ||
+        (existing.apiKey.startsWith('stored:model:') && answer.apiKey.startsWith('stored:model:'))) &&
       existing.label === answer.label &&
       existing.provider === answer.provider &&
       (existing.keyUrl ?? '') === (answer.keyUrl ?? '') &&
@@ -890,10 +892,18 @@ export function toPayload(model: ModelProfile): LLMPayload {
   }
 }
 
-export function maskKey(key: string): string {
-  if (!key) return ''
-  if (key.length <= 10) return '••••'
-  return `${key.slice(0, 4)}••••${key.slice(-4)}`
+export function keyStatus(model: ModelProfile, mobile = false): string {
+  if (!model.apiKey) return '未配置'
+  const env = model.keySource === 'environment' || model.apiKey === 'env:DEEPSEEK_API_KEY'
+  const source = env ? '环境变量' : mobile ? '本机配置' : '配置文件'
+  return `${isModelReady(model) ? '已配置' : '未就绪'} · ${source}`
+}
+
+/** 只在原接口地址上复用密钥。输入框本身始终从空值开始。 */
+export function editedKey(saved: ModelProfile | undefined, baseUrl: string, input: string): string {
+  if (input.trim()) return input.trim()
+  return saved && normalizeBaseUrl(baseUrl) === normalizeBaseUrl(saved.baseUrl)
+    ? saved.apiKey : ''
 }
 
 export function providerName(model: ModelProfile): string {

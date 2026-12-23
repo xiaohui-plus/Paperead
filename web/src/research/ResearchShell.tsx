@@ -9,22 +9,25 @@ import {
   type SessionSummary,
 } from '../lib/researchApi'
 import { tourBus } from '../tour/tourBus'
-import { SidebarProjects } from './SidebarProjects'
+import { SidebarProjects, type ProjectOpenOptions } from './SidebarProjects'
 import { CreateProjectDialog } from './CreateProjectDialog'
 
 interface Props {
   kind: ProjectKind
   active: 'research' | 'review'
+  activeProjectId?: string | null
+  activeSessionId?: string | null
   onNav: (key: NavKey) => void
   onOpenProject: (
     projectId: string,
-    options?: { rename?: boolean; sessionId?: string; initialText?: string },
+    options?: ProjectOpenOptions,
   ) => void
   children: (
     projects: ProjectSummary[],
     start: StartHandler,
     createProject: CreateProjectHandler,
     openSettings: () => void,
+    workspace: { revision: number; onWorkspaceChanged: () => void },
   ) => ReactNode
 }
 
@@ -61,6 +64,8 @@ function isAgentStarting(message: string): boolean {
 export function ResearchShell({
   kind,
   active,
+  activeProjectId = null,
+  activeSessionId = null,
   onNav,
   onOpenProject,
   children,
@@ -72,6 +77,9 @@ export function ResearchShell({
   const [createOpen, setCreateOpen] = useState(false)
   const [starting, setStarting] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const [refreshVersion, setRefreshVersion] = useState(0)
+  const [workspaceRevision, setWorkspaceRevision] = useState(0)
+  const requestVersion = useRef(0)
 
   const retryTimer = useRef<number | undefined>(undefined)
   const agentRetry = useRef(0)
@@ -82,6 +90,7 @@ export function ResearchShell({
   const load = useCallback(
     async (options?: { silent?: boolean }) => {
       const silent = options?.silent === true
+      const request = ++requestVersion.current
       if (retryTimer.current !== undefined) {
         window.clearTimeout(retryTimer.current)
         retryTimer.current = undefined
@@ -91,10 +100,13 @@ export function ResearchShell({
         setError(null)
       }
       try {
-        setProjects(await researchApi.listProjects(kind))
+        const rows = await researchApi.listProjects(kind)
+        if (request !== requestVersion.current) return
+        setProjects(rows)
         setError(null)
         agentRetry.current = 0
       } catch (loadError) {
+        if (request !== requestVersion.current) return
         const message = errorText(loadError)
         setError(message)
         // agent 还在后台启动时自动退避补拉，用户不必手动点「重试」。
@@ -106,7 +118,7 @@ export function ResearchShell({
           }, delay)
         }
       } finally {
-        if (!silent) setLoading(false)
+        if (request === requestVersion.current) setLoading(false)
       }
     },
     [kind],
@@ -119,6 +131,7 @@ export function ResearchShell({
 
   useEffect(
     () => () => {
+      requestVersion.current += 1
       if (retryTimer.current !== undefined) window.clearTimeout(retryTimer.current)
     },
     [],
@@ -128,6 +141,27 @@ export function ResearchShell({
     if (kind === 'research') tourBus.emit('research:opened')
   }, [kind])
 
+  const treeChanged = useCallback(() => {
+    setRefreshVersion(value => value + 1)
+    void load({ silent: true })
+  }, [load])
+
+  const sidebarMutation = useCallback(() => {
+    setWorkspaceRevision(value => value + 1)
+    treeChanged()
+  }, [treeChanged])
+
+  // Keep running badges fresh while the workspace is open without
+  // replacing the selected session or reloading its transcript.
+  const hasRunning = projects.some(project => project.running)
+  useEffect(() => {
+    if (!activeProjectId && !hasRunning) return
+    const timer = window.setInterval(() => {
+      if (document.visibilityState !== 'hidden') void load({ silent: true })
+    }, 8000)
+    return () => window.clearInterval(timer)
+  }, [activeProjectId, hasRunning, load])
+
   const createProject = async (
     name?: string,
     rootPath?: string,
@@ -136,7 +170,10 @@ export function ResearchShell({
     setError(null)
     try {
       const project = await researchApi.createProject(kind, name, rootPath)
-      setProjects((prev) => [project, ...prev])
+      // An older polling response must not replace a newly created project.
+      requestVersion.current += 1
+      setLoading(false)
+      setProjects((prev) => [project, ...prev.filter(item => item.id !== project.id)])
       return { project, error: '' }
     } catch (createError) {
       const message = errorText(createError)
@@ -156,6 +193,7 @@ export function ResearchShell({
     const result = await createProject(name, rootPath)
     if (!result.project) return { ok: false, error: result.error }
     setCreateOpen(false)
+    treeChanged()
     onOpenProject(result.project.id)
     return { ok: true }
   }
@@ -183,6 +221,7 @@ export function ResearchShell({
         sessionTitle,
       )
       // 首条消息随导航一起带进会话页：只建会话不发消息，用户输入会被丢掉。
+      treeChanged()
       onOpenProject(target, { sessionId: session.id, initialText: text })
     } catch (startError) {
       setError(errorText(startError))
@@ -192,7 +231,7 @@ export function ResearchShell({
   }
 
   return (
-    <div className="library research-shell">
+    <div className="library research-shell workspace-glass">
       <Sidebar
         active={active}
         onNav={onNav}
@@ -201,16 +240,21 @@ export function ResearchShell({
           <SidebarProjects
             kind={kind}
             projects={projects}
+            activeId={activeProjectId}
+            activeSessionId={activeSessionId}
+            refreshVersion={refreshVersion}
             loading={loading}
             error={error}
             creating={creating}
             onCreate={handleCreate}
-            onOpen={(project) => onOpenProject(project.id)}
+            onOpen={(project, options) => onOpenProject(project.id, options)}
             onRetry={() => void load()}
+            onMutation={sidebarMutation}
           />
         }
       />
-      <main className="library-main research-main">
+      <main className={'library-main research-main' + (activeProjectId ? ' research-project-main' : '')}
+        tabIndex={activeProjectId ? undefined : 0} aria-label={kind === 'research' ? '研究工作区' : '综述工作区'}>
         {children(projects, start, async (name, rootPath) => {
           const result = await createProject(name, rootPath)
           return {
@@ -218,7 +262,7 @@ export function ResearchShell({
             project: result.project ?? undefined,
             error: result.error,
           }
-        }, () => setSettingsOpen(true))}
+        }, () => setSettingsOpen(true), { revision: workspaceRevision, onWorkspaceChanged: treeChanged })}
       </main>
       <SettingsDialog open={settingsOpen} onClose={() => setSettingsOpen(false)} />
       <CreateProjectDialog

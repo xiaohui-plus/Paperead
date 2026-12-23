@@ -1,0 +1,647 @@
+/* Translucent workspace materials. The ambient canvas is shared, not a white
+   card per widget. Backdrop blur uses the underlying color field, while the
+   main paper collection stays open and readable. */
+.library.workspace-glass {
+  --workspace-glass: rgb(247 250 255 / .88);
+  --workspace-layer: rgb(255 255 255 / .72);
+  --workspace-soft: rgb(240 246 255 / .55);
+  --workspace-line: rgb(57 85 125 / .075);
+  --workspace-rim: rgb(255 255 255 / .78);
+  --workspace-depth: 0 12px 32px -23px rgb(39 73 129 / .32), 0 2px 6px -4px rgb(39 73 129 / .14);
+  --workspace-edge: inset 0 1px 0 var(--workspace-rim), inset 0 -1px 0 rgb(255 255 255 / .18);
+  --workspace-motion: cubic-bezier(.2, .75, .25, 1);
+  --library-side-w: clamp(194px, 16vw, 246px);
+  background:
+    radial-gradient(ellipse 65% 70% at 7% -13%, #c9ddf6 0%, #e1eaf9aa 39%, transparent 78%),
+    radial-gradient(ellipse 55% 58% at 94% 12%, #dce6f5b0 0%, transparent 75%),
+    radial-gradient(ellipse 52% 70% at 32% 105%, #dddef6a0 0%, transparent 76%),
+    linear-gradient(143deg, #eff3fa 12%, #f8f9fc 58%, #eef3fa);
+}
+
+@supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .library.workspace-glass {
+    --workspace-glass: rgb(255 255 255 / .24);
+    --workspace-layer: rgb(255 255 255 / .32);
+  }
+}
+
+html[data-sidebar='collapsed'] .library.workspace-glass { --library-side-w: 64px; }
+
+/* A distinct frosted navigation plane, joined to the canvas by a narrow
+   optical seam and a very soft cast shadow rather than a boxed card. */
+.workspace-glass .library-side {
+  position: relative;
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  background: linear-gradient(100deg, rgb(255 255 255 / .55), rgb(255 255 255 / .34) 62%, rgb(243 248 255 / .30));
+  box-shadow: 8px 0 25px -23px rgb(31 73 133 / .48), inset -1px 0 0 rgb(255 255 255 / .38);
+  -webkit-backdrop-filter: blur(28px) saturate(135%);
+  backdrop-filter: blur(28px) saturate(135%);
+  padding: 20px 11px 14px;
+}
+.workspace-glass .library-side::after {
+  content: '';
+  position: absolute;
+  pointer-events: none;
+  inset: 2% 0 2% auto;
+  width: 1px;
+  background: linear-gradient(transparent, rgb(61 98 154 / .17) 19%, rgb(77 113 166 / .12) 68%, transparent);
+}
+.workspace-glass .library-side[data-collapsed='true'] { padding: 20px 5px 14px; }
+.workspace-glass .library-brand { padding: 4px 8px 18px; }
+.workspace-glass .library-side[data-collapsed='true'] .library-brand { padding-inline: 0; }
+.workspace-glass .library-nav { gap: 4px; }
+.workspace-glass .library-nav-item {
+  border-radius: 13px;
+  border: 0;
+  color: #4a596b;
+  background-color: transparent;
+  transition: background-color .28s var(--workspace-motion), color .22s ease, box-shadow .28s var(--workspace-motion), transform .20s var(--workspace-motion);
+}
+.workspace-glass .library-nav-item[data-active='true'] {
+  background: linear-gradient(128deg, rgb(255 255 255 / .68), rgb(255 255 255 / .16) 72%), rgb(122 175 231 / .15);
+  box-shadow: var(--workspace-edge), 0 6px 18px -13px rgb(57 97 151 / .58);
+  color: var(--blue-ink);
+}
+.workspace-glass .library-nav-item:hover:not(:disabled):not([data-active='true']) {
+  background-color: rgb(255 255 255 / .34);
+  color: var(--blue-ink);
+}
+.workspace-glass .library-nav-item:active { transform: scale(.985); }
+.workspace-glass .library-nav-item em { background-color: transparent; color: #71859f; }
+.workspace-glass .library-settings, .workspace-glass .library-collapse { border-radius: 13px; }
+.workspace-glass .folder-item, .workspace-glass .folders-item { border-radius: 12px; }
+.workspace-glass .library-main {
+  min-width: 0;
+  padding: 28px clamp(20px, 3.5vw, 48px) 65px;
+  background: transparent;
+}
+.workspace-glass .library-main[data-drop=true] {
+  background-color: rgb(95 163 239 / .045);
+  box-shadow: inset 0 0 0 2px rgb(109 168 239 / .35);
+}
+.workspace-glass .library-head { align-items: center; margin-bottom: 18px; }
+.workspace-glass .library-head h1 {
+  font-size: clamp(22px, 2.4vw, 30px);
+  line-height: 1.22;
+  letter-spacing: -.045em;
+  color: #172a42;
+}
+.workspace-glass .workspace-library-heading { min-width:0; }
+.workspace-library-heading h1 { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.workspace-library-heading p { font-size: 11.5px; color: #65778e; margin: 6px 0 0; }
+.workspace-glass .library-head-actions { align-items:center; flex: 0 0 auto; }
+.workspace-glass :is(.library-head-actions,.scholar-head,.scholar-daily-head) .btn {
+  border-radius: 99px;
+  min-height: 34px;
+  padding-inline: 13px;
+  white-space: nowrap;
+  transition: color .20s ease, background-color .24s var(--workspace-motion), box-shadow .24s var(--workspace-motion), transform .2s var(--workspace-motion);
+}
+.workspace-glass :is(.library-head-actions,.scholar-head,.scholar-daily-head) .btn.ghost {
+  border: 0;
+  background-color: var(--workspace-layer);
+  box-shadow: var(--workspace-edge), var(--workspace-depth);
+  -webkit-backdrop-filter: blur(18px) saturate(155%);
+  backdrop-filter: blur(18px) saturate(155%);
+}
+.workspace-glass :is(.library-head-actions,.scholar-head,.scholar-daily-head) .btn.ghost:hover:not(:disabled) {
+  background-color: rgb(255 255 255 / .55);
+}
+.workspace-glass .library-head-actions .btn.primary {
+  border: 0;
+  background: linear-gradient(145deg, #367cc1, #1a5797);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / .3), 0 7px 17px -9px rgb(29 91 164 / .5);
+}
+.workspace-glass .library-head-actions .btn:active:not(:disabled) { transform: scale(.97); }
+
+.workspace-glass :is(.library-nav-item,.paper-card,.library-search input):focus-visible {
+  outline: 2px solid #5688bd;
+  outline-offset: 2px;
+}
+
+/* Search and actions share a single optical body. No capsules within
+   capsules, only unobtrusive per-control hover states. */
+.workspace-library-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 6px;
+  margin-bottom: 18px;
+  border-radius: 22px;
+  background: linear-gradient(130deg, rgb(255 255 255 / .38), rgb(255 255 255 / .04) 70%), var(--workspace-glass);
+  box-shadow: var(--workspace-edge), var(--workspace-depth);
+  -webkit-backdrop-filter: blur(18px) saturate(145%);
+  backdrop-filter: blur(18px) saturate(145%);
+}
+.workspace-glass :is(.library-search,.scholar-search,.notes-search) {
+  border-radius: 99px;
+  background: var(--workspace-glass);
+  border: 0;
+  box-shadow: var(--workspace-edge), var(--workspace-depth);
+  -webkit-backdrop-filter: blur(18px) saturate(145%);
+  backdrop-filter: blur(18px) saturate(145%);
+  transition: background-color .24s var(--workspace-motion), box-shadow .22s var(--workspace-motion);
+}
+.workspace-glass :is(.library-search,.scholar-search,.notes-search):focus-within {
+  background-color: rgb(255 255 255 / .53);
+  box-shadow: inset 0 0 0 1px rgb(72 132 207 / .19), 0 0 0 3px rgb(71 128 207 / .09);
+}
+.workspace-glass .workspace-library-controls .library-search {
+  flex: 1 1 215px;
+  margin-bottom: 0;
+  min-width: 0;
+  background-color: transparent;
+  box-shadow: none;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+.workspace-glass .workspace-library-controls .library-search:focus-within {
+  background-color: rgb(255 255 255 / .30);
+  box-shadow: inset 0 0 0 1px rgb(90 143 207 / .14);
+}
+.workspace-glass .library-search > svg { width: 17px; height: 17px; color: #72879e; flex: none; }
+.workspace-glass .library-search input { min-width: 0; }
+.workspace-glass .workspace-library-controls .library-toolbar {
+  flex: 0 1 auto;
+  margin-bottom: 0;
+  gap: 3px;
+}
+.workspace-glass .workspace-library-controls .tool {
+  border-radius: 99px;
+  background-color: transparent;
+  border: 0;
+  transition: background-color .2s ease, color .2s ease;
+}
+.workspace-glass .workspace-library-controls .tool:hover {
+  background-color: rgb(255 255 255 / .36);
+}
+.workspace-glass .workspace-library-controls .view-toggle {
+  padding: 2px;
+  height: 32px;
+  background-color: rgb(97 128 160 / .06);
+}
+.workspace-glass .workspace-library-controls .view-toggle button { border-radius: 99px; width: 29px; }
+.workspace-glass .workspace-library-controls .view-toggle button[data-active=true] {
+  background: linear-gradient(135deg, rgb(255 255 255 / .75), rgb(255 255 255 / .30));
+  box-shadow: var(--workspace-edge), 0 2px 8px -5px rgb(45 85 133 / .5);
+}
+
+/* Documents are paper on a soft shelf. The cover and metadata share the
+   same material, so there is no hard blue/white dividing line. */
+.workspace-glass .paper-grid { grid-template-columns: repeat(auto-fill, minmax(min(100%, 203px), 1fr)); gap: 16px; }
+.workspace-glass .paper-grid.is-list { grid-template-columns: 1fr; gap: 5px; }
+.workspace-glass .paper-card {
+  border-radius: 19px;
+  border: 0;
+  box-shadow: var(--workspace-edge), 0 14px 32px -25px rgb(36 65 113 / .35);
+  background: linear-gradient(180deg, rgb(255 255 255 / .14), rgb(255 255 255 / .49) 76%), var(--workspace-glass);
+  transition: background-color .28s var(--workspace-motion), box-shadow .28s var(--workspace-motion), transform .28s var(--workspace-motion);
+}
+.workspace-glass .paper-card:not(.is-list) .paper-cover {
+  height: clamp(132px, 14vw, 176px);
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  background: radial-gradient(ellipse at 50% 20%, rgb(255 255 255 / .34), rgb(225 235 250 / .30) 50%, transparent 86%);
+  border: 0;
+  padding: 12px;
+}
+.workspace-glass .paper-card.is-list { background: rgb(255 255 255 / .19); box-shadow: none; }
+.workspace-glass .paper-card.is-list .paper-cover { background: transparent; }
+.workspace-glass .paper-card .paper-cover img {
+  display: block;
+  width: auto;
+  max-width: 100%;
+  min-width: 0;
+  height: 100%;
+  max-height: 100%;
+  min-height: 0;
+  object-fit: contain;
+  border-radius: 3px;
+  box-shadow: 0 10px 26px -12px rgb(31 56 94 / .56), 0 1px 3px rgb(45 68 101 / .11);
+}
+.workspace-glass .paper-card .cover-fallback {
+  border: 0;
+  background: linear-gradient(145deg, #fff, #f4f7fb);
+  box-shadow: 0 7px 19px -10px rgb(51 82 126 / .44);
+}
+.workspace-glass .paper-card:not(.is-list) .paper-body { padding: 10px 13px 33px; }
+.workspace-glass .paper-card .paper-body h3 { line-height: 1.4; }
+.workspace-glass .paper-card .paper-meta { color: #63758c; }
+.workspace-glass .paper-card:hover:not([data-dragging=true]) {
+  background-color: rgb(255 255 255 / .27);
+  box-shadow: var(--workspace-edge), 0 16px 29px -19px rgb(28 64 112 / .42);
+  transform: translateY(-2px);
+}
+.workspace-glass .paper-card .paper-actions {
+  border: 0;
+  border-radius: 99px;
+  background: rgb(255 255 255 / .54);
+  box-shadow: var(--workspace-edge), var(--workspace-depth);
+  -webkit-backdrop-filter: blur(14px) saturate(145%);
+  backdrop-filter: blur(14px) saturate(145%);
+}
+.workspace-glass .paper-card .paper-icon-btn { border-radius: 50%; }
+.workspace-glass .paper-card.add-card {
+  background: rgb(255 255 255 / .13);
+  border: 0;
+  box-shadow: inset 0 0 0 1px rgb(97 135 185 / .09);
+}
+.workspace-glass .paper-card.add-card:hover { background-color: rgb(255 255 255 / .38); }
+.workspace-glass .dropzone, .workspace-glass .folder-empty {
+  border: 0;
+  border-radius: 24px;
+  background: var(--workspace-glass);
+  box-shadow: var(--workspace-edge), var(--workspace-depth);
+  -webkit-backdrop-filter: blur(18px) saturate(145%);
+  backdrop-filter: blur(18px) saturate(145%);
+}
+
+/* Learning surfaces: lightweight document rows with no card-on-card
+   construction; keep glass on actual control groups and floating drawers. */
+.workspace-glass .scholar-head { margin-bottom: 15px; }
+.workspace-glass .scholar-sources {
+  width: fit-content;
+  max-width: 100%;
+  padding: 4px;
+  gap: 3px;
+  border: 0;
+  border-radius: 16px;
+  background: var(--workspace-glass);
+  box-shadow: var(--workspace-edge), var(--workspace-depth);
+  -webkit-backdrop-filter: blur(17px) saturate(140%);
+  backdrop-filter: blur(17px) saturate(140%);
+}
+.workspace-glass .scholar-sources button {
+  border: 0;
+  border-radius: 12px;
+  background-color: transparent;
+  transition: background-color .24s var(--workspace-motion), color .24s ease, box-shadow .24s var(--workspace-motion);
+}
+.workspace-glass .scholar-sources button[data-active=true] {
+  background: linear-gradient(135deg, rgb(255 255 255 / .62), rgb(255 255 255 / .17)), rgb(98 158 219 / .13);
+  box-shadow: var(--workspace-edge), 0 3px 8px -6px rgb(44 84 134 / .5);
+}
+.workspace-glass .scholar-search .btn { border-radius: 99px; }
+.workspace-glass :is(.scholar-item,.notes-paper) {
+  border: 0;
+  border-bottom: 1px solid var(--workspace-line);
+  border-radius: 12px;
+  padding: 14px 13px;
+  background: transparent;
+  box-shadow: none;
+  margin-bottom: 5px;
+  transition: background-color .23s var(--workspace-motion);
+}
+.workspace-glass :is(.scholar-item,.notes-paper):hover { background-color: rgb(255 255 255 / .35); }
+.workspace-glass .scholar-daily-grid { gap: 4px 12px; }
+.workspace-glass .scholar-daily-head { padding-bottom: 9px; margin-bottom: 8px; }
+.workspace-glass .notes-nav, .workspace-glass .notes-conferences {
+  padding: 11px;
+  border: 0;
+  border-radius: 18px;
+  background: linear-gradient(145deg, rgb(255 255 255 / .35), transparent), var(--workspace-glass);
+  box-shadow: var(--workspace-edge), var(--workspace-depth);
+  -webkit-backdrop-filter: blur(22px) saturate(145%);
+  backdrop-filter: blur(22px) saturate(145%);
+}
+.workspace-glass :is(.notes-nav-item,.notes-conferences-item,.notes-icon-btn) { border-radius: 12px; }
+.workspace-glass .notes-field-head { padding: 5px 0; }
+.workspace-glass .notes-reading .notes-detail { max-width: 960px; margin-inline: auto; }
+/* Both research and review homes use one real scroll container. Do not
+   center an unbounded flex column or give the content a second viewport's
+   height; either can put examples outside the reachable scrolling area. */
+.library.research-shell.workspace-glass {
+  grid-template-rows: minmax(0, 1fr);
+  min-height: 0;
+}
+.paper-session-homeview > .research-shell.workspace-glass {
+  height: 100%;
+}
+.workspace-glass.research-shell .research-main {
+  display: block;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  scrollbar-gutter: stable;
+  padding: clamp(18px, 3.5vh, 36px) clamp(22px, 5vw, 72px) max(26px, env(safe-area-inset-bottom));
+}
+.workspace-glass .research-home {
+  min-height: 0;
+  min-width: 0;
+  display: block;
+}
+.workspace-glass .research-center {
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-start;
+  flex: none;
+  min-height: 0;
+  padding: 0;
+}
+.workspace-glass .research-center > * { flex: 0 0 auto; }
+.workspace-glass .research-home .rh-hero { margin: 0 0 clamp(14px, 2.1vh, 22px); }
+.workspace-glass .research-home .rh-title { letter-spacing: -.055em; color: #233653; }
+.workspace-glass .research-home .rc-box {
+  border-color: rgb(255 255 255 / .7);
+  background: linear-gradient(140deg, rgb(255 255 255 / .52), rgb(255 255 255 / .20)), var(--workspace-glass);
+  box-shadow: var(--workspace-edge), var(--workspace-depth);
+  border-radius: 18px;
+  -webkit-backdrop-filter: blur(18px) saturate(145%);
+  backdrop-filter: blur(18px) saturate(145%);
+}
+/* A compact empty composer exposes the examples earlier and expands as
+   text is entered or an example fills it, without hiding the action row. */
+.workspace-glass .research-home .rc-home textarea {
+  min-height: 54px;
+  max-height: 180px;
+  field-sizing: content;
+}
+.workspace-glass .research-home .rc-box:focus-within {
+  box-shadow: var(--workspace-edge), 0 0 0 2px rgb(71 128 207 / .15), var(--workspace-depth);
+}
+.workspace-glass .research-home .rh-examples {
+  margin-top: 14px;
+  padding: 12px 16px 10px;
+  min-width: 0;
+  border: 0;
+  background: linear-gradient(145deg, rgb(255 255 255 / .32), transparent), var(--workspace-glass);
+  border-radius: 22px;
+  box-shadow: var(--workspace-edge), var(--workspace-depth);
+  -webkit-backdrop-filter: blur(18px) saturate(135%);
+  backdrop-filter: blur(18px) saturate(135%);
+}
+.workspace-glass .research-home .rh-examples-list { min-width: 0; }
+.workspace-glass .research-home .rh-example {
+  border-top-color: var(--workspace-line);
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 10px;
+  padding: 9px 6px;
+  border-radius: 8px;
+  transition: background-color .2s ease, color .2s ease;
+}
+.workspace-glass .research-home .rh-example-text {
+  display: block;
+  min-width: 0;
+  overflow: visible;
+  overflow-wrap: anywhere;
+  -webkit-line-clamp: unset;
+  color: #596a80;
+  line-height: 1.55;
+}
+.workspace-glass .research-home .rh-example:hover { background-color: rgb(255 255 255 / .30); }
+.workspace-glass .research-home .rh-example:focus-visible {
+  outline: 2px solid #749dcc;
+  outline-offset: -2px;
+}
+
+@media (max-width: 900px) {
+  .workspace-glass .library-side {
+    margin: 0;
+    padding: 7px 10px;
+    border-radius: 0;
+    background: linear-gradient(180deg, rgb(255 255 255 / .44), transparent);
+  }
+  .workspace-glass .library-side {
+    box-shadow: 0 6px 17px -15px rgb(31 73 133 / .5), inset 0 -1px 0 rgb(77 113 166 / .12);
+  }
+  .workspace-glass .library-side::after { display: none; }
+  .library.research-shell.workspace-glass { grid-template-rows: auto minmax(0, 1fr); }
+  .workspace-glass.research-shell .research-main {
+    padding: 16px 14px max(24px, env(safe-area-inset-bottom));
+  }
+  .workspace-glass .library-side .library-brand { padding: 0; }
+  .workspace-glass .library-main { padding: 16px 13px calc(35px + env(safe-area-inset-bottom)); }
+  .workspace-glass .library-head { align-items: flex-start; }
+  .workspace-glass .library-head-actions { width: 100%; }
+  .workspace-glass .paper-grid { grid-template-columns: repeat(auto-fill, minmax(min(100%, 195px), 1fr)); gap: 10px; }
+  .workspace-glass .paper-grid.is-list { grid-template-columns: 1fr; }
+}
+@media (max-width: 520px) {
+  .workspace-library-controls { border-radius: 21px; gap: 5px; }
+  .workspace-glass .workspace-library-controls .library-toolbar { width:100%; }
+  .workspace-glass .paper-grid { grid-template-columns: 1fr; }
+  .workspace-glass .scholar-sources { width: 100%; }
+  .workspace-glass .paper-card:not(.is-list) .paper-cover { height: 160px; }
+  .workspace-glass .research-home .rh-examples { padding: 10px 11px 8px; }
+  .workspace-glass .research-home .rh-example {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2px;
+    padding: 9px 4px;
+  }
+}
+@media (max-height: 680px) {
+  .workspace-glass.research-shell .research-main { padding-top: 16px; }
+  .workspace-glass .research-home .rh-hero { margin-bottom: 12px; }
+  .workspace-glass .research-home .rh-examples { margin-top: 12px; }
+}
+@media (hover: hover) and (pointer: fine) {
+}
+@media (prefers-reduced-motion: reduce) {
+  .workspace-glass :is(.library-nav-item,.paper-card,.paper-actions,.library-search,.scholar-search,.notes-paper,.scholar-item,.rh-example) { transition: none; }
+  .workspace-glass :is(.paper-card,.library-nav-item):is(:hover,:active) { transform: none; }
+}
+@media (prefers-reduced-transparency: reduce) {
+  .library.workspace-glass { --workspace-glass: #f8faff; --workspace-layer: white; background: #f2f5fa; }
+  .workspace-glass :is(.library-side,.paper-actions,.notes-nav,.notes-conferences) { background: #f8faff; }
+  .workspace-glass :is(.library-side,.paper-actions,.notes-nav,.notes-conferences,.workspace-library-controls,.scholar-search,.scholar-sources,.notes-search,.rh-examples) {
+    -webkit-backdrop-filter: none; backdrop-filter: none;
+  }
+}
+
+/* Notes browse: preserve the primary navigation edge, use a compact
+   adjacent directory, and devote remaining width to the paper descriptions. */
+.library.workspace-glass.workspace-notes:has(.notes-field) {
+  --library-side-w: clamp(150px, 14vw, 205px);
+}
+html[data-sidebar='collapsed'] .library.workspace-glass.workspace-notes {
+  --library-side-w: 64px;
+}
+.workspace-notes .library-main:has(.notes-field) {
+  min-height: 0;
+  min-width: 0;
+  padding: 13px 14px 35px 8px;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+.workspace-notes .notes-field {
+  grid-template-columns: clamp(150px, 14vw, 190px) minmax(0, 1fr);
+  width: 100%;
+  justify-content: stretch;
+  gap: 12px;
+  align-items: start;
+}
+.workspace-notes .notes-field-main {
+  min-width: 0;
+  max-width: none;
+}
+.workspace-notes .notes-field-head {
+  min-width: 0;
+  gap: 7px;
+  margin-bottom: 7px;
+}
+.workspace-notes .notes-field-title h1 {
+  font-size: clamp(18px, 2vw, 24px);
+  overflow-wrap: anywhere;
+}
+.workspace-notes .notes-field-actions { gap: 3px; }
+.workspace-notes .notes-field .notes-nav {
+  display: block;
+  position: sticky;
+  top: 0;
+  width: auto;
+  max-height: calc(var(--app-h) - 30px);
+  min-width: 0;
+  padding: 8px 6px;
+  border-radius: 13px;
+}
+.workspace-notes .notes-field .notes-conferences { display: none; }
+.workspace-notes .notes-nav-back {
+  margin: 0 0 7px;
+  padding: 7px 8px;
+  border: 0;
+  background-color: rgb(255 255 255 / .28);
+  font-size: 12px;
+  border-radius: 10px;
+}
+.workspace-notes .notes-nav-group { margin-bottom: 9px; }
+.workspace-notes .notes-nav-group h4 { padding: 0 6px; margin-bottom: 2px; }
+.workspace-notes :is(.notes-nav-item,.notes-conferences-item) {
+  gap: 4px;
+  padding: 5px 6px;
+  border-radius: 8px;
+  font-size: 12px;
+}
+.workspace-notes .notes-nav-item span { min-width: 0; overflow-wrap: anywhere; }
+.workspace-notes .notes-nav-item em { flex: none; }
+.workspace-notes .notes-nav-toggle { display: none; }
+.workspace-notes .notes-conferences-toggle { display: inline-flex; }
+.workspace-notes .notes-across-inline { display: flex; }
+.workspace-notes .notes-field .notes-drawer-mask { display: none; }
+.workspace-notes .notes-across, .workspace-notes .notes-themes {
+  gap: 4px 6px;
+  margin: 7px 0;
+}
+.workspace-notes .notes-paper-list { margin-top: 4px; }
+.workspace-notes .notes-paper {
+  padding: 10px 9px;
+  margin-bottom: 2px;
+  border-radius: 9px;
+}
+.workspace-notes .notes-paper-title {
+  gap: 6px;
+  font-size: 14px;
+  line-height: 1.42;
+}
+.workspace-notes .notes-paper-title > span {
+  overflow-wrap: anywhere;
+}
+.workspace-notes .notes-paper-title .notes-paper-tag {
+  max-width: 38%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.workspace-notes .notes-paper .notes-paper-preview {
+  margin: 4px 0 0 19px;
+  line-height: 1.55;
+  font-size: 12.8px;
+  color: #54657c;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.workspace-notes .notes-paper:last-child { border-bottom-color: transparent; }
+@media (min-width: 1480px) {
+  .workspace-notes .notes-field {
+    grid-template-columns: clamp(150px, 13vw, 190px) minmax(0, 1fr) clamp(128px, 11vw, 154px);
+  }
+  .workspace-notes .notes-field .notes-conferences {
+    display: block;
+    position: sticky;
+    top: 0;
+    width: auto;
+    min-width: 0;
+    max-height: calc(var(--app-h) - 30px);
+    padding: 8px 6px;
+    border-radius: 13px;
+  }
+  .workspace-notes .notes-conferences-toggle,
+  .workspace-notes .notes-across-inline { display: none; }
+}
+@media (max-width: 1479px) {
+  .workspace-notes .notes-field[data-conf-open='true'] .notes-conferences {
+    display: block;
+    position: fixed;
+    z-index: 60;
+    inset: 48px 10px auto auto;
+    width: min(208px, calc(100vw - 20px));
+    max-height: calc(var(--app-h) - 64px);
+    padding: 10px;
+    border: 0;
+    background: rgb(250 252 255 / .91);
+    box-shadow: 0 12px 35px rgb(28 54 92 / .19);
+  }
+  .workspace-notes .notes-field[data-conf-open='true'] .notes-drawer-mask { display: block; }
+}
+@media (max-width: 1050px) {
+  .workspace-notes .notes-field { grid-template-columns: minmax(0, 1fr); }
+  .workspace-notes .notes-field .notes-nav { display: none; }
+  .workspace-notes .notes-nav-toggle { display: inline-flex; }
+  .workspace-notes .notes-field[data-nav-open='true'] .notes-nav {
+    display: block;
+    position: fixed;
+    z-index: 60;
+    inset: 48px auto auto 10px;
+    width: min(250px, calc(100vw - 20px));
+    max-height: calc(var(--app-h) - 64px);
+    padding: 10px;
+    background: rgb(250 252 255 / .91);
+    border: 0;
+    box-shadow: 0 12px 35px rgb(28 54 92 / .19);
+  }
+  .workspace-notes .notes-field[data-nav-open='true'] .notes-drawer-mask { display: block; }
+}
+@media (max-width: 980px) {
+  .library.workspace-glass.workspace-notes:has(.notes-field) { --library-side-w: 64px; }
+}
+@media (max-width: 900px) {
+  .workspace-notes .library-main:has(.notes-field) { padding: 10px 12px 28px; }
+  .workspace-notes:has(.notes-field) .library-side { padding: 6px 9px; }
+  .workspace-notes:has(.notes-field) .library-side .library-brand {
+    gap: 5px;
+    flex-direction: row;
+    padding: 0;
+  }
+  .workspace-notes:has(.notes-field) .library-side .library-nav-item {
+    gap: 6px;
+    padding: 7px 9px;
+    justify-content: flex-start;
+  }
+  /* The base narrow notes rules hide both the label and icon through
+     different media queries. Keep both visible in a horizontally scrolling
+     navigation row, rather than leaving zero-width items. */
+  .library.workspace-glass.workspace-notes:has(.notes-field) .library-side .library-nav-item {
+    width: auto;
+    min-width: 36px;
+    padding: 7px 9px;
+  }
+  .library.workspace-glass.workspace-notes:has(.notes-field) .library-side .library-nav-item span { display: inline; }
+  .library.workspace-glass.workspace-notes:has(.notes-field) .library-side .library-nav-item svg { display: inline-block; flex: none; }
+  .workspace-notes .notes-field[data-nav-open='true'] .notes-nav,
+  .workspace-notes .notes-field[data-conf-open='true'] .notes-conferences { top: 60px; }
+  .workspace-notes .notes-field-title h1 { font-size: 18px; }
+  .workspace-notes .notes-field-head { flex-wrap: wrap; }
+  .workspace-notes .notes-field-actions { margin-left: auto; }
+}
+@media (max-width: 560px) {
+  .workspace-notes .notes-paper-title { display: grid; grid-template-columns: 13px minmax(0, 1fr); }
+  .workspace-notes .notes-paper-title .notes-paper-tag { grid-column: 2; max-width: 100%; margin: 0; padding: 0; }
+  .workspace-notes .notes-paper .notes-paper-preview { -webkit-line-clamp: 4; }
+}

@@ -206,7 +206,7 @@ export function ZoteroSyncDialog({ open, onClose, onSynced }: Props) {
                   onChange={(event) => setApiKey(event.target.value)}
                   placeholder={
                     status?.api_key_masked
-                      ? `已保存 ${status.api_key_masked}，留空则不修改`
+                      ? '已配置 · 本机配置，留空保留原密钥'
                       : '在 zotero.org/settings/keys 创建带写权限的 Key'
                   }
                 />
@@ -279,7 +279,7 @@ export function ZoteroSyncDialog({ open, onClose, onSynced }: Props) {
                       : `用户 ${status?.user_id}`}
                   </strong>
                   <span>
-                    API Key {status?.api_key_masked} · 上次同步{' '}
+                    已配置 · 本机配置 · 上次同步{' '}
                     {syncTime(status?.last_sync ?? 0)}
                   </span>
                 </div>

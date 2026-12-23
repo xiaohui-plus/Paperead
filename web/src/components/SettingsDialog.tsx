@@ -23,11 +23,11 @@ import {
   KIND_LABEL,
   linkVisionToAnswer,
   loadModelSettings,
-  maskKey,
+  editedKey,
+  keyStatus,
   modelSupportsVision,
   newModelId,
   normalizeBaseUrl,
-  presetById,
   presetModel,
   presetsFor,
   PRESETS,
@@ -53,6 +53,7 @@ import { FeedbackPanel } from './FeedbackPanel'
 import { RewardPanel } from './RewardPanel'
 import { PluginSettingsPanel } from './PluginSettingsPanel'
 import { isMobileShell } from '../lib/mobile'
+import { syncResearchModel } from '../lib/researchModel'
 import {
   deleteOffline,
   formatBytes,
@@ -157,28 +158,21 @@ async function postJson(url: string, body: unknown): Promise<any> {
   return data
 }
 
-function draftProfile(editor: EditorState): ModelProfile {
+function draftProfile(editor: EditorState, saved?: ModelProfile): ModelProfile {
   return {
     id: editor.id ?? 'draft',
     kind: editor.kind,
     label: editor.label || editor.model || 'draft',
     baseUrl: normalizeBaseUrl(editor.baseUrl),
     model: editor.model.trim(),
-    apiKey: editor.apiKey.trim(),
+    apiKey: editedKey(saved, editor.baseUrl, editor.apiKey),
+    keyConfigured: editor.apiKey.trim() ? undefined : saved?.keyConfigured,
+    keySource: editor.apiKey.trim() ? undefined : saved?.keySource,
     provider: editor.provider,
     keyUrl: editor.keyUrl,
     createdAt: 0,
     updatedAt: 0,
   }
-}
-
-function providerLabel(editor: EditorState): string {
-  const preset =
-    presetById(editor.provider) ??
-    PRESETS.find(
-      (p) => p.baseUrl === normalizeBaseUrl(editor.baseUrl),
-    )
-  return preset?.provider ?? '服务商官网'
 }
 
 function installButtonText(progress: UpdateProgress | null, android: boolean): string {
@@ -291,7 +285,7 @@ export function SettingsDialog({
     'models' | 'reading' | 'scholar' | 'review' | 'sync' | 'plugins' | 'general' | 'feedback' | 'reward'
   >('models')
   const [editor, setEditor] = useState<EditorState | null>(null)
-  const [showKey, setShowKey] = useState(false)
+  const [saving, setSaving] = useState(false)
   const [test, setTest] = useState<TestState>({ kind: 'idle' })
   const [selections, setSelections] = useState<Record<string, string>>({})
   const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(
@@ -358,7 +352,6 @@ export function SettingsDialog({
     setKind(initialKind)
     setTab('models')
     setEditor(null)
-    setShowKey(false)
     setTest({ kind: 'idle' })
     setSelections({})
     setUpdateError('')
@@ -506,21 +499,32 @@ export function SettingsDialog({
     return presetModel(preset, selectedId)
   }
 
-  const persist = (next: ModelSettings) => {
-    saveModelSettings(next)
+  const persist = async (draft: ModelSettings) => {
+    if (saving) return false
+    setSaving(true)
+    let next: ModelSettings
+    try {
+      next = await saveModelSettings(draft)
+    } catch (error) {
+      setTest({ kind: 'error', message: errorText(error, '模型配置未能保存') })
+      return false
+    } finally {
+      setSaving(false)
+    }
     setSettings(next)
     onSaved?.(next)
+    if (!mobile) void syncResearchModel()
     // 识图配置可能随回答模型一起变了：立即推给本地服务，解析新论文时马上生效
     void syncVisionConfig()
     if (next.models.some((model) => model.kind === 'answer' && isModelReady(model))) {
       tourBus.emit('settings:saved')
     }
+    return true
   }
 
   const switchKind = (nextKind: ModelKind) => {
     setKind(nextKind)
     setEditor(null)
-    setShowKey(false)
     setTest({ kind: 'idle' })
     setSelections({})
   }
@@ -541,11 +545,10 @@ export function SettingsDialog({
       label: existing?.label ?? model.label,
       baseUrl: preset.baseUrl,
       model: model.id,
-      apiKey: existing?.apiKey ?? '',
+      apiKey: '',
       provider: preset.id,
       keyUrl: preset.keyUrl,
     })
-    setShowKey(false)
     setTest({ kind: 'idle' })
   }
 
@@ -558,7 +561,6 @@ export function SettingsDialog({
       apiKey: '',
       provider: 'custom',
     })
-    setShowKey(false)
     setTest({ kind: 'idle' })
   }
 
@@ -570,31 +572,36 @@ export function SettingsDialog({
       label: model.label,
       baseUrl: model.baseUrl,
       model: model.model,
-      apiKey: model.apiKey,
+      apiKey: '',
       provider: model.provider,
       keyUrl: model.keyUrl,
     })
-    setShowKey(false)
     setTest({ kind: 'idle' })
   }
 
   const closeEditor = () => {
     setEditor(null)
-    setShowKey(false)
     setTest({ kind: 'idle' })
   }
 
   const patchEditor = (patch: Partial<EditorState>) => {
-    setEditor((prev) => (prev ? { ...prev, ...patch } : prev))
+    setEditor((prev) => prev ? {
+      ...prev, ...patch,
+      ...(patch.baseUrl !== undefined && normalizeBaseUrl(patch.baseUrl) !== normalizeBaseUrl(prev.baseUrl)
+        ? { apiKey: '' } : {}),
+    } : prev)
+    setTest({ kind: 'idle' })
   }
 
-  const draftReady = editor ? isModelReady(draftProfile(editor)) : false
-  const draftVision = editor ? modelSupportsVision(draftProfile(editor)) : false
+  const original = editor?.id ? settings.models.find((m) => m.id === editor.id) : undefined
+  const sameAddress = original && editor && normalizeBaseUrl(editor.baseUrl) === original.baseUrl
+  const keepKey = Boolean(sameAddress && original?.apiKey)
+  const draft = editor ? draftProfile(editor, original) : null
+  const draftReady = !saving && isModelReady(draft)
+  const draftVision = draft && modelSupportsVision(draft)
 
-  const saveEditor = () => {
-    if (!editor) return
-    const draft = draftProfile(editor)
-    if (!isModelReady(draft)) return
+  const saveEditor = async () => {
+    if (!editor || !draft || !draftReady) return
 
     const now = Date.now()
     const models = [...settings.models]
@@ -714,11 +721,13 @@ export function SettingsDialog({
     // 回答模型如果自带识图能力，保存时同步一份到识图角色；
     // 用户已配过识图模型时只把它列进列表，不改当前选择。
     const saved = models.find((m) => m.id === id)
-    persist(
+    if (saved?.kind === 'vision' && editor.apiKey.trim()) delete saved.linkedFrom
+    const ok = await persist(
       editor.kind === 'answer' && saved
         ? linkVisionToAnswer(next, saved)
         : next,
     )
+    if (!ok) return
     // 「保存并使用」是完成动作：保存成功就退出设置，不把用户留在弹窗里。
     // 需要再配另一类模型时，从顶栏齿轮重新打开即可。
     closeEditor()
@@ -739,7 +748,7 @@ export function SettingsDialog({
   }
 
   const removeModel = (model: ModelProfile) => {
-    if (!window.confirm(`删除「${model.label}」？保存在本机的这份 Key 也会一起删除。`)) {
+    if (!window.confirm(`删除「${model.label}」的本机配置？此操作不会修改环境变量。`)) {
       return
     }
     const models = settings.models.filter((m) => m.id !== model.id)
@@ -818,7 +827,7 @@ export function SettingsDialog({
       : tab === 'reading'
         ? '调整目标译文语种、自动翻译、正文字体、原文/译文字号与默认视图；改动会立即作用到当前打开的论文。'
         : tab === 'scholar'
-          ? '这里配置 Semantic Scholar 与 CORE 的检索密钥；密钥只保存在本机，不会上传到服务器。'
+          ? '配置 Semantic Scholar 和 CORE 的检索密钥。留空保留已保存的密钥。'
           : tab === 'review'
             ? '论文模板决定章节骨架与写作约束；PPT 模板决定汇报幻灯片的版式与配色，做 PPT 时默认套用这里选中的模板。模板不会上传文献或密钥。'
             : tab === 'sync'
@@ -1018,7 +1027,7 @@ export function SettingsDialog({
                     <span>模型名</span>
                     <code>{editor.model}</code>
                   </div>
-                  <p>只需要粘贴 API Key，其余信息已经填好。</p>
+                  <p>{keepKey ? '已保存这个模型的配置。' : '填入 API Key 即可使用。'}</p>
                 </div>
               ) : (
                 <>
@@ -1069,35 +1078,25 @@ export function SettingsDialog({
               <label className="field-label" htmlFor="key">
                 API Key
               </label>
-              <div className="input-row">
-                <input
-                  id="key"
-                  className="input"
-                  type={showKey ? 'text' : 'password'}
-                  value={editor.apiKey}
-                  onChange={(e) => patchEditor({ apiKey: e.target.value })}
-                  placeholder="粘贴你的 API Key"
-                  spellCheck={false}
-                  autoComplete="off"
-                />
-                <button className="ghost-btn" onClick={() => setShowKey((v) => !v)}>
-                  {showKey ? '隐藏' : '显示'}
-                </button>
-              </div>
-
-              {editor.keyUrl ? (
-                <p className="hint">
-                  还没有 Key？
-                  <a href={editor.keyUrl} target="_blank" rel="noreferrer">
-                    去 {providerLabel(editor)} 创建 ↗
-                  </a>
-                  （会在新标签页打开）
+              {original?.apiKey && (
+                <p className="hint" id="key-status">
+                  {keepKey ? keyStatus(original, mobile) : '接口地址已更改，请为新地址输入密钥。'}
                 </p>
-              ) : (
-                <p className="hint">在服务商控制台创建 API Key 后粘贴到这里。</p>
               )}
+              <input
+                id="key"
+                className="input"
+                type="password"
+                value={editor.apiKey}
+                onChange={(e) => patchEditor({ apiKey: e.target.value })}
+                placeholder={keepKey ? '留空保留原密钥，输入新密钥可替换' : '粘贴你的 API Key'}
+                aria-describedby={original?.apiKey ? 'key-status' : undefined}
+                spellCheck={false}
+                autoComplete="new-password"
+              />
               <p className="hint">
-                密钥只保存在这台机器的 localStorage，请求时随 body 发给本地服务，服务端不落盘。
+                {keepKey && '留空时测试和保存都会使用原密钥。'}
+                {mobile ? '新密钥保存在本机。' : '输入的新密钥会保存在本机配置文件中。'}
               </p>
 
               {editor.kind === 'vision' && (
@@ -1129,7 +1128,7 @@ export function SettingsDialog({
                       className="model-state"
                       data-ready={isModelReady(current)}
                     >
-                      {isModelReady(current) ? '可用' : '待补全'}
+                      {isModelReady(current) ? '已配置' : '待补全'}
                     </span>
                   )}
                 </div>
@@ -1141,9 +1140,7 @@ export function SettingsDialog({
                         {providerName(current)} · <code>{current.model}</code>
                       </span>
                       <span className="model-key">
-                        {current.apiKey
-                          ? `Key ${maskKey(current.apiKey)}`
-                          : '还没有填 API Key'}
+                        {keyStatus(current, mobile)}
                       </span>
                     </div>
                     <div className="model-active-actions">
@@ -1291,7 +1288,7 @@ export function SettingsDialog({
                               </b>
                               <span>
                                 {providerName(model)} · <code>{model.model}</code>
-                                {model.apiKey ? ` · Key ${maskKey(model.apiKey)}` : ' · 未填 Key'}
+                                {' · '}{keyStatus(model, mobile)}
                               </span>
                             </span>
                           </button>
@@ -1333,13 +1330,13 @@ export function SettingsDialog({
             </button>
             <button
               className="btn"
-              onClick={() => void testModel(draftProfile(editor))}
+              onClick={() => draft && void testModel(draft)}
               disabled={!draftReady || test.kind === 'testing'}
             >
               测试连接
             </button>
             <button className="btn primary" onClick={saveEditor} disabled={!draftReady}>
-              保存并使用
+              {saving ? '正在保存…' : '保存并使用'}
             </button>
           </div>
         )}
@@ -1552,9 +1549,11 @@ function ScholarKeyCard({
   inputId,
   value,
   placeholder,
-  show,
+  hasSaved,
+  hasEnv,
+  clear,
   onChange,
-  onToggle,
+  onClear,
   link,
   linkLabel,
   envVar,
@@ -1564,21 +1563,23 @@ function ScholarKeyCard({
   inputId: string
   value: string
   placeholder: string
-  show: boolean
+  hasSaved: boolean
+  hasEnv: boolean
+  clear: boolean
   onChange: (value: string) => void
-  onToggle: () => void
+  onClear: () => void
   link: string
   linkLabel: string
   envVar: string
 }) {
-  const configured = value.trim().length > 0
+  const configured = hasSaved || hasEnv
   return (
     <section className="scholar-card">
       <header className="scholar-card-head">
         <div className="scholar-card-title">
           <h3>{title}</h3>
           <span className="scholar-badge" data-ready={configured}>
-            {configured ? '已配置' : '未配置'}
+            {hasSaved ? '已配置 · 本机配置' : hasEnv ? '已配置 · 环境变量' : '未配置'}
           </span>
         </div>
         <a
@@ -1598,35 +1599,52 @@ function ScholarKeyCard({
         <input
           id={inputId}
           className="input"
-          type={show ? 'text' : 'password'}
+          type="password"
           value={value}
           onChange={(event) => onChange(event.target.value)}
-          placeholder={placeholder}
+          placeholder={clear ? '保存后清除本机密钥' : configured ? '留空保留，输入新密钥可替换' : placeholder}
           spellCheck={false}
-          autoComplete="off"
+          autoComplete="new-password"
         />
-        <button className="ghost-btn" onClick={onToggle}>
-          {show ? '隐藏' : '显示'}
-        </button>
+        {hasSaved && !value && (
+          <button className="ghost-btn" onClick={onClear}>
+            {clear ? '撤销清除' : '清除本机密钥'}
+          </button>
+        )}
       </div>
       <p className="hint">
-        密钥只保存在这台机器的 localStorage，服务端不落盘；也可以用环境变量{' '}
-        <code>{envVar}</code> 预先配置，应用内的设置优先。
+        本机配置优先。没有本机密钥时使用环境变量 <code>{envVar}</code>。
       </p>
     </section>
   )
 }
 
 function ScholarConfigPanel() {
-  const initial = loadScholarSettings()
-  const [key, setKey] = useState(initial.coreApiKey)
-  const [s2Key, setS2Key] = useState(initial.s2ApiKey)
-  const [show, setShow] = useState(false)
-  const [showS2, setShowS2] = useState(false)
+  const [current, setCurrent] = useState(loadScholarSettings)
+  const [key, setKey] = useState('')
+  const [s2Key, setS2Key] = useState('')
+  const [clear, setClear] = useState(false)
+  const [clearS2, setClearS2] = useState(false)
+  const [envKeys, setEnvKeys] = useState({ core: false, s2: false })
   const [saved, setSaved] = useState(false)
 
+  useEffect(() => {
+    void fetch('/api/config/scholar').then((r) => r.json()).then((data) =>
+      setEnvKeys({ core: !!data.core?.environment, s2: !!data.s2?.environment }),
+    ).catch(() => undefined)
+  }, [])
+
   const save = () => {
-    saveScholarSettings({ coreApiKey: key.trim(), s2ApiKey: s2Key.trim() })
+    const next = {
+      coreApiKey: key.trim() || (clear ? '' : current.coreApiKey),
+      s2ApiKey: s2Key.trim() || (clearS2 ? '' : current.s2ApiKey),
+    }
+    saveScholarSettings(next)
+    setCurrent(next)
+    setKey('')
+    setS2Key('')
+    setClear(false)
+    setClearS2(false)
     setSaved(true)
     window.setTimeout(() => setSaved(false), 2400)
   }
@@ -1642,22 +1660,26 @@ function ScholarConfigPanel() {
         inputId="s2-api-key"
         value={s2Key}
         placeholder="粘贴 Semantic Scholar API Key（可选）"
-        show={showS2}
-        onChange={setS2Key}
-        onToggle={() => setShowS2((value) => !value)}
+        hasSaved={!!current.s2ApiKey}
+        hasEnv={envKeys.s2}
+        clear={clearS2}
+        onChange={(value) => { setS2Key(value); setClearS2(false); setSaved(false) }}
+        onClear={() => { setClearS2(!clearS2); setSaved(false) }}
         link="https://www.semanticscholar.org/product/api"
         linkLabel="去申请 API Key"
         envVar="PAPEREAD_S2_API_KEY"
       />
       <ScholarKeyCard
         title="CORE"
-        description="聚合开放获取论文的全文与元数据。填写 Key 后文献检索会启用 CORE 数据源，留空则隐藏该来源。"
+        description="聚合开放获取论文的全文与元数据。配置密钥后，文献检索会启用 CORE 数据源。"
         inputId="core-api-key"
         value={key}
         placeholder="粘贴 CORE API Key"
-        show={show}
-        onChange={setKey}
-        onToggle={() => setShow((value) => !value)}
+        hasSaved={!!current.coreApiKey}
+        hasEnv={envKeys.core}
+        clear={clear}
+        onChange={(value) => { setKey(value); setClear(false); setSaved(false) }}
+        onClear={() => { setClear(!clear); setSaved(false) }}
         link="https://core.ac.uk/services/api"
         linkLabel="去 CORE 申请 API Key"
         envVar="PAPEREAD_CORE_API_KEY"

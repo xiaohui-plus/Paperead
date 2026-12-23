@@ -98,6 +98,8 @@ export function DependencyGate({
   const [retryNonce, setRetryNonce] = useState(0)
   const retrying = useRef<DependencyKey | null>(null)
   const connected = useRef(false)
+  // Admission is sticky for this tab, even if storage is unavailable or a poll was already in flight.
+  const admitted = useRef(readSkip() || hasReadyMark())
 
   useEffect(() => {
     if (!enabled) {
@@ -120,26 +122,26 @@ export function DependencyGate({
         if (data.ready) {
           // 装好过就记住：之后启动直接进主界面，不再闪加载页。
           markReady()
+          admitted.current = true
           setReady(true)
           setShowGate(false)
           return
         }
-        if (data.firstRun) {
-          // 真正首次安装（没有安装记录）：才显示逐项进度
-          setReady(false)
-          setShowGate(true)
-        } else {
-          // 有安装记录、只是个别组件待后台自愈：不阻塞进入，并记住已装过。
+        if (!data.firstRun) {
           markReady()
-          setReady(true)
-          setShowGate(false)
+          admitted.current = true
         }
+        // A successful poll must not undo a click on Skip, nor a previous admission.
+        const allowEntry = admitted.current || readSkip() || hasReadyMark()
+        if (allowEntry) admitted.current = true
+        setReady(allowEntry)
+        setShowGate(!allowEntry)
       } catch (error) {
         if (cancelled) return
         failing = true
         setConnectError(error instanceof Error ? error.message : String(error))
         // 从未连上且本机也没有安装标记：视为首次启动，给出加载页（含跳过）
-        if (!connected.current && !readSkip() && !hasReadyMark()) {
+        if (!connected.current && !admitted.current && !readSkip() && !hasReadyMark()) {
           setShowGate(true)
           setReady(false)
         }
@@ -162,6 +164,7 @@ export function DependencyGate({
       setState(data)
       if (data.ready) {
         markReady()
+        admitted.current = true
         setReady(true)
         setShowGate(false)
       }
@@ -173,6 +176,7 @@ export function DependencyGate({
   }
 
   const skip = () => {
+    admitted.current = true
     try {
       sessionStorage.setItem(SKIP_KEY, '1')
     } catch {

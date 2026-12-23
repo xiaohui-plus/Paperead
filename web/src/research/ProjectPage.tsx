@@ -4,6 +4,7 @@ import {
   useRef,
   useState,
   type CSSProperties,
+  type MouseEvent as ReactMouseEvent,
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
 } from 'react'
@@ -12,7 +13,6 @@ import {
   IconChat,
   IconClose,
   IconCopy,
-  IconDownload,
   IconEdit,
   IconFileText,
   IconFolder,
@@ -24,8 +24,6 @@ import {
   IconTrash,
 } from '../components/icons'
 import { open as openDialog } from '@tauri-apps/plugin-dialog'
-import { Markdown } from '../components/Markdown'
-import { FileTypeIcon } from '../components/fileTypeIcons'
 import { SettingsDialog } from '../components/SettingsDialog'
 import {
   relativeTime,
@@ -42,9 +40,10 @@ import { isDesktopApp } from '../lib/update'
 import { Composer } from './Composer'
 import { REVIEW_EXAMPLES, RESEARCH_EXAMPLES } from './examples'
 import { LocalFolderBrowser } from './LocalFolderBrowser'
-import { ProjectExplorer } from './ProjectExplorer'
+import { WorkspaceFileTree } from './WorkspaceFileTree'
 import { ProjectFileTree } from './ProjectFileTree'
-import { FilePreview, LocalFilePreview } from './preview/FilePreview'
+import { LocalFilePreview } from './preview/FilePreview'
+import { WorkspacePreviewHeader } from './preview/WorkspacePreviewHeader'
 import { SessionView } from './SessionView'
 import { SubagentSessionView, type SubagentAddressView } from './SubagentSessionView'
 import {
@@ -53,6 +52,34 @@ import {
   writeProjectCache,
 } from './researchCache'
 import { tourBus } from '../tour/tourBus'
+import { ProjectWorkspaceDock, WORKSPACE_PANE_DEFAULT, clampWorkspacePane, type WorkspaceTab } from './ProjectWorkspaceDock'
+import { WorkspaceEmpty, WorkspaceSourcesPanel, WorkspaceTaskPanel } from './WorkspacePanels'
+import { WorkspaceSideChat } from './WorkspaceSideChat'
+import { SubagentPanel } from './SubagentPanel'
+import type { WorkspaceSessionSnapshot } from './workspaceSnapshot'
+import './project-workspace.css'
+
+interface PreviewDocument {
+  id: string
+  name: string
+  path: string
+  url: string
+  size: number
+  mime?: string
+  managedId?: string
+  artifactId?: string
+  localPath?: string
+}
+interface PreviewState { documents: PreviewDocument[]; activeId: string | null }
+function normalizePreviewPath(path: string) { return path.replace(/\\/g, '/') }
+function previewBasename(path: string) { return normalizePreviewPath(path).split('/').at(-1) || path }
+function removePreviewDocuments(state: PreviewState, remove: (document: PreviewDocument) => boolean): PreviewState {
+  const documents = state.documents.filter(document => !remove(document))
+  const oldIndex = state.documents.findIndex(document => document.id === state.activeId)
+  const activeId = documents.some(document => document.id === state.activeId) ? state.activeId :
+    documents[Math.max(0, Math.min(oldIndex, documents.length - 1))]?.id ?? null
+  return { documents, activeId }
+}
 
 interface Props {
   projectId: string
@@ -63,6 +90,10 @@ interface Props {
   onInitialTextConsumed?: () => void
   onBack: (kind: ProjectKind) => void
   onSelectSession: (sessionId: string | null) => void
+  embedded?: boolean
+  workspaceRevision?: number
+  onWorkspaceChanged?: () => void
+  onInitialRenameConsumed?: () => void
 }
 
 type Tab = 'files' | 'sessions'
@@ -86,23 +117,16 @@ function initialRailWidth(): number {
   return RAIL_DEFAULT
 }
 
-const PANE_MIN = 320
-const PANE_MAX = 760
-const PANE_DEFAULT = 430
 const PANE_STORAGE_KEY = 'paperead:session-pane-width'
-
-function clampPane(width: number): number {
-  return Math.min(PANE_MAX, Math.max(PANE_MIN, Math.round(width)))
-}
 
 function initialPaneWidth(): number {
   try {
     const saved = Number(localStorage.getItem(PANE_STORAGE_KEY))
-    if (Number.isFinite(saved) && saved > 0) return clampPane(saved)
+    if (Number.isFinite(saved) && saved > 0) return clampWorkspacePane(saved)
   } catch {
     /* localStorage 不可用时用默认宽度 */
   }
-  return PANE_DEFAULT
+  return WORKSPACE_PANE_DEFAULT
 }
 
 /** 产物在资源管理器里挂在虚拟「产物」文件夹下，与普通文件共用同一棵树。 */
@@ -155,6 +179,10 @@ export function ProjectPage({
   onInitialTextConsumed,
   onBack,
   onSelectSession,
+  embedded = false,
+  workspaceRevision = 0,
+  onWorkspaceChanged,
+  onInitialRenameConsumed,
 }: Props) {
   /** 上次离开时的项目快照：命中的话项目页与会话正文都能直接显示。 */
   const snapshot = useRef(readProjectCache(projectId)).current
@@ -181,18 +209,33 @@ export function ProjectPage({
   const [railOpen, setRailOpen] = useState(false)
   const [railWidth, setRailWidth] = useState(initialRailWidth)
   const resizeStart = useRef<{ x: number; width: number } | null>(null)
-  const [preview, setPreview] = useState<ProjectFile | null>(null)
-  const [previewArtifact, setPreviewArtifact] = useState<ArtifactSummary | null>(null)
-  /** 会话内文件引用 / 产物 chip 的右侧并排预览目标；与左栏整页文件预览并存。 */
-  const [previewPane, setPreviewPane] = useState<OpenFileTarget | null>(null)
+  const [previewState, setPreviewState] = useState<PreviewState>({ documents: [], activeId: null })
+  const activePreview = previewState.documents.find(document => document.id === previewState.activeId)
   /** 当前在主区域打开的子代理会话；为空时显示父会话。 */
   const [subagentView, setSubagentView] = useState<SubagentAddressView | null>(null)
   const [paneWidth, setPaneWidth] = useState(initialPaneWidth)
-  const paneResizeStart = useRef<{ x: number; width: number } | null>(null)
-  const [localPreview, setLocalPreview] = useState<{
-    entry: FsEntry
-    url: string
-  } | null>(null)
+  const [activePane, setActivePane] = useState<WorkspaceTab | null>(null)
+  const [previewTreeOpen, setPreviewTreeOpen] = useState(() => window.innerWidth > 600)
+  useEffect(() => {
+    const narrow = window.matchMedia('(max-width: 600px)')
+    const changed = (event: MediaQueryListEvent) => {
+      // Crossing to mobile width should never cover the reading viewport with
+      // an explorer that was open on desktop; the user can reopen it explicitly.
+      if (event.matches) setPreviewTreeOpen(false)
+    }
+    narrow.addEventListener('change', changed)
+    return () => narrow.removeEventListener('change', changed)
+  }, [])
+
+  const [paneTabs, setPaneTabs] = useState<WorkspaceTab[]>([])
+  const [sideChatRequest, setSideChatRequest] = useState(0)
+  const [paneMaximized, setPaneMaximized] = useState(false)
+  const [fileScope, setFileScope] = useState<'workspace' | 'library'>('workspace')
+  const [workspaceSnapshot, setWorkspaceSnapshot] = useState<WorkspaceSessionSnapshot | null>(null)
+  const workspaceChangedRef = useRef(onWorkspaceChanged)
+  const notifyWorkspace = useCallback(() => workspaceChangedRef.current?.(), [])
+  const revisionRef = useRef(workspaceRevision)
+  const renameRequested = useRef(false)
   const [folderPicker, setFolderPicker] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [activeFolderId, setActiveFolderId] = useState<string | null>(null)
@@ -216,6 +259,8 @@ export function ProjectPage({
   )
   const [sending, setSending] = useState(false)
   const [draftSeed, setDraftSeed] = useState<{ key: number; text: string } | null>(null)
+
+  useEffect(() => { workspaceChangedRef.current = onWorkspaceChanged }, [onWorkspaceChanged])
 
   const renameRef = useRef<HTMLInputElement>(null)
   const uploadRef = useRef<HTMLInputElement>(null)
@@ -247,7 +292,7 @@ export function ProjectPage({
         setArtifacts(loadedArtifacts.items)
         setArtifactsRoot(loadedArtifacts.root)
         setDraftName(loadedProject.name)
-        if (initialRename) setRenaming(true)
+        setFileScope('workspace')
       })
       .catch((loadError) => {
         if (alive) setError(errorText(loadError))
@@ -258,7 +303,39 @@ export function ProjectPage({
     return () => {
       alive = false
     }
-  }, [projectId, initialRename])
+  }, [projectId])
+
+  // Outer sidebar mutations refresh metadata, never remount the active transcript.
+  useEffect(() => {
+    if (revisionRef.current === workspaceRevision) return
+    revisionRef.current = workspaceRevision
+    let alive = true
+    void Promise.all([researchApi.getProject(projectId), researchApi.listSessions(projectId)])
+      .then(([nextProject, nextSessions]) => {
+        if (!alive) return
+        setProject(nextProject)
+        setSessions(nextSessions)
+      })
+      .catch(() => undefined)
+    return () => { alive = false }
+  }, [projectId, workspaceRevision])
+
+  useEffect(() => {
+    if (!initialRename) { renameRequested.current = false; return }
+    if (!project || project.id !== projectId || renameRequested.current) return
+    renameRequested.current = true
+    setDraftName(project.name)
+    setRenaming(true)
+    onInitialRenameConsumed?.()
+  }, [project?.id, projectId, initialRename, onInitialRenameConsumed])
+
+  useEffect(() => {
+    if (!sessionId || loading || sessions.some(item => item.id === sessionId)) return
+    let alive = true
+    void researchApi.listSessions(projectId).then(items => { if (alive) setSessions(items) }).catch(() => undefined)
+    return () => { alive = false }
+  }, [projectId, sessionId, loading])
+
 
   // 切到别的会话时先用列表标题占位，正文加载后会由 SessionView 上报更准确
   // 的标题；列表后续的 running 更新不覆盖它。
@@ -341,7 +418,91 @@ export function ProjectPage({
     }
   }, [projectId])
 
+  const showPane = useCallback((pane: WorkspaceTab) => {
+    setPaneTabs(prev => prev.includes(pane) ? prev : [...prev, pane])
+    setActivePane(pane)
+    setTab(pane === 'files' ? 'files' : 'sessions')
+    if (pane === 'files') void refreshArtifacts()
+  }, [refreshArtifacts])
+
+  const collapsePane = () => {
+    setActivePane(null)
+    setPaneMaximized(false)
+    setTab('sessions')
+  }
+  const clearPreview = useCallback(() => {
+    setPreviewState({ documents: [], activeId: null })
+  }, [])
+  const openDocument = useCallback((document: PreviewDocument) => {
+    setPreviewState(state => {
+      const existing = state.documents.find(item => item.id === document.id ||
+        (!!document.localPath && item.localPath === document.localPath))
+      if (!existing) return { documents: [...state.documents, document], activeId: document.id }
+      return { documents: state.documents.map(item => item.id === existing.id ? { ...item, ...document, id: existing.id } : item), activeId: existing.id }
+    })
+    showPane('preview')
+  }, [showPane])
+  const selectPreviewDocument = (id: string) => {
+    setPreviewState(state => state.documents.some(document => document.id === id) ? { ...state, activeId: id } : state)
+  }
+  const closePaneTab = (pane: WorkspaceTab) => {
+    const remaining = paneTabs.filter(item => item !== pane)
+    setPaneTabs(remaining)
+    if (pane === 'preview') clearPreview()
+    if (pane === 'agents') setSubagentView(null)
+    if (activePane === pane) {
+      const next = remaining.at(-1) ?? null
+      setActivePane(next)
+      setTab(next === 'files' ? 'files' : 'sessions')
+      if (!next) setPaneMaximized(false)
+    }
+  }
+
+  const closePreviewDocument = (id: string) => {
+    if (previewState.documents.length === 1 && previewState.documents[0]?.id === id) {
+      closePaneTab('preview')
+      return
+    }
+    setPreviewState(state => removePreviewDocuments(state, document => document.id === id))
+  }
+  const openFileTarget = useCallback((target: OpenFileTarget) => {
+    if (target.kind === 'artifact') {
+      const name = nameWithSuffix(target.title || previewBasename(target.path), target.path)
+      openDocument({ id: 'artifact:' + target.artifactId, artifactId: target.artifactId, name,
+        path: target.path, url: researchApi.artifactContentUrl(projectId, target.artifactId), size: 0,
+        mime: /[.][a-z0-9]+$/i.test(name) ? undefined : 'text/markdown' })
+    } else {
+      const path = normalizePreviewPath(target.path)
+      openDocument({ id: 'local:' + path, localPath: path, name: previewBasename(path), path,
+        size: 0, url: researchApi.projectExplorerFileUrl(projectId, path) })
+    }
+  }, [openDocument, projectId])
+  const openSubagent = useCallback((address: SubagentAddressView) => {
+    setSubagentView(address)
+    showPane('agents')
+  }, [showPane])
+  const selectArtifact = (artifact: ArtifactSummary) => {
+    const name = nameWithSuffix(artifact.title, artifact.path)
+    openDocument({ id: 'artifact:' + artifact.id, artifactId: artifact.id, name, path: artifact.path,
+      url: researchApi.artifactContentUrl(projectId, artifact.id), size: 0,
+      mime: /[.][a-z0-9]+$/i.test(name) ? undefined : 'text/markdown' })
+  }
+  const selectFile = (file: ProjectFile) => {
+    setSelectedFiles([])
+    setRailOpen(false)
+    if (file.kind === 'artifact') {
+      const artifact = artifacts.find(item => item.id === file.refId)
+      if (artifact) selectArtifact(artifact)
+      return
+    }
+    openDocument({ id: 'file:' + file.id, managedId: file.id, localPath: normalizePreviewPath(file.path),
+      name: file.name, path: file.path, url: researchApi.fileContentUrl(projectId, file.id), size: file.size, mime: file.mime })
+  }
+
   const selectedSession = sessions.find((item) => item.id === sessionId) ?? null
+  const currentSnapshot = workspaceSnapshot?.sessionId === sessionId ? workspaceSnapshot : null
+  useEffect(() => { setSubagentView(null) }, [sessionId])
+
 
   // 产物与文件项存放在不同表里，这里合并成一棵树，保证资源管理器里都能看到。
   const artifactItems: ProjectFile[] =
@@ -401,6 +562,7 @@ export function ProjectPage({
       const updated = await researchApi.renameProject(project.id, name)
       setProject(updated)
       setDraftName(updated.name)
+      notifyWorkspace()
     } catch (renameError) {
       setError(errorText(renameError))
     }
@@ -412,6 +574,7 @@ export function ProjectPage({
     try {
       await researchApi.archiveProject(project.id)
       dropProjectCache(project.id)
+      notifyWorkspace()
       onBack(project.kind)
     } catch (archiveError) {
       setError(errorText(archiveError))
@@ -429,6 +592,7 @@ export function ProjectPage({
     try {
       await researchApi.purgeProject(project.id)
       dropProjectCache(project.id)
+      notifyWorkspace()
       onBack(project.kind)
     } catch (purgeError) {
       setError(errorText(purgeError))
@@ -436,10 +600,6 @@ export function ProjectPage({
   }
 
   const openComposer = () => {
-    setPreview(null)
-    setPreviewArtifact(null)
-    setLocalPreview(null)
-    setPreviewPane(null)
     setSubagentView(null)
     onSelectSession(null)
     setTab('sessions')
@@ -449,11 +609,11 @@ export function ProjectPage({
   const applyRoot = async (path: string) => {
     const updated = await researchApi.setProjectRoot(projectId, path)
     setProject(updated)
-    setPreview(null)
-    setPreviewArtifact(null)
-    setLocalPreview(null)
+    clearPreview()
     setActiveFolderId(null)
-    setTab('files')
+    setFileScope('workspace')
+    showPane('files')
+    notifyWorkspace()
   }
 
   /** 桌面端用系统文件夹选择器；网页/Android 回退到内置目录浏览器。 */
@@ -478,17 +638,26 @@ export function ProjectPage({
   }
 
   const openLocalFile = (entry: FsEntry) => {
-    setPreview(null)
-    setPreviewArtifact(null)
-    setPreviewPane(null)
-    setSubagentView(null)
     setRailOpen(false)
-    setLocalPreview({
-      entry,
-      url: researchApi.projectExplorerFileUrl(projectId, entry.path),
+    const path = normalizePreviewPath(entry.path)
+    const linked = files.find(item => item.kind !== 'folder' && normalizePreviewPath(item.path) === path)
+    openDocument({ id: linked ? 'file:' + linked.id : 'local:' + path, managedId: linked?.id,
+      localPath: path, name: entry.name, path, url: researchApi.projectExplorerFileUrl(projectId, path),
+      mime: entry.mime, size: entry.size })
+  }
+  const updateLocalPreviewPath = (old: string, replacement?: string) => {
+    const before = normalizePreviewPath(old)
+    const after = replacement && normalizePreviewPath(replacement)
+    const matches = (document: PreviewDocument) => document.localPath === before || document.localPath?.startsWith(before + '/')
+    setPreviewState(state => {
+      if (!after) return removePreviewDocuments(state, document => !!matches(document))
+      return { ...state, documents: state.documents.map(document => {
+        if (!matches(document) || !document.localPath) return document
+        const path = after + document.localPath.slice(before.length)
+        return { ...document, path, localPath: path, name: previewBasename(path), url: researchApi.projectExplorerFileUrl(projectId, path) }
+      }) }
     })
   }
-
 
   const send = async (text: string) => {
     const value = text.trim()
@@ -499,9 +668,8 @@ export function ProjectPage({
         projectId,
         value.slice(0, 40),
       )
-      setSessions((prev) => [session, ...prev])
+      registerSession(session)
       setPendingText(value)
-      setPreview(null)
       onSelectSession(session.id)
     } catch (sendError) {
       setError(errorText(sendError))
@@ -510,33 +678,30 @@ export function ProjectPage({
     }
   }
 
-  const updateSessionMeta = useCallback(
-    (patch: { title?: string; running?: boolean }) => {
-      if (!sessionId) return
-      setSessions((prev) =>
-        prev.map((item) =>
-          item.id === sessionId
-            ? {
-                ...item,
-                title: patch.title ?? item.title,
-                running: patch.running ?? item.running,
-                status:
-                  patch.running === undefined
-                    ? item.status
-                    : patch.running
-                      ? 'running'
-                      : 'idle',
-                updatedAt:
-                  patch.running === undefined
-                    ? item.updatedAt
-                    : Math.floor(Date.now() / 1000),
-              }
-            : item,
-        ),
-      )
+  const registerSession = useCallback((session: SessionSummary) => {
+    setSessions(prev => [session, ...prev.filter(item => item.id !== session.id)])
+    notifyWorkspace()
+  }, [notifyWorkspace])
+
+  const updateSessionById = useCallback(
+    (id: string, patch: { title?: string; running?: boolean }) => {
+      setSessions(prev => prev.map(item => item.id === id ? {
+        ...item,
+        title: patch.title ?? item.title,
+        running: patch.running ?? item.running,
+        status: patch.running === undefined ? item.status : patch.running ? 'running' : 'idle',
+        updatedAt: patch.running === undefined || patch.running === item.running ? item.updatedAt : Math.floor(Date.now() / 1000),
+      } : item))
+      notifyWorkspace()
     },
-    [sessionId],
+    [notifyWorkspace],
   )
+  const updateSessionMeta = useCallback((patch: { title?: string; running?: boolean }) => {
+    if (sessionId) updateSessionById(sessionId, patch)
+  }, [sessionId, updateSessionById])
+  const appendFiles = useCallback((items: ProjectFile[]) => {
+    setFiles(prev => [...prev, ...items.filter(item => !prev.some(existing => existing.id === item.id))])
+  }, [])
 
   const startFolder = () => {
     setFolderParent(activeFolderId)
@@ -609,10 +774,16 @@ export function ProjectPage({
 
   const applyItems = (next: ProjectFile[]) => {
     setFiles(next)
-    setPreview((prev) => {
-      if (!prev) return prev
-      const found = next.find((item) => item.id === prev.id)
-      return found ? withSuffix(found) : null
+    setPreviewState(state => {
+      const updated = removePreviewDocuments(state, document => !!document.managedId && !next.some(item => item.id === document.managedId))
+      return { ...updated, documents: updated.documents.map(document => {
+        if (!document.managedId) return document
+        const item = next.find(file => file.id === document.managedId)
+        if (!item) return document
+        const file = withSuffix(item)
+        return { ...document, name: file.name, path: file.path, localPath: normalizePreviewPath(file.path),
+          url: researchApi.fileContentUrl(projectId, file.id), mime: file.mime, size: file.size }
+      }) }
     })
     setActiveFolderId((prev) =>
       prev && next.some((item) => item.id === prev) ? prev : null,
@@ -638,9 +809,7 @@ export function ProjectPage({
           await researchApi.moveArtifact(projectId, item.refId, parentId),
         )
         setArtifacts((prev) => prev.filter((entry) => entry.id !== item.refId))
-        setPreviewArtifact((prev) =>
-          prev && prev.id === item.refId ? null : prev,
-        )
+        setPreviewState(state => removePreviewDocuments(state, document => document.artifactId === item.refId))
         return
       }
       applyItems(await researchApi.moveItem(projectId, item.id, parentId))
@@ -673,9 +842,7 @@ export function ProjectPage({
       try {
         await researchApi.deleteArtifact(projectId, item.refId)
         setArtifacts((prev) => prev.filter((entry) => entry.id !== item.refId))
-        setPreviewArtifact((prev) =>
-          prev && prev.id === item.refId ? null : prev,
-        )
+        setPreviewState(state => removePreviewDocuments(state, document => document.artifactId === item.refId))
       } catch (deleteError) {
         setError(errorText(deleteError))
       }
@@ -744,9 +911,6 @@ export function ProjectPage({
   }
 
   const openSession = (session: SessionSummary) => {
-    setPreview(null)
-    setLocalPreview(null)
-    setPreviewPane(null)
     setSubagentView(null)
     setRailOpen(false)
     onSelectSession(session.id)
@@ -768,6 +932,7 @@ export function ProjectPage({
         prev.map((item) => (item.id === session.id ? updated : item)),
       )
       if (session.id === sessionId) setSessionTitle(updated.title)
+      notifyWorkspace()
     } catch (renameError) {
       setError(errorText(renameError))
     }
@@ -786,6 +951,7 @@ export function ProjectPage({
       await researchApi.deleteSession(session.id)
       setSessions((prev) => prev.filter((item) => item.id !== session.id))
       if (session.id === sessionId) onSelectSession(null)
+      notifyWorkspace()
     } catch (deleteError) {
       setError(errorText(deleteError))
     }
@@ -858,187 +1024,128 @@ export function ProjectPage({
     }
   }, [paneWidth])
 
-  const beginPaneResize = (event: ReactPointerEvent<HTMLDivElement>) => {
-    if (event.button !== 0) return
-    event.preventDefault()
-    paneResizeStart.current = { x: event.clientX, width: paneWidth }
-    try {
-      event.currentTarget.setPointerCapture(event.pointerId)
-    } catch {
-      /* 合成事件时靠 pointermove 更新 */
-    }
-    document.body.classList.add('is-resizing-rail')
-  }
-
-  const movePaneResize = (event: ReactPointerEvent<HTMLDivElement>) => {
-    const start = paneResizeStart.current
-    if (!start) return
-    setPaneWidth(clampPane(start.width - (event.clientX - start.x)))
-  }
-
-  const endPaneResize = (event: ReactPointerEvent<HTMLDivElement>) => {
-    if (!paneResizeStart.current) return
-    paneResizeStart.current = null
-    document.body.classList.remove('is-resizing-rail')
-    try {
-      event.currentTarget.releasePointerCapture(event.pointerId)
-    } catch {
-      /* 指针已释放 */
-    }
-  }
-
   const emptyKind: ProjectKind = project?.kind ?? 'research'
   const emptyShortcuts = EMPTY_SHORTCUTS[emptyKind]
 
-  return (
-    <div
-      className="project-page"
-      style={{ '--project-rail-width': `${railWidth}px` } as CSSProperties}
-    >
-      <header className="project-head">
-        <button className="project-back" onClick={back} title="返回">
-          <IconBack />
-          返回
+  const treeScopeActions = (event: ReactMouseEvent<HTMLButtonElement>, scope?: 'workspace' | 'library') => {
+    event.currentTarget.closest('details')?.removeAttribute('open')
+    if (scope) setFileScope(scope)
+    else void pickWorkspaceFolder()
+  }
+  const scopeMenu = <>
+    <button type="button" onClick={event => treeScopeActions(event, fileScope === 'workspace' ? 'library' : 'workspace')}><IconFolder />{fileScope === 'workspace' ? '项目资料' : '工作目录'}</button>
+    <button type="button" onClick={event => treeScopeActions(event)}><IconFolder />{project?.rootPath ? '更改工作目录' : '打开本地目录'}</button>
+  </>
+  const renderFiles = (compact = false) => (
+    <div className="project-file-panel workspace-file-panel">
+      {!compact && <div className="workspace-files-head">
+        <div className="workspace-file-scope" role="group" aria-label="文件范围">
+          <button type="button" aria-pressed={fileScope === 'library'} onClick={() => setFileScope('library')}>项目资料</button>
+          <button type="button" aria-pressed={fileScope === 'workspace'} onClick={() => setFileScope('workspace')}>工作目录</button>
+        </div>
+        <button className="workspace-small-button" onClick={() => void pickWorkspaceFolder()} title={project?.rootPath ? '更改本地工作目录' : '打开本地工作目录'}>
+          <IconFolder />{project?.rootPath ? '更改目录' : '打开目录'}
         </button>
+      </div>}
+      {fileScope === 'workspace' ? (
+        <WorkspaceFileTree key={`${projectId}:${project?.rootPath || ''}`} projectId={projectId} rootPath={project?.rootPath || ''}
+          activeFile={activePreview?.localPath ?? null} onOpenFile={openLocalFile} onError={setError}
+          compact={compact} projectName={project?.name} toolbarActions={compact ? scopeMenu : undefined} onFileChanged={updateLocalPreviewPath} />
+      ) : (
+        <>
+          {compact && <div className="workspace-tree-compact-menu"><strong className="workspace-tree-root">项目资料</strong><details className="workspace-tree-more-menu"><summary aria-label="目录操作" title="目录操作">⋯</summary><div>{scopeMenu}</div></details></div>}
+          {folderParent !== undefined && <form className="project-folder-form" onSubmit={event => { event.preventDefault(); void createFolder() }}>
+            <input autoFocus value={folderName} placeholder="文件夹名称" onChange={event => setFolderName(event.target.value)}
+              onKeyDown={event => { if (event.key === 'Escape') setFolderParent(undefined) }} />
+            <button type="submit">确定</button>
+          </form>}
+          {uploading && <p className="project-rail-empty">正在上传…</p>}
+          <ProjectFileTree items={treeItems} activeFolderId={activeFolderId}
+            activeFileId={activePreview?.managedId ?? (activePreview?.artifactId ? artifactNodeId(activePreview.artifactId) : null)} selectedFiles={selectedFiles}
+            onFolder={folder => { setSelectedFiles([]); if (folder.id !== ARTIFACT_FOLDER_ID) setActiveFolderId(folder.id) }}
+            onFile={selectFile} onRefresh={() => void refreshArtifacts()} onUpload={() => uploadRef.current?.click()}
+            onUploadFolder={() => folderRef.current?.click()} onCreateFolder={startFolder}
+            onRename={renameFile} onDelete={item => void deleteFile(item)} onMove={moveFile} onCopy={copyFile}
+            onCopyPath={copyPath} onAddToLibrary={item => void addToLibrary(item)} onMultiSelect={toggleSelected}
+            onDeleteSelected={() => void deleteSelected()} />
+        </>
+      )}
+    </div>
+  )
 
+  const renderPreview = () => activePreview ? (
+    <div className="workspace-preview-shell">
+      <WorkspacePreviewHeader name={activePreview.name} path={activePreview.path} url={activePreview.url} mime={activePreview.mime}
+        treeOpen={previewTreeOpen} onToggleTree={() => setPreviewTreeOpen(value => !value)} />
+      <div className="workspace-preview-with-tree" data-tree-open={previewTreeOpen}>
+        <section className="workspace-preview-document">
+          <LocalFilePreview key={activePreview.id + ':' + activePreview.url} url={activePreview.url} file={activePreview}
+            onClose={() => closePreviewDocument(activePreview.id)} hideHeader />
+        </section>
+        {previewTreeOpen && <aside className="workspace-preview-tree" aria-label="预览文件树">{renderFiles(true)}</aside>}
+      </div>
+    </div>
+  ) : <WorkspaceEmpty icon={<IconFileText />} title="没有打开的文件" description="从文件面板或会话中的文件引用打开预览。" />
+
+  const renderPane = (pane: WorkspaceTab) => {
+    if (pane === 'files') return renderFiles()
+    if (pane === 'preview') return renderPreview()
+    if (pane === 'task') return <WorkspaceTaskPanel project={project} session={selectedSession} snapshot={currentSnapshot}
+      fileCount={files.filter(item => item.kind !== 'folder').length} artifacts={artifacts} onOpenArtifact={selectArtifact} onOpenFiles={() => showPane('files')} />
+    if (pane === 'sources') return <WorkspaceSourcesPanel snapshot={currentSnapshot} papers={files.filter(item => item.kind === 'paper' || /\.pdf$/i.test(item.name)).map(withSuffix)} onOpenFile={selectFile} />
+    if (pane === 'chat') return <WorkspaceSideChat projectId={projectId} mainSessionId={sessionId} sessions={sessions} kind={emptyKind} newChatRequest={sideChatRequest}
+      workspaceName={workspaceLabel || undefined} onPickWorkspace={() => void pickWorkspaceFolder()} onCreated={registerSession}
+      onSessionMeta={updateSessionById} onFilesUploaded={appendFiles} onOpenSettings={() => setSettingsOpen(true)}
+      onOpenFile={openFileTarget} onOpenSubagent={openSubagent} />
+    if (subagentView) return <SubagentSessionView key={`sub:${subagentView.childSessionId}`} address={subagentView} onBack={() => setSubagentView(null)} onOpenFile={openFileTarget} />
+    if (selectedSession) return <SubagentPanel key={selectedSession.id} parentSessionId={selectedSession.id}
+      embedded open={activePane === 'agents'} onClose={collapsePane} onOpenSubagent={openSubagent} />
+    return <WorkspaceEmpty icon={<IconChat />} title="暂无子代理" description="先开始一段研究会话；实际派生出来的子代理会显示在这里。" />
+  }
+
+  return (
+    <div className="project-page" data-embedded={embedded}
+      style={{ '--project-rail-width': `${railWidth}px` } as CSSProperties}>
+      <header className="project-head">
+        {!embedded && <button className="project-back" onClick={back} title="返回"><IconBack />返回</button>}
         {renaming ? (
-          <input
-            ref={renameRef}
-            className="project-title-input"
-            value={draftName}
-            maxLength={80}
-            onChange={(event) => setDraftName(event.target.value)}
-            onBlur={() => void commitName()}
-            onKeyDown={(event) => {
+          <input ref={renameRef} className="project-title-input" value={draftName} maxLength={80}
+            onChange={event => setDraftName(event.target.value)} onBlur={() => void commitName()}
+            onKeyDown={event => {
               if (event.key === 'Enter') void commitName()
-              if (event.key === 'Escape') {
-                setDraftName(project?.name ?? '')
-                setRenaming(false)
-              }
-            }}
-          />
+              if (event.key === 'Escape') { setDraftName(project?.name ?? ''); setRenaming(false) }
+            }} />
         ) : (
-          <button
-            className="project-title"
-            onClick={() => setRenaming(true)}
-            title="点击重命名"
-          >
+          <button className="project-title" onClick={() => setRenaming(true)} title={project?.name || '点击重命名'}>
             {project?.name ?? '新项目'}
           </button>
         )}
-
-        <button
-          className="icon-btn project-rail-toggle"
-          title="文件与会话"
-          aria-label="文件与会话"
-          aria-expanded={railOpen}
-          onClick={() => setRailOpen((open) => !open)}
-        >
-          <IconFolder />
-        </button>
-
-        {selectedSession && (
-          <div className="project-head-session">
-            {selectedSession.running && <i className="project-running" />}
-            <span
-              className="project-head-title"
-              title={sessionTitle ?? undefined}
-            >
-              {sessionTitle}
-            </span>
-          </div>
-        )}
-
+        {!embedded && <button className="icon-btn project-rail-toggle" title="会话" aria-label="会话" aria-expanded={railOpen}
+          onClick={() => setRailOpen(open => !open)}><IconChat /></button>}
+        {selectedSession && sessionTitle && sessionTitle !== project?.name && <div className="project-head-session">
+          {selectedSession.running && <i className="project-running" />}
+          <span className="project-head-title" title={sessionTitle}>{sessionTitle}</span>
+        </div>}
         <div className="project-head-actions">
-          <button
-            className="icon-btn"
-            title="更多"
-            onClick={() => setMenuOpen((open) => !open)}
-          >
-            ···
-          </button>
-          {menuOpen && (
-            <div className="project-menu">
-              <button onClick={() => void archive()}>归档项目</button>
-              <button className="is-danger" onClick={() => void purge()}>
-                删除项目
-              </button>
-            </div>
-          )}
+          <button className="icon-btn" title="项目操作" aria-label="项目操作" aria-expanded={menuOpen} onClick={() => setMenuOpen(open => !open)}>···</button>
+          {menuOpen && <div className="project-menu">
+            <button onClick={() => { setMenuOpen(false); setDraftName(project?.name ?? ''); setRenaming(true) }}>重命名项目</button>
+            <button onClick={() => { setMenuOpen(false); void pickWorkspaceFolder() }}>设置工作目录</button>
+            <button onClick={() => void archive()}>归档项目</button>
+            <button className="is-danger" onClick={() => void purge()}>删除项目</button>
+          </div>}
         </div>
       </header>
-
-      {error && (
-        <div className="project-error">
-          <span>{error}</span>
-          <button onClick={() => setError(null)}>
-            <IconClose />
-          </button>
-        </div>
-      )}
-
+      {error && <div className="project-error"><span>{error}</span><button aria-label="关闭错误提示" onClick={() => setError(null)}><IconClose /></button></div>}
+      <input ref={uploadRef} type="file" multiple hidden onChange={event => { void upload(event.target.files); event.target.value = '' }} />
+      <input ref={folderRef} type="file" multiple hidden onChange={event => { void uploadFolder(event.target.files); event.target.value = '' }} />
       <div className="project-body">
-        {railOpen && (
-          <button
-            className="project-rail-scrim"
-            aria-label="关闭文件与会话"
-            onClick={() => setRailOpen(false)}
-          />
-        )}
-        <aside className="project-rail" data-open={railOpen}>
-          <div className="project-rail-head">
-            <div className="project-rail-tabs" data-tour="project-rail-tabs">
-              <button
-                data-active={tab === 'files'}
-                onClick={() => {
-                  setTab('files')
-                  void refreshArtifacts()
-                }}
-              >
-                文件
-              </button>
-              <button
-                data-active={tab === 'sessions'}
-                onClick={() => setTab('sessions')}
-              >
-                会话
-              </button>
+        {!embedded && <>
+          {railOpen && <button className="project-rail-scrim" aria-label="关闭会话" onClick={() => setRailOpen(false)} />}
+          <aside className="project-rail" data-open={railOpen}>
+            <div className="project-rail-head"><div className="project-rail-tabs"><button data-active="true">会话</button></div>
+              <div className="project-rail-actions"><button className="icon-btn" title="新建会话" aria-label="新建会话" onClick={openComposer}><IconPlus /></button></div>
             </div>
-            <div className="project-rail-actions">
-              {tab === 'sessions' && (
-                <button
-                  className="icon-btn"
-                  title="新建会话"
-                  onClick={openComposer}
-                >
-                  <IconPlus />
-                </button>
-              )}
-            </div>
-          </div>
-
-          <input
-            ref={uploadRef}
-            type="file"
-            multiple
-            hidden
-            onChange={(event) => {
-              void upload(event.target.files)
-              event.target.value = ''
-            }}
-          />
-          <input
-            ref={folderRef}
-            type="file"
-            multiple
-            hidden
-            onChange={(event) => {
-              void uploadFolder(event.target.files)
-              event.target.value = ''
-            }}
-          />
-
-          {tab === 'sessions' ? (
             <>
               <div className="project-session-list">
               {sessions.length === 0 ? (
@@ -1175,99 +1282,7 @@ export function ProjectPage({
               </div>
             )}
           </>
-
-          ) : (
-            <div className="project-file-panel">
-              {project?.rootPath ? (
-                <ProjectExplorer
-                  key={`${projectId}:${project.rootPath}`}
-                  projectId={projectId}
-                  rootPath={project.rootPath}
-                  activeFile={localPreview?.entry.path ?? null}
-                  onOpenFile={openLocalFile}
-
-                  onError={setError}
-                />
-              ) : (
-                <>
-                  <div className="project-explorer-toolbar">
-                    <button
-                      className="project-explorer-choose"
-                      title="选择电脑上的文件夹作为项目工作目录"
-                      onClick={() => void pickWorkspaceFolder()}
-                    >
-                      <IconFolder />
-                      打开本地文件夹
-                    </button>
-                  </div>
-                  {folderParent !== undefined && (
-                    <form
-                      className="project-folder-form"
-                      onSubmit={(event) => {
-                        event.preventDefault()
-                        void createFolder()
-                      }}
-                    >
-                      <input
-                        autoFocus
-                        value={folderName}
-                        placeholder="文件夹名称"
-                        onChange={(event) => setFolderName(event.target.value)}
-                        onKeyDown={(event) => {
-                          if (event.key === 'Escape') setFolderParent(undefined)
-                        }}
-                      />
-                      <button type="submit">确定</button>
-                    </form>
-                  )}
-                  {uploading && <p className="project-rail-empty">正在上传…</p>}
-                  <ProjectFileTree
-                    items={treeItems}
-                    activeFolderId={activeFolderId}
-                    activeFileId={
-                      preview?.id ??
-                      (previewArtifact ? artifactNodeId(previewArtifact.id) : null)
-                    }
-                    selectedFiles={selectedFiles}
-                    onFolder={(folder) => {
-                      setSelectedFiles([])
-                      if (folder.id === ARTIFACT_FOLDER_ID) return
-                      setActiveFolderId(folder.id)
-                    }}
-                    onFile={(file) => {
-                      setSelectedFiles([])
-                      setRailOpen(false)
-                      setLocalPreview(null)
-                      if (file.kind === 'artifact') {
-                        const artifact = artifacts.find(
-                          (item) => item.id === file.refId,
-                        )
-                        if (!artifact) return
-                        setPreview(null)
-                        setPreviewArtifact(artifact)
-                        return
-                      }
-                      setPreviewArtifact(null)
-                      setPreview(file)
-                    }}
-                    onRefresh={() => void refreshArtifacts()}
-                    onUpload={() => uploadRef.current?.click()}
-                    onUploadFolder={() => folderRef.current?.click()}
-                    onCreateFolder={startFolder}
-                    onRename={(item, name) => renameFile(item, name)}
-                    onDelete={(item) => void deleteFile(item)}
-                    onMove={(item, parentId) => moveFile(item, parentId)}
-                    onCopy={(item, parentId) => copyFile(item, parentId)}
-                    onCopyPath={copyPath}
-                    onAddToLibrary={(item) => void addToLibrary(item)}
-                    onMultiSelect={toggleSelected}
-                    onDeleteSelected={() => void deleteSelected()}
-                  />
-                </>
-              )}
-            </div>
-          )}
-        <div
+                    <div
           className="project-rail-resizer"
           role="separator"
           aria-orientation="vertical"
@@ -1284,317 +1299,44 @@ export function ProjectPage({
           onDoubleClick={() => setRailWidth(RAIL_DEFAULT)}
           onKeyDown={nudgeRail}
         />
-        </aside>
 
+          </aside>
+        </>}
         <section className="project-main">
-          {loading ? (
-            <div className="project-loading">正在加载项目…</div>
-          ) : previewArtifact ? (
-            <ArtifactPreview
-              projectId={projectId}
-              artifact={previewArtifact}
-              onClose={() => setPreviewArtifact(null)}
-            />
-          ) : preview ? (
-            <FilePreview
-              projectId={projectId}
-              file={preview}
-              onClose={() => setPreview(null)}
-            />
-          ) : localPreview ? (
-            <LocalFilePreview
-              url={localPreview.url}
-              file={{
-                name: localPreview.entry.name,
-                path: localPreview.entry.path,
-                size: localPreview.entry.size,
-                mime: localPreview.entry.mime,
-              }}
-              onClose={() => setLocalPreview(null)}
-            />
-          ) : selectedSession ? (
-            <div className="project-split" data-pane={previewPane ? 'on' : undefined}>
-              <div className="project-split-main">
-                {subagentView ? (
-                  <SubagentSessionView
-                    key={`sub:${subagentView.childSessionId}`}
-                    address={subagentView}
-                    onBack={() => setSubagentView(null)}
-                    onOpenFile={setPreviewPane}
-                  />
-                ) : (
-                  <SessionView
-                    key={selectedSession.id}
-                    session={selectedSession}
-                    initialText={pendingText}
-                    onInitialTextConsumed={() => {
-                      setPendingText(null)
-                      onInitialTextConsumed?.()
-                    }}
-                    onMeta={updateSessionMeta}
-                    onTitle={setSessionTitle}
-                    kind={project?.kind ?? 'research'}
-                    onOpenSettings={() => setSettingsOpen(true)}
-                    workspaceName={workspaceLabel || undefined}
-                    onPickWorkspace={() => void pickWorkspaceFolder()}
-                    onFilesUploaded={(uploaded) =>
-                      setFiles((prev) => [...prev, ...uploaded])
-                    }
-                    onOpenFile={setPreviewPane}
-                    onOpenSubagent={(address) => {
-                      setSubagentView(address)
-                      setPreviewPane(null)
-                    }}
-                  />
-                )}
-              </div>
-              {previewPane && (
-                <>
-                  <div
-                    className="project-pane-resizer"
-                    role="separator"
-                    aria-orientation="vertical"
-                    aria-label="调整预览栏宽度"
-                    title="拖动调整宽度，双击复位"
-                    aria-valuemin={PANE_MIN}
-                    aria-valuemax={PANE_MAX}
-                    aria-valuenow={paneWidth}
-                    tabIndex={0}
-                    onPointerDown={beginPaneResize}
-                    onPointerMove={movePaneResize}
-                    onPointerUp={endPaneResize}
-                    onPointerCancel={endPaneResize}
-                    onDoubleClick={() => setPaneWidth(PANE_DEFAULT)}
-                  />
-                  <aside className="project-pane" style={{ width: paneWidth }}>
-                    {previewPane.kind === 'artifact' ? (
-                      <PaneArtifact
-                        projectId={projectId}
-                        artifactId={previewPane.artifactId}
-                        title={previewPane.title || previewPane.path}
-                        path={previewPane.path}
-                        onClose={() => setPreviewPane(null)}
-                      />
-                    ) : (
-                      <LocalFilePreview
-                        url={researchApi.projectExplorerFileUrl(projectId, previewPane.path)}
-                        file={{
-                          name: previewPane.path.split(/[\\/]/).pop() || previewPane.path,
-                          path: previewPane.path,
-                          size: 0,
-                        }}
-                        onClose={() => setPreviewPane(null)}
-                      />
-                    )}
-                  </aside>
-                </>
-              )}
-            </div>
-          ) : (
-            <div className="project-empty">
-              <header className="project-empty-hero">
-                <h1 className="project-empty-title">
-                  {emptyKind === 'review' ? 'Review' : 'Research'}
-                  <span className="project-empty-title-tail"> with </span>
-                  <span className="project-empty-brand">Paperead</span>
-                </h1>
-                <p className="project-empty-sub">
-                  {emptyKind === 'review'
-                    ? '从综述主题、文献或大纲开始。'
-                    : '描述研究问题，或先在左侧上传一份文献。'}
-                </p>
-              </header>
-              <Composer
-                autoFocus
-                variant="home"
-                running={false}
-                kind={emptyKind}
-                projectId={projectId}
-                seed={draftSeed ?? undefined}
-                placeholder="Enter 发送 · Shift+Enter 换行"
-                hint={sending ? '正在创建会话…' : undefined}
-                onUploaded={(file) => setFiles((prev) => [...prev, file])}
-                onSend={(text) => void send(text)}
-                onStop={() => undefined}
-                onOpenSettings={() => setSettingsOpen(true)}
-                workspaceName={workspaceLabel || undefined}
-                onPickWorkspace={() => void pickWorkspaceFolder()}
-              />
-              <div className="project-empty-chips">
-                {emptyShortcuts.map((shortcut) => {
+          <ProjectWorkspaceDock active={activePane} tabs={paneTabs} previewTabs={previewState.documents} activePreviewId={previewState.activeId} onSelectPreview={selectPreviewDocument} onClosePreview={closePreviewDocument} paneWidth={paneWidth} maximized={paneMaximized}
+            onToggle={pane => activePane === pane ? collapsePane() : showPane(pane)}
+            onSelect={showPane} onCloseTab={closePaneTab} onCollapse={collapsePane} onNewChat={() => setSideChatRequest(value => value + 1)}
+            onMaximize={() => setPaneMaximized(value => !value)} onWidth={setPaneWidth} renderPanel={renderPane}>
+            {loading ? <div className="project-loading">正在加载项目…</div> : selectedSession ? (
+              <SessionView key={selectedSession.id} session={selectedSession} initialText={pendingText}
+                onInitialTextConsumed={() => { setPendingText(null); onInitialTextConsumed?.() }}
+                onMeta={updateSessionMeta} onTitle={setSessionTitle} kind={emptyKind}
+                onOpenSettings={() => setSettingsOpen(true)} workspaceName={workspaceLabel || undefined}
+                onPickWorkspace={() => void pickWorkspaceFolder()} onFilesUploaded={appendFiles}
+                onOpenFile={openFileTarget} onOpenSubagent={openSubagent}
+                hideSubagentToggle onWorkspaceSnapshot={setWorkspaceSnapshot} />
+            ) : (
+              <div className="project-empty">
+                <header className="project-empty-hero">
+                  <span className="workspace-empty-kicker">{emptyKind === 'review' ? '文献综述工作区' : '研究工作区'}</span>
+                  <h1 className="project-empty-title">{emptyKind === 'review' ? 'Review' : 'Research'}<span className="project-empty-title-tail"> with </span><span className="project-empty-brand">Paperead</span></h1>
+                  <p className="project-empty-sub">{emptyKind === 'review' ? '从综述主题、文献或大纲开始。' : '描述研究问题，或从右侧文件面板添加一份文献。'}</p>
+                </header>
+                <Composer autoFocus variant="home" running={false} kind={emptyKind} projectId={projectId} seed={draftSeed ?? undefined}
+                  placeholder="Enter 发送 · Shift+Enter 换行" hint={sending ? '正在创建会话…' : undefined}
+                  onUploaded={file => appendFiles([file])} onSend={text => void send(text)} onStop={() => undefined}
+                  onOpenSettings={() => setSettingsOpen(true)} workspaceName={workspaceLabel || undefined} onPickWorkspace={() => void pickWorkspaceFolder()} />
+                <div className="project-empty-chips">{emptyShortcuts.map(shortcut => {
                   const Icon = shortcut.icon
-                  return (
-                    <button
-                      key={shortcut.label}
-                      type="button"
-                      className="project-empty-chip"
-                      onClick={() =>
-                        setDraftSeed({ key: Date.now(), text: shortcut.prompt })
-                      }
-                    >
-                      <Icon />
-                      <span>{shortcut.label}</span>
-                    </button>
-                  )
-                })}
+                  return <button key={shortcut.label} type="button" className="project-empty-chip" onClick={() => setDraftSeed({ key: Date.now(), text: shortcut.prompt })}><Icon /><span>{shortcut.label}</span></button>
+                })}</div>
               </div>
-            </div>
-          )}
+            )}
+          </ProjectWorkspaceDock>
         </section>
       </div>
-
-      <LocalFolderBrowser
-        open={folderPicker}
-        initialPath={project?.rootPath || ''}
-        onClose={() => setFolderPicker(false)}
-        onSelect={applyRoot}
-      />
-      <SettingsDialog
-        open={settingsOpen}
-        onClose={() => setSettingsOpen(false)}
-      />
-    </div>
-  )
-}
-
-/** 产物预览：研究 agent 生成的清单 / 方案 / 综述 / 汇报提纲。 */
-function ArtifactPreview({
-  projectId,
-  artifact,
-  onClose,
-}: {
-  projectId: string
-  artifact: ArtifactSummary
-  onClose: () => void
-}) {
-  const url = researchApi.artifactContentUrl(projectId, artifact.id)
-  const [text, setText] = useState('')
-  const [failed, setFailed] = useState(false)
-
-  useEffect(() => {
-    let alive = true
-    setFailed(false)
-    fetch(url)
-      .then((response) => {
-        if (!response.ok) throw new Error(`读取失败（HTTP ${response.status}）`)
-        return response.text()
-      })
-      .then((value) => {
-        if (alive) setText(value)
-      })
-      .catch(() => {
-        if (alive) setFailed(true)
-      })
-    return () => {
-      alive = false
-    }
-  }, [url])
-
-  return (
-    <div className="project-preview">
-      <header className="project-preview-head">
-        <div className="project-preview-heading">
-          <FileTypeIcon name={nameWithSuffix(artifact.title, artifact.path)} />
-          <div>
-            <h2>{nameWithSuffix(artifact.title, artifact.path)}</h2>
-            <span>
-              {artifact.kind}
-              {artifact.path ? ` · ${artifact.path}` : ''}
-            </span>
-          </div>
-        </div>
-        <div className="project-preview-actions">
-          <a
-            className="icon-btn"
-            href={url}
-            download={artifact.path || artifact.title}
-            title="下载"
-          >
-            <IconDownload />
-          </a>
-          <button className="icon-btn" title="关闭预览" onClick={onClose}>
-            <IconClose />
-          </button>
-        </div>
-      </header>
-      <div className="project-preview-body">
-        {failed ? (
-          <p className="project-preview-note">产物文件已不存在，可能被移动或删除。</p>
-        ) : (
-          <div className="project-preview-markdown">
-            <Markdown text={text} />
-          </div>
-        )}
-      </div>
-    </div>
-  )
-}
-/** 会话右栏的产物预览：按 artifactId 取内容，复用文件预览的外观。 */
-function PaneArtifact({
-  projectId,
-  artifactId,
-  title,
-  path,
-  onClose,
-}: {
-  projectId: string
-  artifactId: string
-  title: string
-  path: string
-  onClose: () => void
-}) {
-  const url = researchApi.artifactContentUrl(projectId, artifactId)
-  const [text, setText] = useState('')
-  const [failed, setFailed] = useState(false)
-
-  useEffect(() => {
-    let alive = true
-    setFailed(false)
-    setText('')
-    fetch(url)
-      .then((response) => {
-        if (!response.ok) throw new Error(`读取失败（HTTP ${response.status}）`)
-        return response.text()
-      })
-      .then((value) => {
-        if (alive) setText(value)
-      })
-      .catch(() => {
-        if (alive) setFailed(true)
-      })
-    return () => {
-      alive = false
-    }
-  }, [url])
-
-  return (
-    <div className="project-preview">
-      <header className="project-preview-head">
-        <div className="project-preview-heading">
-          <FileTypeIcon name={nameWithSuffix(title, path)} />
-          <div>
-            <h2>{nameWithSuffix(title, path)}</h2>
-            <span>{path}</span>
-          </div>
-        </div>
-        <div className="project-preview-actions">
-          <a className="icon-btn" href={url} download={path || title} title="下载">
-            <IconDownload />
-          </a>
-          <button className="icon-btn" title="关闭预览" onClick={onClose}>
-            <IconClose />
-          </button>
-        </div>
-      </header>
-      <div className="project-preview-body">
-        {failed ? (
-          <p className="project-preview-note">产物文件已不存在，可能被移动或删除。</p>
-        ) : (
-          <div className="project-preview-markdown">
-            <Markdown text={text} />
-          </div>
-        )}
-      </div>
+      <LocalFolderBrowser open={folderPicker} initialPath={project?.rootPath || ''} onClose={() => setFolderPicker(false)} onSelect={applyRoot} />
+      <SettingsDialog open={settingsOpen} onClose={() => setSettingsOpen(false)} />
     </div>
   )
 }

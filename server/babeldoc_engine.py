@@ -26,6 +26,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -93,24 +94,28 @@ def _exe_in(home: Path) -> Path | None:
 
 
 def _engine_candidates() -> list[Path]:
+    from server.dependency_paths import dependency_data_roots, find_system_executable
+
     out: list[Path] = []
     explicit = os.environ.get("PAPEREAD_BABELDOC_HOME", "").strip()
     if explicit:
         out.append(Path(explicit).expanduser())
-        return out
-    root = engine_root()
-    if root.is_dir():
-        # 版本目录按名称倒序，优先用较新的引擎
+    # Active library first, then an existing desktop install. An invalid explicit
+    # override must not hide a valid engine or leave the installer in a loop.
+    for data_root in dependency_data_roots():
+        root = data_root / "engines" / ENGINE_NAME
         try:
-            children = sorted(root.iterdir(), reverse=True)
+            out.extend(sorted((p for p in root.iterdir() if p.is_dir()), reverse=True))
         except OSError:
-            children = []
-        for child in children:
-            if child.is_dir():
-                out.append(child)
-    # 开发态：spike 期间已经装好的独立 venv（发布包里不存在）
+            continue
     out.append(_repo_root().parent / ".refs" / "babeldoc-venv")
     out.append(_repo_root() / ".refs" / "babeldoc-venv")
+    out.append(Path(sys.prefix))
+    cli = find_system_executable("babeldoc") or find_system_executable("babeldoc.exe")
+    if cli:
+        exe = Path(cli)
+        if exe.parent.name.lower() in ("scripts", "bin"):
+            out.append(exe.parent.parent)
     return out
 
 
@@ -177,7 +182,7 @@ def engine_cache_home(home: Path | None = None) -> Path:
     指过去，缓存与数据库都落在数据目录里。
     """
     resolved = home if home is not None else engine_home()
-    root = resolved.parent if resolved is not None else engine_root()
+    root = resolved.parent if resolved is not None and resolved.parent.name == ENGINE_NAME else engine_root()
     return root / "home"
 
 
@@ -565,25 +570,95 @@ def _parse_progress(line: str) -> tuple[str, int, int] | None:
     return None
 
 
-def _save_pdf_copy(out_dir: Path, dest: Path, kind: str = "mono") -> Path | None:
-    """把引擎产出的 mono/dual PDF 拷到 ``dest``（工作目录随后会被整个删掉）。"""
+def _pdf_candidate(out_dir: Path, kind: str = "mono") -> Path | None:
     try:
         candidates = [
-            p
-            for p in out_dir.rglob("*.pdf")
+            p for p in out_dir.rglob("*.pdf")
             if f".{kind}." in p.name and ".decompressed" not in p.name
         ]
     except OSError:
         return None
     if not candidates:
         return None
-    # 优先 no_watermark；同条件下取文件名最短的一份（避免命中调试副本）
     candidates.sort(key=lambda p: (".no_watermark" not in p.name, len(p.name)))
+    return candidates[0]
+
+
+def _native_pdf_il(source: Path, translated: Path, lang: str, pages: list[int] | None = None) -> dict:
+    """Rust production engines do not emit the legacy debug IL JSON.
+
+    Extract real translated text from their mono PDF, retaining the legacy
+    page/paragraph shape for our conservative geometric block mapping.  Never
+    turn an unchanged English output or an unreadable file into a translation.
+    """
+    import pymupdf
+
+    lang_out = LANG_OUT.get(lang, "zh")
+    # Normalize PDF glyph spacing; native output sometimes inserts spaces
+    # between Latin/CJK spans in otherwise unchanged original material.
+    def normalized(text: str) -> str:
+        return _norm_block_text(text).casefold()
+
+    result: list[dict] = []
+    count = 0
+    try:
+        with pymupdf.open(source) as original, pymupdf.open(translated) as output:
+            if not original.page_count or original.page_count != output.page_count:
+                raise EngineError("译文 PDF 普通/译文页数不一致")
+            selected = set(pages or range(1, original.page_count + 1))
+            for i, target in enumerate(output):
+                if i + 1 not in selected:
+                    continue
+                src = original[i]
+                src_box, dst_box = src.rect, target.rect
+                if min(src_box.width, src_box.height, dst_box.width, dst_box.height) <= 0:
+                    raise EngineError("译文 PDF 页面尺寸无效")
+                if abs(src_box.width - dst_box.width) > 2 or abs(src_box.height - dst_box.height) > 2:
+                    raise EngineError("译文 PDF 页面尺寸与原文不一致")
+                original_text = normalized(src.get_text("text"))
+                top = src_box.height
+                paragraphs = []
+                for block in target.get_text("blocks", sort=True):
+                    if len(block) < 7 or block[6] != 0:
+                        continue
+                    x0, y0, x1, y1, text = block[:5]
+                    text = str(text).strip()
+                    norm = normalized(text)
+                    if len(norm) < 2 or norm in original_text or not _has_target_text(text, lang_out):
+                        continue
+                    # Reuse source coordinates (top-origin here, bottom-origin
+                    # in the legacy IL).  Mappings with insufficient overlap
+                    # are ignored by map_translations, not guessed.
+                    paragraphs.append({
+                        "layout_label": "plain text",
+                        "unicode": text,
+                        "box": {"x": x0, "y": top-y1, "x2": x1, "y2": top-y0},
+                    })
+                    count += 1
+                result.append({
+                    "page_number": i,
+                    "cropbox": {"box": {"x": 0, "y": 0, "x2": src_box.width, "y2": top}},
+                    "pdf_paragraph": paragraphs,
+                })
+    except EngineError:
+        raise
+    except Exception as exc:
+        raise EngineError("无法读取 BabelDOC 单语译文 PDF") from exc
+    if not count:
+        raise EngineError("BabelDOC 未生成可验证的目标语种译文（成品为空或仍为原文）")
+    return {"page": result, "native_pdf_verified": True}
+
+
+def _save_pdf_copy(out_dir: Path, dest: Path, kind: str = "mono") -> Path | None:
+    """把引擎产出的 mono/dual PDF 拷到 dest（工作目录随后删掉）。"""
+    candidate = _pdf_candidate(out_dir, kind)
+    if candidate is None:
+        return None
     dest = Path(dest)
     try:
         dest.parent.mkdir(parents=True, exist_ok=True)
         tmp = dest.with_suffix(".tmp.pdf")
-        shutil.copyfile(candidates[0], tmp)
+        shutil.copyfile(candidate, tmp)
         tmp.replace(dest)
     except OSError as exc:
         log.warning("保存 BabelDOC %s PDF 失败：%s", kind, exc)
@@ -898,24 +973,39 @@ async def run(
             key=lambda p: p.stat().st_mtime,
             reverse=True,
         )
-        if not il_files:
-            raise EngineError("BabelDOC 没有产出 il_translated.json")
-        try:
-            il = json.loads(il_files[0].read_text(encoding="utf-8"))
-        except (OSError, ValueError) as exc:
-            raise EngineError(f"读取 BabelDOC 中间表示失败：{exc}") from exc
-        if not il.get("page"):
-            raise EngineError("BabelDOC 未识别到可翻译页面")
+        native_verified = False
+        if il_files:
+            try:
+                il = json.loads(il_files[0].read_text(encoding="utf-8"))
+            except (OSError, ValueError) as exc:
+                raise EngineError(f"读取 BabelDOC 中间表示失败：{exc}") from exc
+            if not il.get("page"):
+                raise EngineError("BabelDOC 未识别到可翻译页面")
+        else:
+            # Since 0.7.1 the Rust release may be compiled with stage capture
+            # disabled; debug IL is optional, the actual mono output is not.
+            candidate = _pdf_candidate(out_dir, "mono")
+            if candidate is None:
+                raise EngineError("BabelDOC 未生成单语译文 PDF，也没有产出中间表示")
+            il = await asyncio.to_thread(
+                _native_pdf_il, pdf, candidate, str(cfg.get("lang") or "zh-Hans"), pages,
+            )
+            native_verified = True
+            log.info("BabelDOC native PDF output verified; using geometric text mapping")
         # BabelDOC 自己排好版的 PDF 比我们回写原版面更稳（公式/表格/行距
         # 都由它处理），译文 PDF 直接用它；应用侧不再维护第二套回写实现。
         saved: dict[str, Path] = {}
         if save_pdf is not None:
             mono = await asyncio.to_thread(_save_pdf_copy, out_dir, Path(save_pdf), "mono")
-            if mono is not None:
-                saved["mono_pdf"] = mono
+            if mono is None:
+                raise EngineError("BabelDOC 单语译文 PDF 未生成或保存失败")
+            saved["mono_pdf"] = mono
         if on_progress is not None:
             on_progress("done", 1, 1)
-        stats: dict[str, Any] = {"elapsed_ms": int((time.time() - started) * 1000)}
+        stats: dict[str, Any] = {
+            "elapsed_ms": int((time.time() - started) * 1000),
+            "native_pdf_verified": native_verified,
+        }
         for name, path in saved.items():
             stats[name] = str(path)
         return il, stats

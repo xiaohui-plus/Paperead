@@ -4,6 +4,24 @@ import { loadModelSettings, readyModel, toPayload } from '../lib/settings'
 import { tourBus } from '../tour/tourBus'
 import { IconCpu } from './icons'
 
+// Share the in-flight background guide with the guide tab; never start duplicate model calls.
+const guideRequests = new Map<string, Promise<Guide | null>>()
+export function prefetchGuide(paperId: string): Promise<Guide | null> {
+  if (paperId === 'demo') return Promise.resolve(null)
+  const pending = guideRequests.get(paperId)
+  if (pending) return pending
+  const task = (async () => {
+    const cached = await getGuide(paperId).catch(() => null)
+    if (cached) return cached
+    const cfg = readyModel(loadModelSettings(), 'answer')
+    if (!cfg) return null
+    return makeGuide(paperId, toPayload(cfg), false)
+  })()
+  guideRequests.set(paperId, task)
+  void task.finally(() => { if (guideRequests.get(paperId) === task) guideRequests.delete(paperId) }).catch(() => {})
+  return task
+}
+
 interface Props {
   paperId: string
   onOpenSettings: () => void
@@ -60,7 +78,7 @@ export function GuidePanel({ paperId, onOpenSettings, settingsVersion = 0 }: Pro
       setError('')
       setNeedsConfig(false)
       try {
-        const g = await makeGuide(paperId, toPayload(cfg), refresh)
+        const g = refresh ? await makeGuide(paperId, toPayload(cfg), true) : await prefetchGuide(paperId)
         setGuide(g)
       } catch (e) {
         const msg = e instanceof Error ? e.message : '导读生成失败'

@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import secrets
@@ -195,18 +196,67 @@ class AgentLauncher:
         return False
 
 
+def _usable_agent_dir(candidate: Path) -> bool:
+    """A partial npm install must not mask a complete installed runtime."""
+    required = (
+        "src/bin.mjs",
+        "bundle/cordis.patch.yml",
+        "node_modules/@deepseek-ai/dsh-app-boot/package.json",
+        "node_modules/@deepseek-ai/dsh-base/cordis.patch.yml",
+    )
+    return all((candidate / rel).is_file() for rel in required)
+
+
+def _installed_agent_candidates() -> list[Path]:
+    """Known Windows install locations, including a portable install on the
+    source checkout's drive. Do not scan the disk or open another library."""
+    if os.name != "nt":
+        return []
+    roots: list[Path] = []
+    local = _env("LOCALAPPDATA")
+    if local:
+        roots.extend((Path(local) / "Programs", Path(local)))
+    for var in ("ProgramFiles", "ProgramFiles(x86)"):
+        value = _env(var)
+        if value:
+            roots.append(Path(value))
+    anchor = bundle_root().anchor
+    if anchor:
+        roots.append(Path(anchor))
+    return [root / "Paperead" / "resources" / "agent" for root in roots]
+
+
+def _compatible_installed_agent(candidate: Path, source: Path) -> bool:
+    """Only reuse an installed payload matching this checkout's declared
+    runtime dependencies. Source installs and explicit overrides take priority."""
+    if not _usable_agent_dir(candidate):
+        return False
+    try:
+        expected = json.loads((source / "package.json").read_text(encoding="utf-8"))
+        actual = json.loads((candidate / "package.json").read_text(encoding="utf-8"))
+        dependencies = expected.get("dependencies")
+        return (
+            expected.get("name") == actual.get("name") == "paperead-agent"
+            and isinstance(dependencies, dict) and bool(dependencies)
+            and dependencies == actual.get("dependencies")
+        )
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
 def _find_agent_dir() -> Path | None:
+    source = bundle_root() / "agent"
     candidates: list[Path] = []
     explicit = _env("PAPEREAD_AGENT_DIR")
     if explicit:
         candidates.append(Path(explicit).expanduser())
-    candidates.append(bundle_root() / "agent")
-    candidates.append(Path(sys.executable).resolve().parent / "agent")
-    candidates.append(Path.cwd() / "agent")
+    candidates.extend((source, Path(sys.executable).resolve().parent / "agent", Path.cwd() / "agent"))
     for candidate in candidates:
-        if not (candidate / "src" / "bin.mjs").is_file():
-            continue
-        if (candidate / "node_modules").is_dir():
+        if _usable_agent_dir(candidate):
+            return candidate.resolve()
+    for candidate in _installed_agent_candidates():
+        if _compatible_installed_agent(candidate, source):
+            log.info("复用兼容的本地安装版 agent 运行环境：%s", candidate)
             return candidate.resolve()
     return None
 

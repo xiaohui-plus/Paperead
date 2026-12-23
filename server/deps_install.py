@@ -46,6 +46,7 @@ _ITEM_TIMEOUT = 3600.0
 _LOCK = threading.Lock()
 _THREAD: threading.Thread | None = None
 _LAST_ERROR = ""
+_LAST_FAILED_KEY: str | None = None
 
 
 def record_path() -> Path:
@@ -102,6 +103,7 @@ def _module_status(key: str) -> dict[str, Any]:
             "phase": "",
             "percent": 0,
             "error": f"状态探测失败：{exc}"[:300],
+            "probeError": True,
         }
     return {}
 
@@ -257,6 +259,7 @@ def _record_completed(record: dict[str, Any] | None) -> bool:
 
 def snapshot(ensure: bool = True) -> dict[str, Any]:
     """四项依赖的统一状态；``ensure`` 时顺手拉起（幂等的）安装队列。"""
+    global _LAST_ERROR, _LAST_FAILED_KEY
     if _mock():
         return {
             "ready": True,
@@ -268,9 +271,26 @@ def snapshot(ensure: bool = True) -> dict[str, Any]:
 
     statuses = {key: _module_status(key) for key in ORDER}
     items = [_make_item(key, statuses[key]) for key in ORDER]
+    if _LAST_FAILED_KEY and _LAST_ERROR:
+        failed = next((item for item in items if item["key"] == _LAST_FAILED_KEY), None)
+        if failed is not None:
+            if failed["status"] in ("done", "skipped"):
+                # Dependency became available externally; allow the remaining queue.
+                _LAST_FAILED_KEY = None
+                _LAST_ERROR = ""
+            else:
+                failed.update(status="error", phase="error", error=_LAST_ERROR)
     ready = all(item["status"] in ("done", "skipped") for item in items)
     if ready:
-        _write_record(items)
+        _LAST_ERROR = ""
+        _LAST_FAILED_KEY = None
+        previous = _read_record()
+        recorded = previous.get("items", {}) if previous else {}
+        if not _record_completed(previous) or not isinstance(recorded, dict) or any(
+            not isinstance(recorded.get(item["key"]), dict) or recorded[item["key"]].get("version") != item["version"]
+            for item in items
+        ):
+            _write_record(items)
 
     record = _read_record()
     record_done = _record_completed(record)
@@ -301,29 +321,45 @@ def snapshot(ensure: bool = True) -> dict[str, Any]:
 
 
 def _run() -> None:
-    global _LAST_ERROR
+    global _LAST_ERROR, _LAST_FAILED_KEY
     try:
         for key in ORDER:
-            if _skipped(key) or _installed(key):
+            if _skipped(key):
                 continue
+            current = _module_status(key)
+            if _installed(key, current):
+                continue
+            if current.get("probeError"):
+                _LAST_FAILED_KEY = key
+                _LAST_ERROR = str(current.get("error") or "Dependency probe failed")
+                return
             _LAST_ERROR = ""
+            _LAST_FAILED_KEY = None
             try:
                 _starter(key)()
             except Exception as exc:  # noqa: BLE001 - 安装启动失败要回显给加载页
+                _LAST_FAILED_KEY = key
                 _LAST_ERROR = f"{META[key][0]}：{exc}"
                 log.warning("依赖安装启动失败（%s）：%s", key, exc)
                 return
             deadline = time.time() + _ITEM_TIMEOUT
             while time.time() < deadline:
                 st = _module_status(key)
-                if _installed(key, st) or st.get("status") == "done":
+                if _installed(key, st):
                     break
+                if st.get("status") == "done":
+                    _LAST_FAILED_KEY = key
+                    _LAST_ERROR = f"{META[key][0]}: installation completed but no usable executable was found"
+                    log.warning("%s", _LAST_ERROR)
+                    return
                 if st.get("status") == "error":
+                    _LAST_FAILED_KEY = key
                     _LAST_ERROR = str(st.get("error") or "")[-800:]
                     log.warning("依赖安装失败（%s）：%s", key, _LAST_ERROR)
                     return
                 time.sleep(1.0)
             else:
+                _LAST_FAILED_KEY = key
                 _LAST_ERROR = f"{META[key][0]}：安装超时"
                 log.warning("依赖安装超时（%s）", key)
                 return
@@ -340,7 +376,8 @@ def start_install() -> None:
     if _mock():
         return
     with _LOCK:
-        if _THREAD is not None and _THREAD.is_alive():
+        # Polling is observational after a failed attempt: only a user retry restarts it.
+        if _LAST_ERROR or (_THREAD is not None and _THREAD.is_alive()):
             return
         _THREAD = threading.Thread(target=_run, daemon=True, name="deps-install")
         _THREAD.start()
@@ -350,14 +387,17 @@ def retry(key: str) -> dict[str, Any]:
     """重试失败的那一项：重新拉起队列会从第一个未就绪的依赖继续。"""
     if key not in ORDER:
         raise KeyError(key)
-    global _LAST_ERROR
-    _LAST_ERROR = ""
+    global _LAST_ERROR, _LAST_FAILED_KEY
     # 队列线程在失败时可能刚 return、还没走完 finally：等它释放后再重启，
     # 否则 start_install 会误判「已有线程在跑」而不重新排队。
     with _LOCK:
         thread = _THREAD
     if thread is not None and thread.is_alive():
         thread.join(timeout=2.0)
+        if thread.is_alive():
+            return snapshot(ensure=False)
+    _LAST_ERROR = ""
+    _LAST_FAILED_KEY = None
     if not _skipped(key) and not _installed(key):
         try:
             # 先让该组件自己把状态从 error 重置为 running，重试后界面立即有反馈。

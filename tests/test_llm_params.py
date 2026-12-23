@@ -4,6 +4,20 @@ from server.llm_proxy import _adapt_body_for_model
 MESSAGES = [{"role": "user", "content": "hi"}]
 
 
+def test_deepseek_environment_fallback_is_provider_specific(monkeypatch):
+    from paperead.llm import LLMConfig
+
+    for prefix in ("PAPEREAD", "PAPER_REFLOW", "OPENAI"):
+        for suffix in ("BASE_URL", "API_KEY"):
+            monkeypatch.delenv(f"{prefix}_{suffix}", raising=False)
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "test-only-deepseek")
+    assert LLMConfig.from_env().api_key == "test-only-deepseek"
+    monkeypatch.setenv("PAPEREAD_BASE_URL", "https://api.deepseek.com.example.invalid/v1")
+    assert not LLMConfig.from_env().api_key
+    monkeypatch.setenv("PAPEREAD_API_KEY", "explicit-test-key")
+    assert LLMConfig.from_env().api_key == "explicit-test-key"
+
+
 def test_reasoning_model_detection():
     assert _openai_reasoning_model("gpt-5.6-sol")
     assert _openai_reasoning_model("gpt-5.6-luna")

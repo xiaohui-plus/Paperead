@@ -24,6 +24,7 @@ import { splitLeadHeading } from './leadHeading'
 import { SubagentPanel } from './SubagentPanel'
 import type { SubagentAddressView } from './SubagentSessionView'
 import { Transcript } from './Transcript'
+import { summarizeWorkspace, type WorkspaceSessionSnapshot } from './workspaceSnapshot'
 import {
   readSessionCache,
   writeSessionCache,
@@ -62,6 +63,12 @@ interface Props {
   onOpenFile?: (target: OpenFileTarget) => void
   /** 选中子代理：由上层在主区域打开它的完整会话视图。 */
   onOpenSubagent?: (address: SubagentAddressView) => void
+  /** Embedded workspace hosts its own rail and real task/source panels. */
+  hideSubagentToggle?: boolean
+  sideChat?: boolean
+  sideChatBusy?: boolean
+  contextSessionId?: string
+  onWorkspaceSnapshot?: (snapshot: WorkspaceSessionSnapshot) => void
 }
 
 const FLUSH_MS = 40
@@ -89,6 +96,11 @@ export function SessionView({
   kind,
   onOpenFile,
   onOpenSubagent,
+  hideSubagentToggle = false,
+  sideChat = false,
+  sideChatBusy = false,
+  contextSessionId,
+  onWorkspaceSnapshot,
 }: Props) {
   /** 上次离开时的快照：命中就先渲染，再从该 seq 增量补齐。 */
   const snapshot = useRef<SessionSnapshot | null>(
@@ -102,6 +114,7 @@ export function SessionView({
   const [now, setNow] = useState(() => Date.now())
   const [historyLoading, setHistoryLoading] = useState(!snapshot)
   const [subagentsOpen, setSubagentsOpen] = useState(false)
+  const workspaceSignature = useRef('')
   /** 每次发送递增：让刚发出的消息滚到正文顶部，思考流在下方展开。 */
   const [anchorRequest, setAnchorRequest] = useState(0)
 
@@ -110,6 +123,10 @@ export function SessionView({
   const chatRef = useRef(chat)
   const flushTimer = useRef<number | undefined>(undefined)
   const initialSent = useRef(false)
+  const sideContextSent = useRef(false)
+  const sideSubmitLock = useRef(false)
+  const [sideSubmitting, setSideSubmitting] = useState(false)
+  const [sideSeed, setSideSeed] = useState<{ key: number; text: string }>()
   /** 历史回放阶段：先缓冲，收到 replay.end 后一次性渲染最终状态。 */
   const replaying = useRef(true)
   const replayEvents = useRef<AgentEvent[]>([])
@@ -273,31 +290,48 @@ export function SessionView({
   const submit = useCallback(
     async (text: string, meta?: SendMeta) => {
       const value = text.trim()
-      if (!value) return
-      setSendError(null)
-      const modelProblem = await ensureResearchModel()
-      if (modelProblem) {
-        setSendError(modelProblem)
-        return
+      if (!value || (sideChat && (sideChatBusy || sideSubmitLock.current || chatRef.current.running))) return
+      if (sideChat) {
+        sideSubmitLock.current = true
+        setSideSubmitting(true)
       }
-      setChat((prev) => addLocalMessage(prev, value, meta))
-      setAnchorRequest((prev) => prev + 1)
       try {
-        await researchApi.sendMessage(session.id, value, meta)
-        if (streamState === 'offline' || streamState === 'error') {
-          setStreamKey((key) => key + 1)
+        setSendError(null)
+        const modelProblem = await ensureResearchModel()
+        if (modelProblem) {
+          setSendError(modelProblem)
+          if (sideChat) setSideSeed({ key: Date.now(), text: value })
+          return
         }
-      } catch (error) {
-        setSendError(
-          error instanceof Error && error.message === 'AGENT_UNAVAILABLE'
-            ? '研究 agent 未启动或已断开，消息已记录，启动后重试即可。'
-            : error instanceof Error
-              ? error.message
-              : '发送失败，请重试',
-        )
+        const effectiveMeta: SendMeta | undefined = sideChat
+          ? { mode: meta?.mode ?? 'standard', scope: 'readonly', sideChat: true,
+              contextSessionId: sideContextSent.current ? undefined : contextSessionId }
+          : meta
+        setChat(prev => addLocalMessage(prev, value, effectiveMeta))
+        setAnchorRequest(prev => prev + 1)
+        try {
+          await researchApi.sendMessage(session.id, value, effectiveMeta)
+          if (sideChat) sideContextSent.current = true
+          if (streamState === 'offline' || streamState === 'error') {
+            setStreamKey(key => key + 1)
+          }
+        } catch (error) {
+          setSendError(
+            error instanceof Error && error.message === 'AGENT_UNAVAILABLE'
+              ? '研究 agent 未启动或已断开，消息已记录，启动后重试即可。'
+              : error instanceof Error
+                ? error.message
+                : '发送失败，请重试',
+          )
+        }
+      } finally {
+        if (sideChat) {
+          sideSubmitLock.current = false
+          setSideSubmitting(false)
+        }
       }
     },
-    [session.id, streamState],
+    [session.id, streamState, sideChat, sideChatBusy, contextSessionId],
   )
 
   useEffect(() => {
@@ -350,8 +384,18 @@ export function SessionView({
     onTitle?.(pageTitle)
   }, [pageTitle, onTitle])
 
+  useEffect(() => {
+    if (!onWorkspaceSnapshot) return
+    const snapshot = summarizeWorkspace(session.id, chat)
+    const signature = JSON.stringify(snapshot)
+    if (signature === workspaceSignature.current) return
+    workspaceSignature.current = signature
+    onWorkspaceSnapshot(snapshot)
+  }, [chat, session.id, onWorkspaceSnapshot])
+
   return (
     <div className="project-session-view">
+      {!hideSubagentToggle && <>
       <button
         type="button"
         className="session-subagent-toggle"
@@ -368,6 +412,7 @@ export function SessionView({
         onClose={() => setSubagentsOpen(false)}
         onOpenSubagent={onOpenSubagent}
       />
+      </>}
       {chat.goal && (
         <p className="session-banner" data-level="info">
           <span>
@@ -405,7 +450,7 @@ export function SessionView({
       )}
       {streamState === 'offline' && (
         <p className="session-banner" data-level="warn">
-          研究 agent 尚未启动：历史消息可查看，发送会先记录再等待 agent。
+          研究 agent 暂未连接，正在自动重连。历史消息仍可查看。
         </p>
       )}
       {sendError && (
@@ -437,6 +482,10 @@ export function SessionView({
       ) : (
         <Composer
           running={chat.running}
+          sideChat={sideChat}
+          submitting={sideChat && (sideSubmitting || sideChatBusy)}
+          seed={sideChat ? sideSeed : undefined}
+          placeholder={sideChat ? '继续侧边对话…' : undefined}
           kind={kind}
           projectId={session.projectId}
           sessionId={session.id}

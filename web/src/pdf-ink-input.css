@@ -1,0 +1,43 @@
+/* Prevent native touch scroll/zoom only while a drawing tool is active on a page.
+ * The page-local SVG never receives pointer events and is rendered independently of React. */
+.pdf-view.is-inking .pdf-page-frame {
+  touch-action: none;
+  -webkit-user-drag: none;
+}
+.pdf-view.is-inking .pdf-page-frame img {
+  -webkit-user-drag: none;
+}
+.pdf-draw-layer[data-pdf-live-ink] {
+  pointer-events: none;
+}
+
+.pdf-ink-save-error {
+  position: fixed;
+  z-index: 65;
+  bottom: 20px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  width: max-content;
+  max-width: 88%;
+  padding: 9px 13px;
+  color: #8b3b20;
+  border: 1px solid #f2d3bd;
+  border-radius: 14px;
+  background: #fff8eeef;
+  box-shadow: 0 8px 24px #74492826;
+  backdrop-filter: blur(14px);
+  font-size: 12px;
+}
+.pdf-ink-save-error button {
+  border: 0;
+  background: #fff;
+  color: #89421e;
+  padding: 5px 8px;
+  border-radius: 7px;
+  cursor: pointer;
+  white-space: nowrap;
+}

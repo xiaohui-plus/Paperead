@@ -288,7 +288,7 @@ export function ScholarPage({ onOpenPaper, onNav }: Props) {
   const showSorts = params.source !== 'semanticscholar' && params.source !== 'core'
 
   return (
-    <div className="library">
+    <div className="library workspace-glass workspace-scholar">
       <Sidebar
         active="search"
         onNav={onNav}

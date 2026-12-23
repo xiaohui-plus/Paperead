@@ -294,9 +294,9 @@ export async function fetchDescriptions(
   paths: string[],
 ): Promise<Record<string, string>> {
   if (!paths.length) return {}
-  const params = new URLSearchParams({ paths: paths.join(",") })
   const data = await jsonFetch<{ descriptions: Record<string, string> }>(
-    `/api/notes/catalog/descriptions?${params}`,
+    '/api/notes/catalog/descriptions',
+    { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ paths }) },
   )
   return data.descriptions
 }

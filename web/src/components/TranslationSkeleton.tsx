@@ -2,11 +2,14 @@ interface Props {
   pageCount: number
   pageSizes?: [number, number][]
   currentPage?: number
-  phase: 'translating' | 'building' | 'idle'
+  phase: 'translating' | 'building' | 'parsing' | 'idle'
   done: number
   total: number
   /** 外部引擎阶段文案（如「正在翻译段落 24/120」）；为空时回退到块数 */
   stageText?: string
+  statusText?: string
+  actionLabel?: string
+  onAction?: () => void
 }
 
 const MAX_SHEETS = 3
@@ -14,6 +17,7 @@ const MAX_SHEETS = 3
 const TITLE: Record<Props['phase'], string> = {
   translating: '正在翻译全文',
   building: '正在生成译文 PDF',
+  parsing: '正在准备 PDF 版面',
   idle: '译文 PDF 尚未生成',
 }
 
@@ -26,6 +30,9 @@ export function TranslationSkeleton({
   done,
   total,
   stageText = '',
+  statusText,
+  actionLabel,
+  onAction,
 }: Props) {
   const count = Math.max(1, pageCount)
   const current = Math.max(1, Math.min(currentPage, count))
@@ -38,14 +45,17 @@ export function TranslationSkeleton({
     return size && size[0] > 0 ? size[0] / size[1] : 0.707
   }
   const meta =
-    phase === 'translating'
-      ? stageText ||
-        (total > 0 ? `${done} / ${total} 段` : '正在准备翻译任务…')
+    statusText ||
+    (phase === 'translating'
+      ? stageText || '正在准备翻译任务…'
       : phase === 'building'
-        ? '正在排版每一页，完成后自动显示'
-        : done > 0
-          ? `正文段落已翻译完成（${done}${total > 0 ? ` / ${total}` : ''} 段），但译文 PDF 还没生成；点顶部「全文翻译」生成`
-          : '还没有译文；配好模型后，点顶部「全文翻译」即可开始'
+        ? '正在确认译文 PDF，完成后自动显示'
+        : phase === 'parsing'
+          ? '解析完成后将自动开始 PDF 翻译'
+          : done > 0
+            ? '已译正文保留（' + done + (total > 0 ? ' / ' + total : '') + ' 段），可继续生成译文 PDF'
+            : '开始 PDF 翻译后，译文将显示在此处')
+
 
   return (
     <div className="dual-skeleton" role="status" aria-live="polite">
@@ -63,6 +73,9 @@ export function TranslationSkeleton({
           {busy && <i className="dual-spinner" />}
           <b className="dual-skeleton-title">{TITLE[phase]}</b>
           <span className="dual-skeleton-meta">{meta}</span>
+          {phase === 'idle' && actionLabel && onAction && (
+            <button type="button" className="btn" style={{ marginTop: 8, pointerEvents: 'auto' }} onClick={onAction}>{actionLabel}</button>
+          )}
         </div>
       </div>
     </div>

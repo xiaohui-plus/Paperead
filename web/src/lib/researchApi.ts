@@ -233,6 +233,8 @@ export type WorkspaceScope = 'workspace' | 'readonly'
 export interface SendMeta {
   mode: ResearchMode
   scope: WorkspaceScope
+  sideChat?: boolean
+  contextSessionId?: string
 }
 
 export interface ResearchCommand {
@@ -554,6 +556,7 @@ export const researchApi = {
         text,
         mode: meta?.mode ?? 'standard',
         scope: meta?.scope ?? 'workspace',
+        ...(meta?.sideChat ? { sideChat: true, contextSessionId: meta.contextSessionId } : {}),
       }),
     )
   },

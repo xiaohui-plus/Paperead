@@ -5,6 +5,7 @@
  * 手机端：扫码 / 从相册识别 / 粘贴同步码，写入本机后重新连接。
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { pullModelSettings } from '../lib/settingsSync'
 import QRCode from 'qrcode'
 import jsQR from 'jsqr'
 import {
@@ -684,6 +685,7 @@ export function MobileDeviceSyncPanel({
         if (parsed.settings) {
           localStorage.setItem('paperead.models', JSON.stringify(parsed.settings))
         }
+        if (reachable && parsed.token) await pullModelSettings()
         setServer(loadMobileServer())
         setPairOpen(false)
         setView('main')

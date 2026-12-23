@@ -1,81 +1,339 @@
-import type { ProjectKind, ProjectSummary } from '../lib/researchApi'
-import { IconFolder, IconPlus } from '../components/icons'
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
+import { researchApi, type ProjectKind, type ProjectSummary, type SessionSummary } from '../lib/researchApi'
+import { IconChevron, IconFolder, IconPlus, IconChat } from '../components/icons'
+import './research-workspace-shell.css'
+
+export interface ProjectOpenOptions {
+  rename?: boolean
+  sessionId?: string | null
+  initialText?: string
+}
 
 interface Props {
   kind: ProjectKind
   projects: ProjectSummary[]
   activeId?: string | null
+  activeSessionId?: string | null
+  refreshVersion?: number
   loading: boolean
   error: string | null
   creating: boolean
   onCreate: () => void
-  onOpen: (project: ProjectSummary) => void
+  onOpen: (project: ProjectSummary, options?: ProjectOpenOptions) => void
   onRetry: () => void
+  onMutation?: () => void
 }
 
-/** 侧栏项目分区：只列当前功能的项目，绝不列会话。 */
+type SessionBucket = { items: SessionSummary[]; loading: boolean; error: string | null }
+type RenameTarget = { project: ProjectSummary; session: SessionSummary; draft: string }
+
+const expandedKey = (kind: ProjectKind) => 'paperead:project-tree-expanded:' + kind
+
+function readExpanded(kind: ProjectKind): string[] | null {
+  try {
+    const raw = localStorage.getItem(expandedKey(kind))
+    if (raw === null) return null
+    const data: unknown = JSON.parse(raw)
+    return Array.isArray(data) ? data.filter((item): item is string => typeof item === 'string') : null
+  } catch {
+    return null
+  }
+}
+const errorText = (error: unknown) => error instanceof Error ? error.message : '操作失败，请重试'
+
+/** Persistent project/session tree. Children are loaded lazily and remain
+ * expanded when a session opens, while the main workspace changes in place. */
 export function SidebarProjects({
   kind,
   projects,
-  activeId,
+  activeId = null,
+  activeSessionId = null,
+  refreshVersion = 0,
   loading,
   error,
   creating,
   onCreate,
   onOpen,
   onRetry,
+  onMutation,
 }: Props) {
+  const initial = useRef(readExpanded(kind)).current
+  const seeded = useRef(initial !== null)
+  const [expanded, setExpanded] = useState<string[]>(initial ?? [])
+  const [buckets, setBuckets] = useState<Record<string, SessionBucket>>({})
+  const bucketsRef = useRef<Record<string, SessionBucket>>({})
+  const requestIds = useRef<Record<string, number>>({})
+  const alive = useRef(true)
+  const [menu, setMenu] = useState<string | null>(null)
+  const [rename, setRename] = useState<RenameTarget | null>(null)
+  const [confirmDelete, setConfirmDelete] = useState<string | null>(null)
+  const [busyId, setBusyId] = useState<string | null>(null)
+  const [actionError, setActionError] = useState('')
+  const treeRef = useRef<HTMLDivElement>(null)
+  const renameRef = useRef<HTMLInputElement>(null)
+  const mutationBusy = useRef(false)
+  const renameCancelled = useRef(false)
+
+  useEffect(() => {
+    alive.current = true
+    return () => { alive.current = false }
+  }, [])
+
+  const storeBucket = useCallback((id: string, next: SessionBucket) => {
+    if (!alive.current) return
+    bucketsRef.current = { ...bucketsRef.current, [id]: next }
+    setBuckets(bucketsRef.current)
+  }, [])
+
+  const loadSessions = useCallback(async (id: string, options?: { silent?: boolean; force?: boolean }) => {
+    const old = bucketsRef.current[id]
+    if (old?.loading && !options?.force) return
+    const token = (requestIds.current[id] ?? 0) + 1
+    requestIds.current[id] = token
+    storeBucket(id, {
+      items: old?.items ?? [],
+      loading: true,
+      error: options?.silent ? old?.error ?? null : null,
+    })
+    try {
+      const rows = await researchApi.listSessions(id)
+      if (!alive.current || requestIds.current[id] !== token) return
+      storeBucket(id, { items: rows, loading: false, error: null })
+    } catch (err) {
+      if (!alive.current || requestIds.current[id] !== token) return
+      storeBucket(id, { items: old?.items ?? [], loading: false, error: errorText(err) })
+    }
+  }, [storeBucket])
+
+  // Expand the initial project once for discoverability, or the active deep
+  // link. An intentionally collapsed tree stays collapsed on rerenders.
+  useEffect(() => {
+    if (!seeded.current && projects.length > 0) {
+      seeded.current = true
+      setExpanded(prev => prev.length ? prev : [activeId ?? projects[0].id])
+    }
+  }, [projects, activeId])
+  useEffect(() => {
+    if (!activeId) return
+    seeded.current = true
+    setExpanded(prev => prev.includes(activeId) ? prev : [...prev, activeId])
+  }, [activeId])
+  useEffect(() => {
+    if (!seeded.current) return
+    try { localStorage.setItem(expandedKey(kind), JSON.stringify(expanded)) } catch { /* private windows */ }
+    for (const id of expanded) {
+      if (projects.some(project => project.id === id) && !bucketsRef.current[id]) {
+        void loadSessions(id)
+      }
+    }
+  }, [expanded, projects, kind, loadSessions])
+
+  const previousRefresh = useRef(refreshVersion)
+  useEffect(() => {
+    if (previousRefresh.current === refreshVersion) return
+    previousRefresh.current = refreshVersion
+    for (const id of expanded) if (projects.some(p => p.id === id)) {
+      void loadSessions(id, { silent: true, force: true })
+    }
+  }, [refreshVersion, expanded, projects, loadSessions])
+
+  // Running and selected sessions can change title/status outside the tree.
+  // Poll only expanded projects that matter now, rather than every project.
+  useEffect(() => {
+    const ids = expanded.filter(id => id === activeId || projects.some(p => p.id === id && p.running))
+    if (!ids.length) return
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'hidden') return
+      for (const id of ids) void loadSessions(id, { silent: true })
+    }, 7000)
+    return () => window.clearInterval(timer)
+  }, [expanded, activeId, projects, loadSessions])
+
+  useEffect(() => {
+    if (rename) renameRef.current?.focus()
+  }, [rename?.session.id])
+  useEffect(() => {
+    if (!menu) return
+    const outside = (event: PointerEvent) => {
+      if (!treeRef.current?.contains(event.target as Node)) {
+        setMenu(null); setConfirmDelete(null)
+      }
+    }
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') { setMenu(null); setConfirmDelete(null) }
+    }
+    document.addEventListener('pointerdown', outside)
+    document.addEventListener('keydown', escape)
+    return () => {
+      document.removeEventListener('pointerdown', outside)
+      document.removeEventListener('keydown', escape)
+    }
+  }, [menu])
+
+  const toggle = (id: string) => {
+    seeded.current = true
+    setExpanded(prev => prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id])
+  }
+  const ensureExpanded = (id: string) => {
+    seeded.current = true
+    setExpanded(prev => prev.includes(id) ? prev : [...prev, id])
+  }
+  const openProject = (project: ProjectSummary, options?: ProjectOpenOptions) => {
+    ensureExpanded(project.id)
+    setMenu(null)
+    setConfirmDelete(null)
+    onOpen(project, options)
+  }
+  const toggleMenu = (key: string) => {
+    setMenu(prev => prev === key ? null : key)
+    setConfirmDelete(null)
+    setActionError('')
+  }
+  const patchSession = (projectId: string, fn: (items: SessionSummary[]) => SessionSummary[]) => {
+    const bucket = bucketsRef.current[projectId] ?? { items: [], loading: false, error: null }
+    requestIds.current[projectId] = (requestIds.current[projectId] ?? 0) + 1
+    storeBucket(projectId, { ...bucket, items: fn(bucket.items), loading: false })
+  }
+  const commitRename = async (event?: FormEvent) => {
+    event?.preventDefault()
+    const target = rename, name = target?.draft.trim()
+    if (!target || renameCancelled.current || mutationBusy.current) return
+    if (!name || name === target.session.title) { setRename(null); return }
+    mutationBusy.current = true
+    setBusyId(target.session.id)
+    setActionError('')
+    try {
+      const updated = await researchApi.renameSession(target.session.id, name)
+      patchSession(target.project.id, rows => rows.map(row => row.id === updated.id ? updated : row))
+      setRename(null)
+      onMutation?.()
+    } catch (err) {
+      setActionError(errorText(err))
+    } finally {
+      mutationBusy.current = false
+      setBusyId(null)
+    }
+  }
+  const deleteSession = async (project: ProjectSummary, session: SessionSummary) => {
+    if (mutationBusy.current) return
+    mutationBusy.current = true
+    setBusyId(session.id)
+    setActionError('')
+    try {
+      await researchApi.deleteSession(session.id)
+      patchSession(project.id, rows => rows.filter(row => row.id !== session.id))
+      setMenu(null)
+      setConfirmDelete(null)
+      if (activeSessionId === session.id) onOpen(project, { sessionId: null })
+      onMutation?.()
+    } catch (err) {
+      setActionError(errorText(err))
+    } finally {
+      mutationBusy.current = false
+      setBusyId(null)
+    }
+  }
+
   return (
-    <div className="library-folders project-section" data-kind={kind}>
+    <div ref={treeRef} className="library-folders project-section research-project-tree" data-kind={kind}>
       <div className="folders-head">
         <span>项目</span>
-        <button
-          className="icon-btn"
-          title="新建项目"
-          disabled={creating}
-          onClick={onCreate}
-        >
+        <button className="icon-btn" title="新建项目" aria-label="新建项目" disabled={creating} onClick={onCreate}>
           <IconPlus />
         </button>
       </div>
-
-      {loading ? (
-        <div className="project-skeleton" aria-label="正在加载项目">
-          <span />
-          <span />
-          <span />
+      {loading && projects.length === 0 && (
+        <div className="project-skeleton" aria-label="正在加载项目"><span /><span /><span /></div>
+      )}
+      {error && (
+        <div className="research-tree-error" role="status">
+          <span>{error}</span><button type="button" className="project-retry" onClick={onRetry}>重试</button>
         </div>
-      ) : error ? (
-        <div className="folders-empty">
-          <p>{error}</p>
-          <button className="project-retry" onClick={onRetry}>
-            重试
-          </button>
-        </div>
-      ) : projects.length === 0 ? (
-        <div className="folders-empty">
-          <p>还没有项目</p>
-          <button className="project-empty-create" onClick={onCreate} disabled={creating}>
-            <IconPlus />
-            新建项目
-          </button>
-        </div>
-      ) : (
-        <div className="project-list">
-          {projects.map((project) => (
-            <button
-              key={project.id}
-              className="project-row"
-              data-active={project.id === activeId}
-              title={project.name}
-              onClick={() => onOpen(project)}
-            >
-              <IconFolder />
-              <span className="project-row-name">{project.name}</span>
-              {project.running && <i className="project-running" title="有会话正在运行" />}
-            </button>
-          ))}
-        </div>
+      )}
+      {actionError && <p className="research-tree-error" role="alert">{actionError}</p>}
+      {projects.length > 0 && (
+        <nav className="project-list" aria-label="项目及会话">
+          {projects.map(project => {
+            const open = expanded.includes(project.id)
+            const bucket = buckets[project.id]
+            const projectKey = 'p:' + project.id
+            return (
+              <div className="research-project-node" data-project-id={project.id} key={project.id} data-active={project.id === activeId}>
+                <div className="research-project-row" data-root-active={project.id === activeId && !activeSessionId}>
+                  <button type="button" className="research-project-expand" title={open ? '折叠项目' : '展开项目'}
+                    aria-label={(open ? '折叠 ' : '展开 ') + project.name} aria-expanded={open}
+                    aria-controls={'project-sessions-'+project.id} onClick={()=>toggle(project.id)}>
+                    <IconChevron />
+                  </button>
+                  <button type="button" className="research-project-link" title={project.name}
+                    aria-current={project.id === activeId && !activeSessionId ? 'page' : undefined}
+                    onClick={() => openProject(project, { sessionId: null })}>
+                    <IconFolder/><span>{project.name}</span>
+                    {project.running && <i className="project-running" title="有会话正在运行"/>}
+                  </button>
+                  <button type="button" className="research-project-new-session" title="新建会话" aria-label={project.name+' 新建会话'}
+                    onClick={() => openProject(project, { sessionId: null })}><IconPlus/></button>
+                  <button type="button" className="research-tree-more" title="项目操作" aria-label={project.name+' 项目操作'}
+                    aria-expanded={menu === projectKey} onClick={() => toggleMenu(projectKey)}>···</button>
+                </div>
+                {menu === projectKey && (
+                  <div className="research-tree-actions">
+                    <button type="button" onClick={()=>openProject(project,{rename:true,sessionId:project.id===activeId?activeSessionId:null})}>重命名</button>
+                    <button type="button" onClick={()=>openProject(project,{sessionId:null})}>新建会话</button>
+                  </div>
+                )}
+                {open && (
+                  <div className="research-project-sessions" id={'project-sessions-'+project.id}>
+                    {bucket?.loading && !bucket.items.length && <span className="research-tree-loading" role="status">加载会话…</span>}
+                    {bucket?.error && <div className="research-tree-error" role="status"><span>{bucket.error}</span><button type="button" onClick={()=>void loadSessions(project.id,{force:true})}>重试</button></div>}
+                    {bucket?.items.map(session => {
+                      const sessionKey = 's:' + session.id
+                      const current = project.id === activeId && session.id === activeSessionId
+                      return <div key={session.id} data-session-id={session.id} data-active={current} className="research-session-node">
+                        <div className="research-session-row">
+                          {rename?.session.id === session.id ? (
+                            <form className="research-session-rename" onSubmit={commitRename}>
+                              <input ref={renameRef} value={rename.draft} maxLength={100} aria-label="重命名会话"
+                                disabled={busyId === session.id} onChange={e=>setRename(prev=>prev?{...prev,draft:e.target.value}:prev)}
+                                onBlur={()=>void commitRename()}
+                                onKeyDown={e=>{if(e.key==='Escape'){e.preventDefault();renameCancelled.current=true;setRename(null)}}}/>
+                            </form>
+                          ) : (
+                            <button type="button" className="research-session-link" aria-current={current?'page':undefined}
+                              title={session.title || '新会话'}
+                              onClick={() => openProject(project, { sessionId: session.id })}>
+                              <IconChat/><span>{session.title || '新会话'}</span>
+                              {session.running && <i className="project-running" title="正在运行"/>}
+                            </button>
+                          )}
+                          <button type="button" className="research-tree-more research-session-menu" title="会话操作"
+                            aria-label={(session.title||'新会话')+' 会话操作'} aria-expanded={menu===sessionKey}
+                            onClick={()=>toggleMenu(sessionKey)}>···</button>
+                        </div>
+                        {menu === sessionKey && (
+                          <div className="research-tree-actions">
+                            {confirmDelete === session.id ? (
+                              <>
+                                <span>确认删除会话？</span>
+                                <button type="button" className="is-danger" disabled={busyId===session.id} onClick={()=>void deleteSession(project,session)}>删除</button>
+                                <button type="button" onClick={()=>setConfirmDelete(null)}>取消</button>
+                              </>
+                            ) : (
+                              <>
+                                <button type="button" onClick={()=>{renameCancelled.current=false;setRename({project,session,draft:session.title});setMenu(null)}}>重命名</button>
+                                <button type="button" className="is-danger" onClick={()=>setConfirmDelete(session.id)}>删除会话</button>
+                              </>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    })}
+                  </div>
+                )}
+              </div>
+            )
+          })}
+        </nav>
       )}
     </div>
   )

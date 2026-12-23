@@ -51,7 +51,7 @@ EXTRAS = ("ctex",)
 CHUNK = 256 * 1024
 MAX_LOG = 60
 
-_LOCK = threading.Lock()
+_LOCK = threading.RLock()
 _THREAD: threading.Thread | None = None
 _SCHEDULED = False
 _LOG: deque[str] = deque(maxlen=MAX_LOG)
@@ -228,6 +228,7 @@ def status() -> dict[str, Any]:
         data["status"] = "done"
         data["phase"] = "done"
         data["percent"] = 100
+        data["error"] = ""
     data["installed"] = exe is not None
     data["usable"] = bool(exe is not None or system)
     data["system"] = system or ""

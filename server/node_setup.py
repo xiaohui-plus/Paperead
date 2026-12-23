@@ -82,8 +82,29 @@ def system_exe() -> Path | None:
             candidate = root / rel / ("node.exe" if os.name == "nt" else "node")
             if candidate.is_file():
                 return candidate
-    found = shutil.which("node") or shutil.which("node.exe")
-    return Path(found) if found else None
+    from server.dependency_paths import dependency_data_roots, find_system_executable
+
+    found = find_system_executable("node") or find_system_executable("node.exe")
+    if found:
+        return Path(found)
+    for key in ("PROGRAMFILES", "ProgramFiles(x86)", "LOCALAPPDATA"):
+        base = os.environ.get(key)
+        if base:
+            for candidate in (Path(base) / "nodejs" / "node.exe", Path(base) / "Programs" / "nodejs" / "node.exe"):
+                if candidate.is_file():
+                    return candidate
+    for root in dependency_data_roots()[1:]:
+        node_root = root / "engines" / "node"
+        preferred = node_root / NODE_VERSION / "node.exe"
+        if preferred.is_file():
+            return preferred
+        try:
+            for candidate in sorted(node_root.glob("*/node.exe"), reverse=True):
+                if candidate.is_file():
+                    return candidate
+        except OSError:
+            continue
+    return None
 
 
 def _sources() -> list[str]:
@@ -116,7 +137,9 @@ def status() -> dict[str, Any]:
     data["version"] = NODE_VERSION
     alive = _THREAD is not None and _THREAD.is_alive()
     data["threadAlive"] = alive
-    if data["status"] == "running" and not alive:
+    if data["usable"] and data["status"] == "idle" and os.environ.get("PAPEREAD_MOCK") != "1":
+        data.update(status="done", phase="done", percent=100, error="")
+    elif data["status"] == "running" and not alive:
         data["status"] = "error"
         data["error"] = data.get("error") or "下载线程已退出，请重试。"
     return data
@@ -256,10 +279,17 @@ def _run() -> None:
 def start() -> dict[str, Any]:
     """开始后台下载；已装好/本机已有 node 或正在下载时直接返回当前状态。"""
     global _THREAD
+    existing = installed_exe() or system_exe()
+    if existing is not None:
+        try:
+            from paperead import mathjax_render
+
+            mathjax_render.set_node_path(str(existing))
+        except Exception:  # noqa: BLE001 - registration failure must not start a duplicate download
+            log.warning("Unable to register existing Node runtime", exc_info=True)
+        _set(status="done", phase="done", percent=100, error="")
+        return status()
     with _LOCK:
-        if installed_exe() is not None:
-            _STATE.update(status="done", phase="done", percent=100)
-            return dict(_STATE)
         if _THREAD is not None and _THREAD.is_alive():
             return dict(_STATE)
         if _STATE.get("status") == "running":

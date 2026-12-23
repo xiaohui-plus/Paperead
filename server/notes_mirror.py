@@ -40,8 +40,9 @@ def _sha256(path: Path) -> str:
 
 
 class NotesMirror:
-    def __init__(self, data_dir: Path):
+    def __init__(self, data_dir: Path, readonly_roots: tuple[Path, ...] = ()):
         self.root = Path(data_dir) / "notes-mirror"
+        self._readonly_docs = tuple(Path(root) / "notes-mirror" / "docs" for root in readonly_roots)
         self.state_path = self.root / "state.json"
         self._lock = threading.Lock()
         self._cache: dict[str, Any] | None = None
@@ -102,12 +103,24 @@ class NotesMirror:
 
     # ── 读取 ────────────────────────────────────────────
 
-    def note_path(self, rel: str) -> Path | None:
+    def resolve_note(self, rel: str) -> tuple[Path, Path] | None:
+        """Prefer this library, then existing read-only public note mirrors."""
         rel = (rel or "").replace("\\", "/")
-        if not rel or rel.startswith("/") or ".." in rel.split("/"):
+        if not rel or rel.startswith("/") or ":" in rel or ".." in rel.split("/"):
             return None
-        target = self.root / "docs" / rel
-        return target if target.is_file() else None
+        for docs in (self.root / "docs", *self._readonly_docs):
+            try:
+                base = docs.resolve()
+                target = (base / rel).resolve()
+                if target.is_relative_to(base) and target.is_file():
+                    return target, base
+            except (OSError, RuntimeError, ValueError):
+                continue
+        return None
+
+    def note_path(self, rel: str) -> Path | None:
+        found = self.resolve_note(rel)
+        return found[0] if found else None
 
     # ── 同步 ────────────────────────────────────────────
 

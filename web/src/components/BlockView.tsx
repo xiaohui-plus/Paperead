@@ -29,6 +29,8 @@ import {
   layoutRect,
   uiZoom,
   type AnnotationActions,
+  type PdfTool,
+  isPdfTextTool,
   type PinnedTranslate,
 } from './Annotations'
 import { matchMarkers, markerMatches } from '../lib/citationMark'
@@ -38,9 +40,11 @@ import { configBody, visionModel } from '../lib/settings'
 import { mapRangeToOther } from '../lib/align'
 import { mapInlineMathToTranslation } from '../lib/math'
 import { stripDotLeaders, stripUnrenderable } from '../lib/text'
+import { penPrefs } from '../lib/annotationPrefs'
 
 interface Props {
   rb: RenderBlock
+  tool?: PdfTool | null
   mode: ViewMode
   terms: Record<string, string>
   /** 整篇是否有任何译文：没有的话不显示骨架条，避免整页都在转圈 */
@@ -72,6 +76,7 @@ interface SelectionState {
 
 export function BlockView({
   rb,
+  tool = null,
   mode,
   terms,
   hasTranslation,
@@ -93,6 +98,8 @@ export function BlockView({
   const [prov, setProv] = useState<ProvenanceResult | null>(null)
   const [provBusy, setProvBusy] = useState(false)
   const [selection, setSelection] = useState<SelectionState | null>(null)
+  const pendingErase = useRef(new Set<string>())
+  const lastMark = useRef<{ key: string; at: number } | null>(null)
   // 已固定的划词翻译卡片可多张并存；固定后脱离选区，继续选下一段不会把它收掉
   const [pinnedTranslations, setPinnedTranslations] = useState<PinnedTranslate[]>([])
   const [editing, setEditing] = useState<{ annotation: Annotation; rect: DOMRect } | null>(null)
@@ -170,14 +177,25 @@ export function BlockView({
     [prov, paperId, b.id],
   )
 
+  useEffect(() => {
+    if (isPdfTextTool(tool) || tool === 'eraser') {
+      setSelection(null)
+      setEditing(null)
+      setAnnToolbar(null)
+    }
+  }, [tool])
+
   const onParagraphMouseUp = (event: ReactMouseEvent<HTMLDivElement>) => {
     // 双击的第二下用于「跳到批注」，不再触发划词工具条
     if (event.detail > 1 || !paperId) return
     // 点在高亮/引用按钮上时不进入划词流程
     const target = event.target as HTMLElement
-    if (target.closest('[data-aid], .cite-mark')) return
+    if (target.closest('.cite-mark') || (!isPdfTextTool(tool) && target.closest('[data-aid]'))) return
+    if (tool === 'eraser') return
+    const paragraph = event.currentTarget
 
     window.setTimeout(() => {
+      if (!paragraph.isConnected || paragraph.closest('[inert]')) return
       const sel = window.getSelection()
       if (!sel || sel.isCollapsed || sel.rangeCount === 0) return
       const range = sel.getRangeAt(0)
@@ -194,13 +212,21 @@ export function BlockView({
       const start = offsetIn(para, range.startContainer, range.startOffset)
       const end = offsetIn(para, range.endContainer, range.endOffset)
       if (end <= start) return
-      setSelection({
+      const current: SelectionState = {
         source: (para.dataset.textSource as 'en' | 'zh') ?? 'en',
         start,
         end,
         quote: full.slice(start, end),
         rect,
-      })
+      }
+      if (isPdfTextTool(tool) && annotationActions) {
+        const key = [tool, current.source, start, end].join(':')
+        if (lastMark.current?.key === key && Date.now() - lastMark.current.at < 500) return
+        lastMark.current = { key, at: Date.now() }
+        void applyHighlight(penPrefs(tool).color, tool === 'highlight' ? 'highlight' : 'comment', tool === 'wavy' ? 'wavy' : 'underline', current, false)
+        return
+      }
+      setSelection(current)
     }, 0)
   }
 
@@ -208,9 +234,10 @@ export function BlockView({
     color: AnnotationColor,
     kind: AnnotationKind,
     lineStyle: AnnotationLineStyle = 'underline',
+    current: SelectionState | null = selection,
+    openEditor = true,
   ) => {
-    if (!selection || !annotationActions) return
-    const current = selection
+    if (!current || !annotationActions) return
     setSelection(null)
     window.getSelection()?.removeAllRanges()
     try {
@@ -231,13 +258,35 @@ export function BlockView({
         pair,
       })
       // 荧光笔和批注建好后都打开编辑框：用户可以顺手写一句，也可以直接关掉
-      if (row) {
+      if (row && openEditor) {
         setAnnToolbar(null)
         setEditing({ annotation: row, rect: current.rect })
       }
     } catch (err) {
       console.warn('添加标注失败：', err)
     }
+  }
+
+  const eraseAnnotation = (annotation: Annotation) => {
+    if (!annotationActions || pendingErase.current.has(annotation.id)) return
+    pendingErase.current.add(annotation.id)
+    setEditing(null)
+    setAnnToolbar(null)
+    void annotationActions.remove(annotation.id)
+      .catch(error => console.warn('擦除文本标注失败：', error))
+      .finally(() => pendingErase.current.delete(annotation.id))
+  }
+
+  const handleAnnotationClick = (annotation: Annotation, rect: DOMRect) => {
+    if (tool === 'eraser') { eraseAnnotation(annotation); return }
+    setEditing(null)
+    setAnnToolbar({ annotation, rect })
+  }
+  const handleAnnotationOpen = (annotation: Annotation) => {
+    if (tool === 'eraser') { eraseAnnotation(annotation); return }
+    setEditing(null)
+    setAnnToolbar(null)
+    onOpenAnnotation?.(annotation)
   }
 
   const copy = () => {
@@ -399,15 +448,8 @@ export function BlockView({
           inlineMath={b.inline_math}
           className="para-en"
           onCite={openCite}
-          onAnnotationClick={(annotation, rect) => {
-            setEditing(null)
-            setAnnToolbar({ annotation, rect })
-          }}
-          onAnnotationOpen={(annotation) => {
-            setEditing(null)
-            setAnnToolbar(null)
-            onOpenAnnotation?.(annotation)
-          }}
+          onAnnotationClick={handleAnnotationClick}
+          onAnnotationOpen={handleAnnotationOpen}
           onHighlightOpen={onOpenHighlight}
         />
         {showZh &&
@@ -421,15 +463,8 @@ export function BlockView({
               inlineMath={zhInlineMath}
               className="para-zh"
               onCite={openCite}
-              onAnnotationClick={(annotation, rect) => {
-                setEditing(null)
-                setAnnToolbar({ annotation, rect })
-              }}
-              onAnnotationOpen={(annotation) => {
-                setEditing(null)
-                setAnnToolbar(null)
-                onOpenAnnotation?.(annotation)
-              }}
+              onAnnotationClick={handleAnnotationClick}
+              onAnnotationOpen={handleAnnotationOpen}
               onHighlightOpen={onOpenHighlight}
             />
           ) : (

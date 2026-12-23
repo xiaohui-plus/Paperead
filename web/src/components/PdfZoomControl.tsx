@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { IconMinus, IconPlus } from './icons'
+import { ReaderPopover } from './ReaderPopover'
 
 interface Props {
   /** 当前放大倍率，1 = 适配宽度 */
@@ -26,18 +27,30 @@ const clamp = (value: number) =>
 export function PdfZoomControl({ value, onChange, label }: Props) {
   const [open, setOpen] = useState(false)
   const rootRef = useRef<HTMLDivElement>(null)
+  const valueRef = useRef<HTMLButtonElement>(null)
+  const menuId = useId()
   const percent = Math.round(value * 100)
 
   useEffect(() => {
     if (!open) return
     const onPointerDown = (event: PointerEvent) => {
-      if (rootRef.current && !rootRef.current.contains(event.target as Node)) {
+      if (rootRef.current && !rootRef.current.contains(event.target as Node) && !document.getElementById(menuId)?.contains(event.target as Node)) {
         setOpen(false)
       }
     }
+    const onEscape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return
+      event.stopPropagation()
+      setOpen(false)
+      valueRef.current?.focus()
+    }
     document.addEventListener('pointerdown', onPointerDown)
-    return () => document.removeEventListener('pointerdown', onPointerDown)
-  }, [open])
+    document.addEventListener('keydown', onEscape, true)
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown)
+      document.removeEventListener('keydown', onEscape, true)
+    }
+  }, [open, menuId])
 
   return (
     <div
@@ -59,11 +72,14 @@ export function PdfZoomControl({ value, onChange, label }: Props) {
 
       <button
         type="button"
+        ref={valueRef}
         className="pdf-zoom-value"
+        aria-controls={menuId}
         data-active={value > 1}
         aria-haspopup="menu"
         aria-expanded={open}
         title={`${label} ${percent}%，点击选择缩放档位`}
+        aria-label={`${label}缩放 ${percent}%，选择倍率`}
         onClick={() => setOpen((next) => !next)}
       >
         <span>{percent}%</span>
@@ -71,7 +87,7 @@ export function PdfZoomControl({ value, onChange, label }: Props) {
       </button>
 
       {open && (
-        <div className="pdf-zoom-menu" role="menu" aria-label={`${label}缩放档位`}>
+        <ReaderPopover anchor={valueRef} className="pdf-zoom-menu" id={menuId} align="end" role="menu" label={`${label}缩放档位`}>
           {PRESETS.map((preset) => {
             const active = Math.abs(value - preset) < 0.001
             return (
@@ -90,7 +106,7 @@ export function PdfZoomControl({ value, onChange, label }: Props) {
               </button>
             )
           })}
-        </div>
+        </ReaderPopover>
       )}
 
       <button

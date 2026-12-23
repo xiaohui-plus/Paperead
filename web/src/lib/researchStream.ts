@@ -37,12 +37,18 @@ function createStream(
     idleTimer = window.setTimeout(() => controller?.abort(), IDLE_TIMEOUT)
   }
 
-  const schedule = () => {
-    if (closed || offline) return
+  const schedule = (agentUnavailable = false) => {
+    if (closed) return
     attempt += 1
     const delay = Math.min(MAX_BACKOFF, 500 * 2 ** Math.min(attempt, 5))
-    handlers.onError?.('连接已断开，正在重连…')
-    handlers.onState?.('error')
+    if (agentUnavailable) {
+      // A source preview can answer HTTP before its Node agent finishes booting.
+      // Keep history visible and retry instead of leaving the page offline forever.
+      handlers.onState?.('offline')
+    } else {
+      handlers.onError?.('连接已断开，正在重连…')
+      handlers.onState?.('error')
+    }
     reconnectTimer = window.setTimeout(() => void open(), delay)
   }
 
@@ -61,12 +67,16 @@ function createStream(
     }
     if (!event || typeof event !== 'object') return
     if (typeof event.seq === 'number' && event.seq > cursor) cursor = event.seq
-    if (event.code === 'agent.offline') offline = true
+    // Persisted notices from an older failed send are history, not a statement
+    // about the current connection. A fresh failure has the ephemeral seq=0.
+    if (event.code === 'agent.offline' && event.seq === 0) offline = true
     handlers.onEvent(event)
   }
 
   const open = async () => {
     if (closed) return
+    offline = false
+    const connectedAt = Date.now()
     controller = new AbortController()
     armIdle()
     let buffer = ''
@@ -81,7 +91,6 @@ function createStream(
       }
       if (!response.body) throw new Error('当前浏览器不支持流式响应')
 
-      attempt = 0
       handlers.onState?.('live')
       const reader = response.body.getReader()
       const decoder = new TextDecoder()
@@ -114,9 +123,11 @@ function createStream(
     }
     if (closed) return
     if (offline) {
-      handlers.onState?.('offline')
+      schedule(true)
       return
     }
+    // Only a connection that actually stayed up resets reconnect backoff.
+    if (Date.now() - connectedAt > 5000) attempt = 0
     schedule()
   }
 

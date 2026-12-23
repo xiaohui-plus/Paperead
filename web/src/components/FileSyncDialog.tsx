@@ -804,7 +804,7 @@ function ZoteroSyncPane({ onSynced }: { onSynced: () => void }) {
                         onChange={(event) => setApiKey(event.target.value)}
                         placeholder={
                           web?.api_key_masked
-                            ? `已保存 ${web.api_key_masked}，留空则不修改`
+                            ? '已配置 · 本机配置，留空保留原密钥'
                             : '在 zotero.org/settings/keys 创建带写权限的 Key'
                         }
                       />

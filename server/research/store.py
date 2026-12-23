@@ -1028,6 +1028,74 @@ class ResearchStore:
             events.append({"seq": int(row["seq"]), "at": int(row["at"]), **data})
         return events
 
+    def last_message_is_side_chat(self, session_id: str) -> bool:
+        with self._db() as conn:
+            row = conn.execute(
+                "SELECT data FROM session_events WHERE session_id = ? AND type = 'message.user' ORDER BY seq DESC LIMIT 1",
+                (session_id,),
+            ).fetchone()
+        if row is None:
+            return False
+        try:
+            value = json.loads(row["data"])
+            return isinstance(value, dict) and value.get("sideChat") is True
+        except (ValueError, TypeError):
+            return False
+
+    def side_context_snapshot(self, session_id: str) -> tuple[list[dict[str, str]], int]:
+        """Bounded read-only snapshot of visible conversation, not agent internals.
+
+        Take only recent user messages and completed assistant text. SQL filters
+        out tool/reasoning/permission/private events before reading their data.
+        """
+        with self._db() as conn:
+            rows = conn.execute(
+                """
+                SELECT seq, type, data FROM session_events
+                WHERE session_id = ? AND type IN ('message.user', 'text.delta', 'turn.end')
+                ORDER BY seq DESC LIMIT 2000
+                """,
+                (session_id,),
+            ).fetchall()
+        turns: dict[int, tuple[int, list[str]]] = {}
+        visible: list[tuple[int, str, str]] = []
+        through = int(rows[0]["seq"]) if rows else 0
+        for row in rows:
+            try:
+                event = json.loads(row["data"])
+            except (ValueError, TypeError):
+                continue
+            if not isinstance(event, dict):
+                continue
+            seq, kind = int(row["seq"]), str(row["type"])
+            text = event.get("text")
+            turn = event.get("turn", 1)
+            if not isinstance(turn, int):
+                continue
+            if kind == "message.user" and isinstance(text, str) and text.strip():
+                visible.append((seq, "user", text[-3000:]))
+            elif kind == "turn.end":
+                turns.setdefault(turn, (seq, []))
+            elif kind == "text.delta" and turn in turns and isinstance(text, str):
+                # Traversal is newest-first, so a corresponding completed turn
+                # has already been seen. Ignore in-progress answer fragments.
+                seq_end, parts = turns[turn]
+                if sum(map(len, parts)) < 3000:
+                    parts.append(text[-3000:])
+        for seq, parts in turns.values():
+            text = "".join(reversed(parts)).strip()
+            if text:
+                visible.append((seq, "assistant", text[-3000:]))
+        remaining = 12000
+        chosen: list[dict[str, str]] = []
+        for _, role, text in sorted(visible, reverse=True)[:8]:
+            if remaining <= 0:
+                break
+            content = text[-remaining:]
+            chosen.append({"role": role, "text": content})
+            remaining -= len(content)
+        return list(reversed(chosen)), through
+
     def last_agent_seq(self, session_id: str) -> int:
         with self._db() as conn:
             row = conn.execute(

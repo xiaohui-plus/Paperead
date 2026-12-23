@@ -220,3 +220,25 @@ def test_start_if_missing_skips_download_when_system_node_exists(
     assert started == []
     assert registered == [str(fake)]
     assert node_setup.status()["status"] == "done"
+
+
+def test_manual_start_reuses_system_node(monkeypatch: pytest.MonkeyPatch, isolated: Path) -> None:
+    from paperead import mathjax_render
+
+    fake = isolated / "system" / "node.exe"
+    fake.parent.mkdir(parents=True, exist_ok=True)
+    fake.write_bytes(b"already installed")
+    monkeypatch.setattr(node_setup, "installed_exe", lambda: None)
+    monkeypatch.setattr(node_setup, "system_exe", lambda: fake)
+    registered: list[str] = []
+    monkeypatch.setattr(mathjax_render, "set_node_path", lambda path: registered.append(path))
+    def unexpected():
+        raise AssertionError("download started for available Node")
+    monkeypatch.setattr(node_setup, "_run", unexpected)
+
+    state = node_setup.start()
+
+    assert registered == [str(fake)]
+    assert state["status"] == "done"
+    assert state["usable"] is True
+    assert node_setup._THREAD is None

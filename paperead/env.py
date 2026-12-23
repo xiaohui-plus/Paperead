@@ -12,6 +12,16 @@ from pathlib import Path
 
 PREFIX = "PAPEREAD_"
 LEGACY_PREFIX = "PAPER_REFLOW_"
+DEEPSEEK_KEY_REF = "env:DEEPSEEK_API_KEY"
+
+
+def resolve_model_key(key: str, base_url: str) -> str:
+    """仅为 DeepSeek 官方接口解析固定引用，禁止客户端指定任意环境变量或收件地址。"""
+    if key != DEEPSEEK_KEY_REF:
+        return key
+    if base_url.rstrip("/") not in ("https://api.deepseek.com", "https://api.deepseek.com/v1"):
+        return ""
+    return os.getenv("DEEPSEEK_API_KEY", "").strip()
 
 
 def env(name: str, default: str | None = None) -> str | None:

@@ -21,7 +21,7 @@ import os
 from dataclasses import dataclass, field
 from typing import AsyncIterator, Protocol, Sequence, runtime_checkable
 
-from .env import env
+from .env import DEEPSEEK_KEY_REF, env, resolve_model_key
 
 logger = logging.getLogger(__name__)
 
@@ -109,13 +109,16 @@ class LLMConfig:
     model: str = DEFAULT_MODEL
     timeout: float = 300.0
 
+    def __post_init__(self) -> None:
+        self.api_key = resolve_model_key(self.api_key, self.base_url)
+
     @classmethod
     def from_env(cls) -> "LLMConfig":
         return cls(
             api_key=(
                 env("PAPEREAD_API_KEY")
                 or os.getenv("OPENAI_API_KEY")
-                or ""
+                or DEEPSEEK_KEY_REF
             ),
             base_url=(
                 env("PAPEREAD_BASE_URL")

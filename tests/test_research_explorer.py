@@ -160,3 +160,33 @@ def test_agent_file_listing_skips_noise(tmp_path: Path):
     assert "src/main.py" in paths
     assert all(".git" not in path for path in paths)
     assert all("node_modules" not in path for path in paths)
+
+def test_default_project_explorer_reads_real_nested_files(store, client):
+    project = store.create_project("research", "Default")
+    root = store.workspace_root(project["id"])
+    (root / "nested").mkdir()
+    (root / "nested" / "example.md").write_text("# fixture", encoding="utf-8")
+    prefix = f"/api/research/projects/{project['id']}/explorer"
+    result = client.get(prefix)
+    assert result.status_code == 200
+    assert result.json()["root"] == str(root)
+    assert result.json()["items"][0]["path"] == "nested"
+    nested = client.get(prefix, params={"path": "nested"})
+    assert nested.json()["items"][0]["path"] == "nested/example.md"
+    preview = client.get(prefix + "/file", params={"path": "nested/example.md"})
+    assert preview.text == "# fixture"
+
+
+def test_project_explorer_hides_outside_links(tmp_path, store, client):
+    project = store.create_project("research", "Links")
+    root = store.workspace_root(project["id"])
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "example.txt").write_text("fixture", encoding="utf-8")
+    try:
+        (root / "escape").symlink_to(outside, target_is_directory=True)
+    except OSError:
+        pytest.skip("symlinks unavailable")
+    prefix = f"/api/research/projects/{project['id']}/explorer"
+    assert not any(item["name"] == "escape" for item in client.get(prefix).json()["items"])
+    assert client.get(prefix + "/file", params={"path": "escape/example.txt"}).status_code == 404

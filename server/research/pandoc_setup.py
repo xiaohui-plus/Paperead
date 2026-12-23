@@ -109,11 +109,12 @@ def status() -> dict[str, Any]:
     data["system"] = str(system or "")
     data["source"] = "downloaded" if local is not None else ("system" if system else "")
     data["version"] = PANDOC_VERSION
-    if system is not None and data["status"] == "idle":
+    if data["usable"] and data["status"] == "idle":
         # 本机已有 pandoc：按已完成返回，首启加载页不会再排队下载。
         data["status"] = "done"
         data["phase"] = "done"
         data["percent"] = 100
+        data["error"] = ""
     alive = _THREAD is not None and _THREAD.is_alive()
     data["threadAlive"] = alive
     if data["status"] == "running" and not alive:

@@ -231,6 +231,7 @@ export function LibraryFolders({
         <button
           className="icon-btn"
           title="新建文件夹"
+          aria-label="新建文件夹"
           onClick={beginCreate}
           disabled={creating}
         >
@@ -434,15 +435,6 @@ export function LibraryFolders({
             ))}
           </div>
 
-          {folders.length === 0 && !creating && (
-            <div className="folders-empty">
-              <p>还没有文件夹</p>
-              <button className="folder-empty-create" onClick={beginCreate}>
-                <IconPlus />
-                新建文件夹
-              </button>
-            </div>
-          )}
         </>
       )}
     </div>

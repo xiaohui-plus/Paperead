@@ -112,7 +112,7 @@ def public_config(data_dir) -> dict[str, Any]:
     key = str(config.get("api_key") or "")
     return {
         "configured": bool(key and config.get("user_id")),
-        "api_key_masked": f"****{key[-4:]}" if key else "",
+        "api_key_masked": "****" if key else "",
         "user_id": config.get("user_id") or "",
         "username": config.get("username") or "",
         "auth": config.get("auth") or "",

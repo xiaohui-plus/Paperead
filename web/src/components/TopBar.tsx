@@ -1,13 +1,17 @@
-import { useEffect, useRef, useState, type CSSProperties } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
+import { Settings2 } from 'lucide-react'
 import type { Paper, ViewMode } from '../types'
 import { downloadMarkdown } from '../lib/markdown'
 import { tourBus } from '../tour/tourBus'
-import { IconAutoHighlight, IconBack, IconCollapse, IconDownload, IconExpand, IconExternalLink, IconMinus, IconPanelLeftClose, IconPanelLeftOpen, IconPdf, IconPlus, IconReview, IconTranslate, IconUndo } from './icons'
-import { PdfAnnotToolbar } from './Annotations'
-import type { PdfAnnotTool, PdfTool } from './Annotations'
-import { PdfZoomControl } from './PdfZoomControl'
+import { IconAutoHighlight, IconBack, IconCollapse, IconDownload, IconExpand, IconExternalLink, IconMinus, IconPanelLeftClose, IconPanelLeftOpen, IconPlus, IconReview, IconTranslate, IconUndo } from './icons'
+import { PdfAnnotToolbar } from './PdfAnnotToolbar'
+import type { PdfTool } from './Annotations'
+import { ReaderControlDock } from './ReaderControlDock'
+import { ReaderPopover } from './ReaderPopover'
+import './pdf-pane-chrome.css'
 
 interface Props {
+  active?: boolean
   paper: Paper
   isDemo: boolean
   mode: ViewMode
@@ -30,7 +34,6 @@ interface Props {
   /** 有可查看的原始 PDF（示例数据没有） */
   canShowPdf: boolean
   pdfMode: boolean
-  onTogglePdf: () => void
   pdfHref: string
   pdfExpanded: boolean
   onTogglePdfExpand: () => void
@@ -50,33 +53,12 @@ interface Props {
   onToggleAutoTranslate: () => void
   /** 全文翻译双栏模式 */
   dualMode?: boolean
-  /**
-   * 该论文是否已产出译文 PDF：
-   * - true  → 原文页顶栏直接显示「原文 / 译文 / 对照」三态，隐藏「PDF 翻译」入口；
-   * - false → 未翻译，显示「PDF 翻译 / 重排翻译」入口；
-   * - undefined → 探测中，暂不显示「PDF 翻译」入口（避免先闪一下再变三态）。
-   */
-  hasTranslatedPdf?: boolean
-  /** PDF 视图：在「原文 / 译文 / 对照」之间切换 */
+  /** 唯一一级入口：原版 PDF、PDF 翻译（默认双栏）或重排阅读。 */
   onDualViewMode?: (mode: 'source' | 'zh' | 'dual') => void
-  /** 从原文阅读进入重排翻译视图 */
   onEnterReflow?: () => void
-  /** 双栏：是否显示左侧原文，供「原文 / 译文 / 对照」选中态使用 */
   dualShowSource?: boolean
   dualSync?: boolean
   onToggleDualSync?: () => void
-  /** 双栏左右两栏各自的放大倍率（分别显示在顶栏页码两侧） */
-  dualZoomLeft?: number
-  dualZoomRight?: number
-  onDualZoomLeft?: (value: number) => void
-  onDualZoomRight?: (value: number) => void
-  /** 双栏分栏比例（0.5 居中），顶栏两栏头部按此与 PDF 分栏对齐 */
-  dualSplit?: number
-  /** 右栏（译文）当前页码：两栏可独立滚动，各自监视自己的 PDF */
-  dualPageRight?: number
-  /** 单篇原版 PDF 的放大倍率 */
-  pdfZoom?: number
-  onPdfZoom?: (value: number) => void
   /** PDF 阅读页当前标注工具（hand＝平移；其余为划词/自由绘制；null＝普通选择） */
   pdfTool: PdfTool | null
   /** 顶栏标注工具切换（含手型与退出到 null） */
@@ -91,19 +73,14 @@ interface Props {
   translationLang?: string
 }
 
-const MODES: { key: ViewMode; label: string }[] = [
-  { key: 'bilingual', label: '对照' },
-  { key: 'zh', label: '译文' },
-  { key: 'en', label: '原文' },
-]
-
-const PDF_MODES: { key: 'source' | 'zh' | 'dual'; label: string; title: string }[] = [
-  { key: 'source', label: '原文', title: '只看原版 PDF' },
-  { key: 'zh', label: '译文', title: '只看译文 PDF' },
-  { key: 'dual', label: '对照', title: '左原文 / 右译文对照' },
+const REFLOW_MODES: { key: ViewMode; label: string }[] = [
+  { key: 'bilingual', label: '中英对照' },
+  { key: 'zh', label: '仅译文' },
+  { key: 'en', label: '仅原文（重排）' },
 ]
 
 export function TopBar({
+  active = true,
   paper,
   isDemo,
   mode,
@@ -121,7 +98,6 @@ export function TopBar({
   page,
   canShowPdf,
   pdfMode,
-  onTogglePdf,
   pdfHref,
   pdfExpanded,
   onTogglePdfExpand,
@@ -136,20 +112,11 @@ export function TopBar({
   autoTranslate,
   onToggleAutoTranslate,
   dualMode = false,
-  hasTranslatedPdf,
   onDualViewMode,
   onEnterReflow,
   dualShowSource = true,
   dualSync = true,
   onToggleDualSync,
-  dualZoomLeft = 1,
-  dualZoomRight = 1,
-  onDualZoomLeft,
-  onDualZoomRight,
-  dualSplit = 0.5,
-  dualPageRight,
-  pdfZoom = 1,
-  onPdfZoom,
   pdfTool,
   onPickPdfTool,
   canUndo = false,
@@ -164,6 +131,8 @@ export function TopBar({
   const [toast, setToast] = useState<{ text: string; kind: 'ok' | 'err' } | null>(null)
   const toastTimer = useRef<number | null>(null)
   const downloadRef = useRef<HTMLDetailsElement>(null)
+  const [downloadOpen, setDownloadOpen] = useState(false)
+  const downloadMenuId = useId()
 
   const notify = (text: string, kind: 'ok' | 'err' = 'ok') => {
     if (toastTimer.current) window.clearTimeout(toastTimer.current)
@@ -173,17 +142,29 @@ export function TopBar({
 
   const closeDownloadMenu = () => {
     if (downloadRef.current) downloadRef.current.open = false
+    setDownloadOpen(false)
   }
 
   // 点下拉菜单以外的区域时收起
   useEffect(() => {
+    if (!active) { closeDownloadMenu(); return }
     const onPointerDown = (event: PointerEvent) => {
       const el = downloadRef.current
-      if (el?.open && !el.contains(event.target as Node)) el.open = false
+      if (el?.open && !el.contains(event.target as Node) && !document.getElementById(downloadMenuId)?.contains(event.target as Node)) closeDownloadMenu()
+    }
+    const onEscape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || !downloadRef.current?.open) return
+      event.stopPropagation()
+      closeDownloadMenu()
+      downloadRef.current?.querySelector('summary')?.focus()
     }
     document.addEventListener('pointerdown', onPointerDown)
-    return () => document.removeEventListener('pointerdown', onPointerDown)
-  }, [])
+    document.addEventListener('keydown', onEscape, true)
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown)
+      document.removeEventListener('keydown', onEscape, true)
+    }
+  }, [downloadMenuId, active])
 
   // 示例数据没有 PDF，退回原来的 Markdown 导出
   const handleDownload = async () => {
@@ -228,19 +209,12 @@ export function TopBar({
   }
 
 
-  const pdfModeActive = (key: 'source' | 'zh' | 'dual') =>
-    key === 'source'
-      ? !dualMode
-      : key === 'zh'
-        ? dualMode && !dualShowSource
-        : dualMode && dualShowSource
-
   const readerMode = pdfMode || dualMode
-  const totalPages = paper.page_count || 0
-  const currentPage = page ?? 1
+  const destination = dualMode ? 'dual' : pdfMode ? 'source' : 'reflow'
 
   return (
-    <header className={`topbar${readerMode ? ' is-reader' : ''}`}>
+    <header className={`topbar${readerMode ? ' is-reader' : ' is-reflow'}`}>
+      <ReaderControlDock active={active} onMove={closeDownloadMenu}>
       <div className="topbar-lead">
         {showPanelToggle && onTogglePanel && (readerMode || panelCollapsed) && (
           <button
@@ -257,57 +231,50 @@ export function TopBar({
             <IconBack />
           </button>
         )}
+        {pdfMode && !dualMode && (
+          <button
+            className="icon-btn reader-focus-toggle"
+            data-active={pdfExpanded}
+            aria-pressed={pdfExpanded}
+            title={pdfExpanded ? '收起全宽，保留左侧面板' : '展开原版到全宽'}
+            aria-label={pdfExpanded ? '退出全宽阅读' : '全宽阅读'}
+            onClick={onTogglePdfExpand}
+          >
+            {pdfExpanded ? <IconCollapse /> : <IconExpand />}
+          </button>
+        )}
       </div>
 
-      {readerMode && pdfMode && !dualMode && onPdfZoom && (
-        <div className="topbar-zoom" role="group" aria-label="页面缩放">
-          <PdfZoomControl label="页面" value={pdfZoom} onChange={onPdfZoom} />
+      {canShowPdf && onDualViewMode && onEnterReflow && (
+        <div className="reader-destination-switch" role="group" aria-label="阅读模式">
+          <button type="button" data-key="source" aria-pressed={destination === 'source'} data-active={destination === 'source'}
+            title="查看原版 PDF" onClick={() => onDualViewMode('source')}>原文</button>
+          <button type="button" data-key="dual" aria-pressed={destination === 'dual'} data-active={destination === 'dual'}
+            title="PDF 翻译：左右原文和译文" onClick={() => onDualViewMode('dual')}>PDF 翻译</button>
+          <button type="button" data-key="reflow" aria-pressed={destination === 'reflow'} data-active={destination === 'reflow'}
+            title="重排翻译：按段落流式阅读" onClick={onEnterReflow}>重排翻译</button>
         </div>
       )}
-
-      {readerMode ? (
-        dualMode && dualShowSource ? (
-          <div
-            className="reader-controls is-dual"
-            role="group"
-            aria-label="分栏页码与缩放"
-            style={{ '--dual-split': `${dualSplit * 100}%` } as CSSProperties}
-          >
-            <div className="reader-pane-head">
-              {onDualZoomLeft && (
-                <PdfZoomControl label="原文" value={dualZoomLeft} onChange={onDualZoomLeft} />
-              )}
-              <span className="reader-pager" title="原文当前页码">
-                <b>{currentPage}</b>
-                {totalPages > 0 && <span className="reader-pager-total"> / {totalPages}</span>}
-              </span>
-            </div>
-            <div className="reader-pane-head">
-              {onDualZoomRight && (
-                <PdfZoomControl label="译文" value={dualZoomRight} onChange={onDualZoomRight} />
-              )}
-              <span className="reader-pager" title="译文当前页码">
-                <b>{dualPageRight ?? currentPage}</b>
-                {totalPages > 0 && <span className="reader-pager-total"> / {totalPages}</span>}
-              </span>
-            </div>
-          </div>
-        ) : (
-          <div className="reader-controls" role="group" aria-label="阅读页码与缩放">
-            {dualMode && onDualZoomRight && (
-              <PdfZoomControl label="译文" value={dualZoomRight} onChange={onDualZoomRight} />
-            )}
-            <span className="reader-pager" title="当前页码">
-              <b>{currentPage}</b>
-              {totalPages > 0 && <span className="reader-pager-total"> / {totalPages}</span>}
-            </span>
-          </div>
-        )
-      ) : (
-        <div className="doc-title">
-          {paper.title}
-          {isDemo && <span className="pill" style={{ marginLeft: 10 }}>示例数据</span>}
-        </div>
+      {!readerMode && isDemo ? <span className="pill">示例数据</span> : null}
+      {dualMode && !narrow && onDualViewMode && (
+        <button type="button" className="reader-context-toggle" aria-label="仅显示译文 PDF"
+          aria-pressed={!dualShowSource}
+          title={dualShowSource ? '仅显示译文 PDF' : '恢复原文与译文双栏'}
+          onClick={() => onDualViewMode(dualShowSource ? 'zh' : 'dual')}>
+          仅译文
+        </button>
+      )}
+      {!readerMode && (
+        <select className="reader-context-display" data-tour="reader-mode" aria-label="重排显示方式"
+          value={hasTranslation ? mode : 'en'} disabled={!hasTranslation}
+          title={hasTranslation ? '重排显示方式' : '当前还没有译文'}
+          onChange={event => {
+            const next = event.target.value as ViewMode
+            onMode(next)
+            tourBus.emit('reader:mode-changed', { mode: next })
+          }}>
+          {REFLOW_MODES.map(m => <option key={m.key} value={m.key}>{m.label}</option>)}
+        </select>
       )}
 
       <div className="tools">
@@ -333,70 +300,6 @@ export function TopBar({
             <IconTranslate />
           </button>
         )}
-        {canShowPdf &&
-          onDualViewMode &&
-          (dualMode || (pdfMode && hasTranslatedPdf === true)) && (
-          <div className="segmented" role="tablist" aria-label="PDF 阅读模式">
-            {PDF_MODES.map((m) => {
-              const active = pdfModeActive(m.key)
-              return (
-                <button
-                  key={m.key}
-                  role="tab"
-                  aria-selected={active}
-                  data-active={active}
-                  title={m.title}
-                  onClick={() => onDualViewMode(m.key)}
-                >
-                  {m.label}
-                </button>
-              )
-            })}
-          </div>
-        )}
-        {canShowPdf && onDualViewMode && onEnterReflow && pdfMode && !dualMode && (
-          <div className="translate-entry-group" role="group" aria-label="翻译">
-            {hasTranslatedPdf === false && (
-              <button
-                type="button"
-                className="translate-entry is-pdf"
-                title="PDF 翻译：左侧原文、右侧译文对照"
-                onClick={() => onDualViewMode('dual')}
-              >
-                PDF 翻译
-              </button>
-            )}
-            <button
-              type="button"
-              className="translate-entry is-reflow"
-              title="重排翻译：按段落重排的对照阅读"
-              onClick={onEnterReflow}
-            >
-              重排翻译
-            </button>
-          </div>
-        )}
-        {!readerMode && (
-          <div className="segmented" data-tour="reader-mode" role="tablist" aria-label="阅读模式">
-            {MODES.map((m) => (
-              <button
-                key={m.key}
-                role="tab"
-                aria-selected={mode === m.key}
-                data-active={mode === m.key}
-                disabled={!hasTranslation && m.key !== 'en'}
-                title={!hasTranslation && m.key !== 'en' ? '这篇还没有译文' : undefined}
-                onClick={() => {
-                  onMode(m.key)
-                  tourBus.emit('reader:mode-changed', { mode: m.key })
-                }}
-              >
-                {m.label}
-              </button>
-            ))}
-          </div>
-        )}
-
         {!readerMode && (
           <>
             <button className="icon-btn" title="缩小字号" onClick={() => onScale(scale - 0.08)}>
@@ -406,14 +309,6 @@ export function TopBar({
               <IconPlus />
             </button>
           </>
-        )}
-
-        {readerMode && (
-          <PdfAnnotToolbar
-            activeTool={(pdfTool && pdfTool !== 'hand' ? pdfTool : null) as PdfAnnotTool|null}
-            pan={pdfTool === 'hand'}
-            onPick={onPickPdfTool}
-          />
         )}
 
         {onUndo && (
@@ -429,19 +324,7 @@ export function TopBar({
           </button>
         )}
 
-        {canShowPdf && !dualMode && !pdfMode && (
-          <button
-            className="icon-btn pdf-toggle"
-            data-active={pdfMode}
-            aria-pressed={pdfMode}
-            title={pdfMode ? '返回重排阅读' : '查看原版 PDF'}
-            onClick={onTogglePdf}
-          >
-            <IconPdf />
-          </button>
-        )}
-
-        {(pdfMode || dualMode) && !narrow && (
+        {!narrow && (
           <button
             className="icon-btn pdf-review-toggle"
             data-active={pdfReview}
@@ -461,17 +344,7 @@ export function TopBar({
           </button>
         )}
 
-        {pdfMode && !dualMode && (
-          <button
-            className="icon-btn"
-            data-active={pdfExpanded}
-            aria-pressed={pdfExpanded}
-            title={pdfExpanded ? '收起全宽，保留左侧面板' : '展开原版到全宽'}
-            onClick={onTogglePdfExpand}
-          >
-            {pdfExpanded ? <IconCollapse /> : <IconExpand />}
-          </button>
-        )}
+
 
         {pdfMode && !dualMode && (
           <a
@@ -489,10 +362,12 @@ export function TopBar({
         {!configured && (
           <button
             className="pill warn"
+            aria-label="配置回答模型"
             onClick={onOpenSettings}
             title="未配置回答模型，翻译不会启动"
           >
-            未配置模型
+            <Settings2 aria-hidden="true" />
+            <span>未配置模型</span>
           </button>
         )}
 
@@ -512,9 +387,11 @@ export function TopBar({
         )}
 
 
-        <details className="topbar-download" ref={downloadRef}>
+        <details className="topbar-download" ref={downloadRef} onToggle={event => setDownloadOpen(event.currentTarget.open)}>
           <summary
             className="icon-btn"
+            aria-controls={downloadMenuId}
+            aria-expanded={downloadOpen}
             title={
               dualMode && translatedPdfReady && translatedPdfUrl
                 ? '下载（原版 PDF / 译文 PDF / Markdown）'
@@ -529,7 +406,7 @@ export function TopBar({
               <IconDownload />
             )}
           </summary>
-          <div className="topbar-download-menu">
+          {downloadOpen && <ReaderPopover anchor={downloadRef} className="topbar-download-menu" id={downloadMenuId}>
             {canShowPdf && (
               <button type="button" onClick={handleDownload} disabled={busy !== null}>
                 下载原版 PDF
@@ -553,11 +430,11 @@ export function TopBar({
             >
               导出 Markdown
             </button>
-          </div>
+          </ReaderPopover>}
         </details>
 
 
-        {dualMode && onToggleDualSync && (
+        {dualMode && dualShowSource && onToggleDualSync && (
           <div className="topbar-dual-actions" role="group" aria-label="双栏阅读控制">
             <button
               type="button"
@@ -573,6 +450,9 @@ export function TopBar({
         )}
 
       </div>
+
+      </ReaderControlDock>
+      <PdfAnnotToolbar activeTool={pdfTool} onPick={onPickPdfTool} active={active} textOnly={!readerMode} />
 
       {showTranslationCount && (
         <div className="topbar-progress">

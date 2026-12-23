@@ -24,13 +24,8 @@ import type {
 import type { InlineMath } from '../types'
 import { mediaUrl } from '../lib/mobile'
 import {
-  ERASER_SIZE_MAX,
-  ERASER_SIZE_MIN,
-  eraserPrefs,
   lastAnnotationColor,
   rememberAnnotationColor,
-  rememberEraserPrefs,
-  type EraserMode,
 } from '../lib/annotationPrefs'
 import { CITE_RE, hasCitation } from '../lib/citationMark'
 import { blankUnrenderable, stripDotLeaders, stripUnrenderable } from '../lib/text'
@@ -62,6 +57,7 @@ import {
   IconWavy,
 } from './icons'
 import { MathText } from './MathText'
+import '../wave-underline.css'
 
 /** 自动重点的中文名，正文 tooltip 和「阅读重点」面板共用。 */
 export const HIGHLIGHT_LABELS: Record<HighlightCategory, string> = {
@@ -1139,15 +1135,15 @@ export function PdfToolIcon({ tool }: { tool: PdfTool }) {
   return <IconPen />
 }
 
-const PDF_TOOLS: { key: PdfTool; label: string }[] = [
+export const PDF_TOOLS: { key: PdfTool; label: string }[] = [
   { key: 'hand', label: '浏览：按住页面拖动平移' },
   { key: 'highlight', label: '高亮：选中文字直接完成高亮' },
   { key: 'underline', label: '下划线批注：选中文字直接添加下划线' },
   { key: 'wavy', label: '波浪线批注：选中文字直接添加波浪线' },
-  { key: 'rect', label: '矩形选中：拖出矩形区域高亮' },
+  { key: 'rect', label: '矩形选中：拖出红色矩形框' },
   { key: 'marker', label: '荧光笔：按住鼠标或数位笔圈点勾画（半透明荧光）' },
-  { key: 'laser', label: '激光笔：按住鼠标或数位笔临时指示（随后淡出）' },
   { key: 'pen', label: '手写笔：按住鼠标或数位笔自由勾画' },
+  { key: 'laser', label: '激光笔：按住鼠标或数位笔临时指示（随后淡出）' },
   { key: 'eraser', label: '橡皮：擦掉荧光笔涂抹与手写笔迹' },
 ]
 
@@ -1242,9 +1238,9 @@ export function PdfToolPalette({
       {PDF_TOOLS.map((tool) => {
         const active = activeTool === tool.key
         const color =
-          tool.key === 'highlight' || tool.key === 'rect' || tool.key === 'marker'
+          tool.key === 'highlight' || tool.key === 'marker'
             ? hlColor
-            : tool.key === 'hand' || tool.key === 'laser' || tool.key === 'eraser'
+            : tool.key === 'hand' || tool.key === 'rect' || tool.key === 'laser' || tool.key === 'eraser'
               ? null
               : cmColor
         return (
@@ -1263,185 +1259,6 @@ export function PdfToolPalette({
           </button>
         )
       })}
-    </div>
-  )
-}
-
-/**
- * PDF 阅读顶部的标注工具条：图标切换鼠标状态。
- *
- * 顺序对齐用户习惯：浏览（手型）/ 下划线 / 波浪线 / 矩形 / 高亮 / 荧光笔 / 激光笔 / 手写笔 / 橡皮。
- * 点已激活的工具再次点击可退出标注模式，回到普通文本选择；橡皮右侧的小箭头展开
- * 「像素橡皮 / 笔画橡皮」与橡皮大小设置。
- */
-export function PdfAnnotToolbar({
-  activeTool,
-  pan,
-  onPick,
-}: {
-  /** 当前标注工具（不含手型） */
-  activeTool: PdfAnnotTool | null
-  /** 手型工具（浏览/平移）是否激活 */
-  pan: boolean
-  onPick: (tool: PdfTool) => void
-}) {
-  const ORDER: PdfTool[] = [
-    'hand',
-    'underline',
-    'wavy',
-    'rect',
-    'highlight',
-    'marker',
-    'laser',
-    'pen',
-    'eraser',
-  ]
-  const LABEL: Record<PdfTool, string> = {
-    hand: '浏览：按住页面拖动平移',
-    underline: '下划线',
-    wavy: '波浪线',
-    rect: '矩形选中',
-    highlight: '高亮',
-    marker: '荧光笔',
-    laser: '激光笔',
-    pen: '手写笔',
-    eraser: '橡皮：擦掉荧光笔涂抹与手写笔迹',
-  }
-  const [eraserOpen, setEraserOpen] = useState(false)
-  const [eraser, setEraser] = useState(eraserPrefs)
-  // 窄屏时把整条标注工具收进「标注」按钮的浮层里（宽屏 CSS 会忽略此状态直接平铺）
-  const [open, setOpen] = useState(false)
-  const rootRef = useRef<HTMLDivElement>(null)
-  useEffect(() => {
-    if (!open) return
-    const onDown = (event: PointerEvent) => {
-      if (rootRef.current && !rootRef.current.contains(event.target as Node)) setOpen(false)
-    }
-    document.addEventListener('pointerdown', onDown)
-    return () => document.removeEventListener('pointerdown', onDown)
-  }, [open])
-  const updateEraser = (next: { mode?: EraserMode; size?: number }) => {
-    const merged = {
-      mode: next.mode ?? eraser.mode,
-      size: next.size ?? eraser.size,
-    }
-    setEraser(merged)
-    rememberEraserPrefs(merged)
-  }
-  // 展开设置面板时顺带激活橡皮，减少一次点击
-  const toggleEraserPanel = () => {
-    if (activeTool !== 'eraser') onPick('eraser')
-    setEraserOpen((prev) => !prev)
-  }
-  const currentTool: PdfTool = pan ? 'hand' : (activeTool ?? 'hand')
-  return (
-    <div
-      ref={rootRef}
-      className="pdf-annot-toolbar"
-      data-open={open}
-      role="toolbar"
-      aria-label="标注工具"
-      onPointerDown={(event) => event.stopPropagation()}
-      onContextMenu={(event) => {
-        event.preventDefault()
-        event.stopPropagation()
-      }}
-    >
-      <button
-        type="button"
-        className="pdf-annot-trigger"
-        data-active={open}
-        aria-expanded={open}
-        title="标注工具"
-        aria-label="标注工具"
-        onClick={() => setOpen((v) => !v)}
-      >
-        <PdfToolIcon tool={currentTool} />
-        <IconChevronDown />
-      </button>
-      <div className="pdf-annot-items">
-      {ORDER.map((tool) => {
-        const active = tool === 'hand' ? pan : activeTool === tool
-        if (tool !== 'eraser') {
-          return (
-            <button
-              key={tool}
-              type="button"
-              className="pdf-annot-tool-btn"
-              data-active={active}
-              aria-pressed={active}
-              title={LABEL[tool]}
-              aria-label={LABEL[tool]}
-              onClick={() => { onPick(tool); setOpen(false) }}
-            >
-              <PdfToolIcon tool={tool} />
-            </button>
-          )
-        }
-        return (
-          <span key={tool} className="pdf-eraser-tool">
-            <button
-              type="button"
-              className="pdf-annot-tool-btn"
-              data-active={active}
-              aria-pressed={active}
-              title={LABEL[tool]}
-              aria-label={LABEL[tool]}
-              onClick={() => { onPick(tool); setOpen(false) }}
-            >
-              <PdfToolIcon tool={tool} />
-            </button>
-            <button
-              type="button"
-              className="pdf-annot-tool-btn pdf-eraser-caret"
-              data-active={eraserOpen}
-              aria-expanded={eraserOpen}
-              title="橡皮设置：像素/笔画与大小"
-              aria-label="橡皮设置"
-              onClick={toggleEraserPanel}
-            >
-              <IconChevronDown />
-            </button>
-            {eraserOpen && (
-              <div className="pdf-eraser-panel" role="dialog" aria-label="橡皮设置">
-                <div className="pdf-eraser-row">
-                  <span className="pdf-eraser-label">模式</span>
-                  <div className="pdf-eraser-seg" role="group" aria-label="橡皮模式">
-                    <button
-                      type="button"
-                      data-active={eraser.mode === 'pixel'}
-                      onClick={() => updateEraser({ mode: 'pixel' })}
-                    >
-                      像素橡皮
-                    </button>
-                    <button
-                      type="button"
-                      data-active={eraser.mode === 'stroke'}
-                      onClick={() => updateEraser({ mode: 'stroke' })}
-                    >
-                      笔画橡皮
-                    </button>
-                  </div>
-                </div>
-                <div className="pdf-eraser-row">
-                  <span className="pdf-eraser-label">大小</span>
-                  <input
-                    type="range"
-                    min={ERASER_SIZE_MIN}
-                    max={ERASER_SIZE_MAX}
-                    step={1}
-                    value={eraser.size}
-                    aria-label="橡皮大小"
-                    onChange={(event) => updateEraser({ size: Number(event.target.value) })}
-                  />
-                  <span className="pdf-eraser-size">{eraser.size}px</span>
-                </div>
-              </div>
-            )}
-          </span>
-        )
-      })}
-      </div>
     </div>
   )
 }

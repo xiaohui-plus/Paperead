@@ -1,5 +1,6 @@
 import type { Paper } from '../types'
 import { mediaUrl } from './mobile'
+import { listPapers } from './library'
 
 /**
  * 数据加载。
@@ -17,6 +18,17 @@ async function getJson(url: string) {
     throw new Error((data as any).detail || `加载失败（HTTP ${res.status}）`)
   }
   return res.json()
+}
+
+/** Uploaded PDF metadata is available before expensive layout parsing finishes. */
+export async function loadPaperPreview(paperId: string): Promise<{ paper: Paper; error: string }> {
+  const row = (await listPapers()).find(item => item.id === paperId)
+  if (!row) throw new Error('论文不存在')
+  return { paper: {
+    paper_id: row.id, title: row.title || row.filename, authors: row.authors || '',
+    affiliation: '', page_count: row.pages, columns: 1, glossary: {}, blocks: [],
+    progress: { pct: row.read_pct || 0, block_id: row.read_block || '', page: row.read_page || 1 },
+  }, error: row.status === 'failed' ? (row.error || '论文解析失败') : '' }
 }
 
 export async function loadPaper(paperId = 'demo'): Promise<Paper> {

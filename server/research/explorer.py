@@ -111,6 +111,14 @@ def _list_children(directory: Path, root: Path | None = None) -> list[dict[str, 
             path = Path(entry.path)
         except OSError:
             continue
+        # Do not even expose metadata for symlinks/junctions targeting outside
+        # the selected project root. The preview and mutation endpoints also
+        # validate their requested paths via resolve_in_root.
+        if root is not None:
+            try:
+                resolve_in_root(root, path.relative_to(root).as_posix())
+            except (OSError, ValueError, RuntimeError):
+                continue
         item = _entry(path, root)
         if item is None:
             continue

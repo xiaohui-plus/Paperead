@@ -203,6 +203,123 @@ def _call_agent(client: TestClient):
     )
 
 
+def test_deepseek_reference_stays_local(monkeypatch, tmp_path):
+    import httpx
+    from paperead.env import DEEPSEEK_KEY_REF
+    from server import llm_proxy
+
+    data = _prepare(monkeypatch, tmp_path)
+    secret = "unit-test-deepseek-only"
+    monkeypatch.setenv("DEEPSEEK_API_KEY", secret)
+    base = "https://api.deepseek.com/v1"
+    entry = dict(id="ds", kind="answer", model="deepseek-flash", baseUrl=base, apiKey=DEEPSEEK_KEY_REF)
+    settings = {"models": [entry], "active": {"answer": "ds"}, "version": 2}
+    (data / "model-settings.json").write_text(json.dumps({"settings": settings}), encoding="utf-8")
+    import server.main as main
+
+    importlib.reload(main)
+    calls = []
+
+    async def fake_stream(client, method, url, *, json_body, headers, label):
+        calls.append(url)
+        assert headers["authorization"] == f"Bearer {secret}"
+        return httpx.Response(200, content=b"data: [DONE]\n\n", headers={"content-type": "text/event-stream"})
+
+    monkeypatch.setattr(llm_proxy, "_open_stream", fake_stream)
+    client = TestClient(main.app)
+    answer = main._saved_answer_model()
+    assert answer.api_key == DEEPSEEK_KEY_REF
+    assert main._to_llm_config(answer).api_key == secret
+    assert secret not in client.get("/api/settings/models").text
+    assert client.put("/api/research/model", json=answer.model_dump()).json()["configured"]
+    assert _call_agent(client).status_code == 200
+    assert calls == [base + "/chat/completions"]
+    assert secret not in (data / "research-model.json").read_text(encoding="utf-8")
+
+    monkeypatch.setenv("PAPEREAD_SEARCH_BASE_URL", "https://example.invalid")
+    assert client.post("/api/llm-proxy/anthropic/v1/messages", json={}).status_code == 400
+    other = {**answer.model_dump(), "base_url": "https://example.invalid/v1"}
+    assert client.post("/api/ping", json={"config": other}).status_code == 422
+    assert not client.put("/api/research/model", json=other).json()["configured"]
+    assert _call_agent(client).status_code == 503
+    monkeypatch.delenv("DEEPSEEK_API_KEY")
+    assert not client.put("/api/research/model", json=answer.model_dump()).json()["configured"]
+    assert _call_agent(client).status_code == 503
+    assert len(calls) == 1
+
+
+def test_file_key_is_write_only_and_kept_when_blank(monkeypatch, tmp_path):
+    data = _prepare(monkeypatch, tmp_path)
+    _settings_with_model(data)
+    import server.main as main
+
+    importlib.reload(main)
+    client = TestClient(main.app)
+    result = client.get("/api/settings/models")
+    row = result.json()["settings"]["models"][0]
+    assert "apiKey" not in row and "sk-1234" not in result.text
+    assert row["keySource"] == "file" and row["keyConfigured"]
+    ref = row["keyRef"]
+    args = dict(base_url=row["baseUrl"], model=row["model"], api_key=ref)
+    assert main._to_llm_config(main.LLMConfigIn(**args)).api_key == "sk-1234567890abcdef"
+    assert client.post("/api/ping", json={"config": args}).status_code == 200
+    assert client.get("/api/sync/mobile-models").status_code == 403
+    assert client.get("/api/research/model").json()["api_key"] == ""
+    assert "sk-1234" not in (data / "research-model.json").read_text(encoding="utf-8")
+
+    def save(**updates):
+        return client.put("/api/settings/models", json={
+            "settings": {"version": 2, "active": {"answer": "m1"}, "models": [{**row, **updates}]}
+        })
+
+    assert save(apiKey="  ", model="another-model").status_code == 200
+    assert main._saved_answer_model().api_key == "sk-1234567890abcdef"
+    assert save(apiKey=ref, baseUrl="https://other.invalid/v1").status_code == 400
+    assert save(apiKey="", baseUrl="https://other.invalid/v1").status_code == 400
+    assert client.post("/api/ping", json={
+        "config": {**args, "base_url": "https://other.invalid/v1"}
+    }).status_code == 422
+    assert main._saved_answer_model().api_key == "sk-1234567890abcdef"
+
+    new_key = "replacement-test-key"
+    saved = save(apiKey=new_key)
+    assert saved.status_code == 200 and new_key not in saved.text
+    assert new_key not in client.get("/api/settings/models").text
+    assert main._to_llm_config(main.LLMConfigIn(**args)).api_key == new_key
+    assert client.put("/api/settings/models", json={"settings": {"models": []}}).is_success
+    assert client.post("/api/ping", json={"config": args}).status_code == 422
+    assert save(apiKey=ref).status_code == 400
+
+
+def test_blank_keeps_environment_reference_until_replaced(monkeypatch, tmp_path):
+    data = _prepare(monkeypatch, tmp_path)
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "only-in-process-test")
+    import server.main as main
+
+    importlib.reload(main)
+    client = TestClient(main.app)
+    row = dict(id="a", kind="answer", baseUrl="https://api.deepseek.com/v1",
+               model="deepseek-flash", apiKey="env:DEEPSEEK_API_KEY")
+    res = client.put("/api/settings/models", json={"settings": {"models": [row]}})
+    public = res.json()["settings"]["models"][0]
+    assert public["keySource"] == "environment" and public["keyConfigured"]
+    assert "only-in-process-test" not in res.text
+    vision = {**public, "id": "v", "kind": "vision", "linkedFrom": "answer"}
+    res = client.put("/api/settings/models", json={"settings": {"models": [
+        {**public, "apiKey": ""}, vision,
+    ]}})
+    assert res.status_code == 200
+    assert main._saved_answer_model().api_key == "env:DEEPSEEK_API_KEY"
+    assert "only-in-process-test" not in (data / "model-settings.json").read_text(encoding="utf-8")
+    monkeypatch.delenv("DEEPSEEK_API_KEY")
+    assert not client.get("/api/settings/models").json()["settings"]["models"][0]["keyConfigured"]
+    res = client.put("/api/settings/models", json={"settings": {"models": [
+        {**public, "apiKey": "new-manual-key"},
+    ]}})
+    assert res.json()["settings"]["models"][0]["keySource"] == "file"
+    assert main._saved_answer_model().api_key == "new-manual-key"
+
+
 def test_agent_proxy_wraps_non_streaming_completion(monkeypatch, tmp_path: Path):
     """供应商忽略 stream:true 时，代理要把完整结果改写成 SSE，agent 才不会 0 秒失败。"""
     _prepare(monkeypatch, tmp_path)

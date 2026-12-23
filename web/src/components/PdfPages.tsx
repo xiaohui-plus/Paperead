@@ -3,16 +3,19 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
-  useMemo,
   useRef,
   useState,
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
+  type CSSProperties,
 } from 'react'
 import { Document, Page, pdfjs } from 'react-pdf'
 import { createPortal } from 'react-dom'
 import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
 import 'react-pdf/dist/Page/TextLayer.css'
+import '../pdf-ink-input.css'
+import { mergeWaveLineRects, waveRoomRatio } from '../lib/pdfWaveUnderline'
+import { InkBounds, InkTrace, pointInRect, pointerSamples, rectangleOutline, type InkPoint } from '../lib/pdfInkInput'
 import { mediaUrl } from '../lib/mobile'
 import type { Block, ReaderQuoteDraft } from '../types'
 import type {
@@ -26,8 +29,8 @@ import type {
   ReadingHighlight,
 } from '../lib/library'
 import { ANNOTATION_COLOR_HEX } from '../lib/library'
-import { lastAnnotationColor, eraserPrefs } from '../lib/annotationPrefs'
-import { IconChevron } from './icons'
+import { penPrefs, eraserPrefs } from '../lib/annotationPrefs'
+import { PdfMarginNotes } from './WordCommentMargin'
 import type { AnnotationActions } from './Annotations'
 import { PDF_VIEWPORT_RESIZED } from '../lib/pdfViewport'
 import {
@@ -53,6 +56,7 @@ import {
 pdfjs.GlobalWorkerOptions.workerSrc = workerUrl
 
 interface Props {
+  active?: boolean
   paperId: string
   pageCount: number
   /** 每页 [宽, 高]（PDF 点）；用来给页图占位，跳页时不会因为图片没加载而错位 */
@@ -301,10 +305,12 @@ const PdfAnnotationLayer = memo(function PdfAnnotationLayer({
   page,
   annotations,
   pdfSide,
+  pageAspect,
 }: {
   page: number
   annotations: Annotation[]
   pdfSide: 'source' | 'zh'
+  pageAspect: number
 }) {
   const items = annotations.filter(
     (item) =>
@@ -328,13 +334,21 @@ const PdfAnnotationLayer = memo(function PdfAnnotationLayer({
     const group =
       groups.get(key) ??
       { kind: item.kind, color: item.color, lineStyle, rects: [] }
-    group.rects.push(...(pdfSide === 'zh' ? item.rects ?? [] : mergeLineRects(item.rects ?? [], 1.2)))
+    const sourceRects = item.rects ?? []
+    group.rects.push(...(lineStyle === 'wavy'
+      ? mergeWaveLineRects(sourceRects, pageAspect)
+      : pdfSide === 'zh' ? sourceRects : mergeLineRects(sourceRects, 1.2)))
     groups.set(key, group)
   }
+  const waveGroups = [...groups.values()].filter(group => group.lineStyle === 'wavy')
+  const mergedWaves = new Map(waveGroups.map(group => [group, mergeWaveLineRects(group.rects, pageAspect, false)]))
+  const allWaves = [...mergedWaves.values()].flat()
   return (
     <div className="pdf-annot-layer" aria-hidden>
       {[...groups.entries()].flatMap(([key, group]) =>
-        mergeOverlaps(group.rects).map((rect, index) => (
+        (mergedWaves.get(group) ?? mergeOverlaps(group.rects)).map((rect, index) => {
+          const room = group.lineStyle === 'wavy' ? waveRoomRatio(rect, allWaves) : undefined
+          return (
           <span
             key={`${key}-${index}`}
             className={`pdf-annot pdf-annot-${group.kind} pdf-annot-${group.color}${
@@ -345,29 +359,28 @@ const PdfAnnotationLayer = memo(function PdfAnnotationLayer({
               top: `${rect.y * 100}%`,
               width: `${rect.w * 100}%`,
               height: `${rect.h * 100}%`,
-            }}
+              ...(room !== undefined ? { '--wave-room': `${room * 100}%` } : {}),
+            } as CSSProperties}
           />
-        )),
+        )}),
       )}
     </div>
   )
 })
 
-/** 自由绘制：正在画的那一笔（跟随鼠标实时预览）。 */
-interface LiveDraw {
+interface DrawGesture {
+  pointerId: number
   page: number
+  frame: HTMLElement
+  capture: HTMLDivElement
   tool: PdfDrawTool
-  points: { x: number; y: number }[]
-  color: string
-  width: number
-  opacity: number
+  bounds: InkBounds
+  trace: InkTrace | null
+  annotationColor: AnnotationColor
 }
-
-/** 激光笔轨迹：临时显示，随后淡出，不持久化。 */
-interface LaserDraw {
-  id: string
-  page: number
-  points: { x: number; y: number }[]
+interface PendingInk {
+  rowId: string | null
+  timeout: number | null
 }
 
 /** 把一条笔迹渲染成 SVG 折线（单点渲染成一个小圆点）。 */
@@ -465,80 +478,6 @@ function sameStrokes(left: PdfStroke[], right: PdfStroke[]): boolean {
   }
   return true
 }
-
-/** 实时绘制层：正在画的笔迹（含矩形框选预览）与激光笔轨迹。 */
-const PdfDrawOverlay = memo(function PdfDrawOverlay({
-  page,
-  live,
-  lasers,
-}: {
-  page: number
-  live: LiveDraw | null
-  lasers: LaserDraw[]
-}) {
-  const onPage = lasers.filter((item) => item.page === page)
-  const liveHere = live && live.page === page ? live : null
-  if (!onPage.length && !liveHere) return null
-  return (
-    <svg className="pdf-draw-layer" viewBox="0 0 1 1" preserveAspectRatio="none" aria-hidden>
-      {onPage.map((laser) => (
-        <polyline
-          key={laser.id}
-          className="pdf-laser-stroke"
-          points={laser.points.map((p) => `${p.x},${p.y}`).join(' ')}
-          fill="none"
-          stroke="#e11d48"
-          strokeWidth={3}
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          vectorEffect="non-scaling-stroke"
-        />
-      ))}
-      {liveHere &&
-        (liveHere.tool === 'rect' ? (
-          (() => {
-            const a = liveHere.points[0]
-            const b = liveHere.points[liveHere.points.length - 1] ?? a
-            const x = Math.min(a.x, b.x)
-            const y = Math.min(a.y, b.y)
-            return (
-              <rect
-                x={x}
-                y={y}
-                width={Math.abs(b.x - a.x)}
-                height={Math.abs(b.y - a.y)}
-                fill="rgba(211,47,47,0.06)"
-                stroke="#d32f2f"
-                strokeWidth={1.6}
-                vectorEffect="non-scaling-stroke"
-              />
-            )
-          })()
-        ) : liveHere.tool === 'laser' ? (
-          <polyline
-            className="pdf-laser-live"
-            points={liveHere.points.map((p) => `${p.x},${p.y}`).join(' ')}
-            fill="none"
-            stroke="#e11d48"
-            strokeWidth={3}
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            vectorEffect="non-scaling-stroke"
-          />
-        ) : (
-          <InkStroke
-            stroke={{
-              points: liveHere.points.map((p) => [p.x, p.y] as [number, number]),
-              color: liveHere.color,
-              width: liveHere.width,
-              opacity: liveHere.opacity,
-            }}
-            marker={liveHere.tool === 'marker'}
-          />
-        ))}
-    </svg>
-  )
-})
 
 /**
  * 聚焦层：备注面板点某条标注后，在 PDF 上把对应矩形高亮闪一下（原文 ↔ 批注双向对应）。
@@ -809,233 +748,8 @@ function pdfPixelRatio(): number {
 }
 
 /** 审阅模式右侧批注栏宽度与卡片间距（布局像素）。 */
-const REVIEW_WIDTH = 280
+const REVIEW_WIDTH = 244
 const REVIEW_GAP = 16
-const CARD_GAP = 8
-
-const NOTE_TYPE_LABEL: Record<Annotation['kind'], string> = {
-  highlight: '荧光笔',
-  comment: '批注',
-  ink: '手写',
-}
-
-/**
- * 审阅模式：在一页右侧按批注在页面里的纵向位置渲染卡片。
- *
- * 卡片默认绝对定位、按 rects[0].y 对到页面对应行，互相重叠时向下让位；
- * 一页批注太多、整体超出页面高度时整列上移，避免压到下一页。
- * 可用宽度不足时（stacked）改为在页面下方按顺序排列。
- */
-function PdfMarginNotes({
-  page,
-  annotations,
-  frameHeight,
-  stacked,
-  actions,
-  focusAnnotation,
-  pdfSide,
-}: {
-  page: number
-  annotations: Annotation[]
-  frameHeight: number
-  stacked: boolean
-  actions?: AnnotationActions
-  focusAnnotation?: { id: string; at: number } | null
-  pdfSide: 'source' | 'zh'
-}) {
-  const items = useMemo(
-    () =>
-      annotations
-        .filter(
-          (item) =>
-            item.page === page &&
-            item.rects?.length &&
-            annotationOnSide(item, pdfSide) &&
-            !isDrawStrokeAnnotation(item),
-        )
-        .sort(
-          (a, b) =>
-            (a.rects?.[0]?.y ?? 0) - (b.rects?.[0]?.y ?? 0) ||
-            a.created_at - b.created_at,
-        ),
-    [annotations, page, pdfSide],
-  )
-  const cardRefs = useRef(new Map<string, HTMLElement>())
-  const [tops, setTops] = useState<Record<string, number>>({})
-  const [contentHeight, setContentHeight] = useState(frameHeight)
-  // 删除二次确认：客户端 WebView 下原生 window.confirm 返回值不可靠，
-  // 改由组件内状态控制「确认 / 取消」，取消绝不触发删除。
-  const [confirmId, setConfirmId] = useState<string | null>(null)
-  // 右侧批注卡片默认折叠成「序号 + 类型 + 引用首行」，点条目展开完整引用与笔记
-  const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({})
-  const isExpanded = (id: string) => Boolean(expandedIds[id])
-  const toggleExpanded = (id: string) =>
-    setExpandedIds((prev) => ({ ...prev, [id]: !prev[id] }))
-
-  useLayoutEffect(() => {
-    if (stacked) {
-      setTops({})
-      setContentHeight(frameHeight)
-      return
-    }
-    const next: Record<string, number> = {}
-    let cursor = 0
-    for (const item of items) {
-      const height = cardRefs.current.get(item.id)?.offsetHeight ?? 96
-      const desired = Math.max(0, (item.rects?.[0]?.y ?? 0) * frameHeight - 14)
-      const top = Math.max(desired, cursor)
-      next[item.id] = top
-      cursor = top + height + CARD_GAP
-    }
-    // 卡片整体超过页面高度时整列上移，优先保证第一条贴近原位置
-    const bottom = items.length ? cursor - CARD_GAP : 0
-    const overflow = bottom - frameHeight
-    if (overflow > 0 && items.length) {
-      const firstId = items[0].id
-      const shift = Math.min(overflow, next[firstId] ?? 0)
-      if (shift > 0) {
-        for (const key of Object.keys(next)) next[key] -= shift
-      }
-    }
-    setTops(next)
-    setContentHeight(Math.max(frameHeight, bottom))
-  }, [items, frameHeight, stacked, expandedIds])
-
-  useEffect(() => {
-    if (!focusAnnotation) return
-    const el = cardRefs.current.get(focusAnnotation.id)
-    if (!el) return
-    // 定位到折叠中的条目时先展开，再滚到展开后的位置
-    setExpandedIds((prev) =>
-      prev[focusAnnotation.id] ? prev : { ...prev, [focusAnnotation.id]: true },
-    )
-    let timer = 0
-    const raf = window.requestAnimationFrame(() => {
-      el.scrollIntoView({ behavior: 'smooth', block: 'center' })
-      el.classList.remove('is-flash')
-      void el.offsetWidth
-      el.classList.add('is-flash')
-      timer = window.setTimeout(() => el.classList.remove('is-flash'), 1500)
-    })
-    return () => {
-      window.cancelAnimationFrame(raf)
-      window.clearTimeout(timer)
-      el.classList.remove('is-flash')
-    }
-  }, [focusAnnotation])
-
-  return (
-    <aside
-      className={`pdf-margin-notes${stacked ? ' is-stacked' : ''}`}
-      aria-label={`第 ${page} 页批注`}
-      style={
-        stacked
-          ? undefined
-          : { height: `${Math.max(frameHeight, contentHeight)}px` }
-      }
-    >
-      {items.map((item, index) => {
-        const top = tops[item.id]
-        const expanded = isExpanded(item.id)
-        return (
-          <article
-            className={`pdf-margin-card${expanded ? '' : ' is-collapsed'}`}
-            key={`${item.id}-${item.updated_at}`}
-            data-annotation-id={item.id}
-            data-color={item.color}
-            ref={(node) => {
-              if (node) cardRefs.current.set(item.id, node)
-              else cardRefs.current.delete(item.id)
-            }}
-            onClick={(event) => {
-              const target = event.target as HTMLElement
-              // 输入框、按钮等交互控件不触发折叠，避免误收已编辑的卡片
-              if (target.closest('textarea, input, button, a, select')) return
-              toggleExpanded(item.id)
-            }}
-            style={
-              stacked
-                ? undefined
-                : {
-                    top: `${top ?? 0}px`,
-                    visibility: top === undefined ? 'hidden' : undefined,
-                  }
-            }
-          >
-            <header className="pdf-margin-head">
-              <span className="pdf-margin-index">{index + 1}</span>
-              <span
-                className={`note-swatch note-${item.kind} note-${item.kind}-${item.color}`}
-                aria-hidden
-              />
-              <span className="pdf-margin-type">{NOTE_TYPE_LABEL[item.kind]}</span>
-              <button
-                type="button"
-                className="note-fold pdf-margin-fold"
-                title={expanded ? '收起这条批注' : '展开这条批注'}
-                aria-label={expanded ? '收起这条批注' : '展开这条批注'}
-                aria-expanded={expanded}
-                onClick={() => toggleExpanded(item.id)}
-              >
-                <IconChevron />
-              </button>
-              {!stacked && <span className="pdf-margin-page">P{page}</span>}
-              {actions && (
-                confirmId === item.id ? (
-                  <span className="pdf-margin-confirm">
-                    <button
-                      className="link-btn danger"
-                      type="button"
-                      onClick={() => {
-                        setConfirmId(null)
-                        void actions.remove(item.id)
-                      }}
-                    >
-                      确认删除
-                    </button>
-                    <button
-                      className="link-btn"
-                      type="button"
-                      onClick={() => setConfirmId(null)}
-                    >
-                      取消
-                    </button>
-                  </span>
-                ) : (
-                  <button
-                    className="link-btn danger pdf-margin-delete"
-                    type="button"
-                    title="删除这条批注"
-                    onClick={() => setConfirmId(item.id)}
-                  >
-                    删除
-                  </button>
-                )
-              )}
-            </header>
-            <p className="pdf-margin-quote">{item.quote}</p>
-            <textarea
-              className="note-input pdf-margin-input"
-              defaultValue={item.note}
-              placeholder={
-                item.kind === 'comment' ? '写下你的批注…' : '给这处荧光笔补一句笔记…'
-              }
-              rows={2}
-              disabled={!actions}
-              onBlur={(event) => {
-                const next = event.target.value
-                if (actions && next !== item.note) {
-                  void actions.update(item.id, { note: next })
-                }
-              }}
-            />
-          </article>
-        )
-      })}
-    </aside>
-  )
-}
-
 /**
  * 原版 PDF 视图：逐页竖排、连续滚动。
  *
@@ -1044,6 +758,7 @@ function PdfMarginNotes({
  * 保证任何环境都能看论文。
  */
 export const PdfPages = memo(function PdfPages({
+  active = true,
   paperId,
   pageCount,
   pageSizes,
@@ -1238,7 +953,7 @@ export const PdfPages = memo(function PdfPages({
       const el = autoTipRef.current
       if (!el) return
       const selection = window.getSelection()
-      if (pan || (selection && !selection.isCollapsed)) {
+      if (pan || isPdfDrawTool(activeTool) || (selection && !selection.isCollapsed)) {
         el.style.display = 'none'
         return
       }
@@ -1279,7 +994,7 @@ export const PdfPages = memo(function PdfPages({
       el.style.top = `${(event.clientY - 12) / zoom}px`
       el.style.display = 'block'
     },
-    [pan, autoRects],
+    [pan, activeTool, autoRects],
   )
 
   const measurePageHighlights = useCallback((page: number) => {
@@ -1384,6 +1099,7 @@ export const PdfPages = memo(function PdfPages({
 
   // Esc：收起右键菜单并退出标注模式，回到普通划词
   useEffect(() => {
+    if (!active) { setPalette(null); setSelection(null); return }
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return
       setPalette(null)
@@ -1394,7 +1110,7 @@ export const PdfPages = memo(function PdfPages({
     }
     document.addEventListener('keydown', onKey)
     return () => document.removeEventListener('keydown', onKey)
-  }, [activeTool, pan, onToolChange, pdfSide])
+  }, [active, activeTool, pan, onToolChange, pdfSide])
 
   useEffect(() => {
     if (pdfSide === 'zh') setSelection(null)
@@ -1583,9 +1299,10 @@ export const PdfPages = memo(function PdfPages({
   }, [syncSelectionRects])
 
   useEffect(() => {
+    if (!active) return
     document.addEventListener('selectionchange', queueSelectionSync)
     return () => document.removeEventListener('selectionchange', queueSelectionSync)
-  }, [queueSelectionSync])
+  }, [active, queueSelectionSync])
 
   // 切到页图模式（无文本层）时清掉自定义高亮
   useEffect(() => {
@@ -2051,7 +1768,7 @@ export const PdfPages = memo(function PdfPages({
       const kind: AnnotationKind = activeTool === 'highlight' ? 'highlight' : 'comment'
       const lineStyle: AnnotationLineStyle | null =
         activeTool === 'highlight' ? null : activeTool
-      void createAnnotation(next, lastAnnotationColor(kind), kind, lineStyle, false)
+      void createAnnotation(next, penPrefs(activeTool).color, kind, lineStyle, false)
       return
     }
     setSelection(next)
@@ -2145,6 +1862,7 @@ export const PdfPages = memo(function PdfPages({
    * 双击仍走原逻辑切到批注栏，所以这里延时后再弹，双击会被取消。
    */
   const onFrameClick = (event: ReactMouseEvent<HTMLDivElement>) => {
+    if (isPdfDrawTool(activeTool)) return
     if (event.detail > 1 && pdfSide === 'zh') {
       // 三击：把原生选区扩到整行。译文层合并后一行就是一个 span，左右栏各自独立。
       if (event.detail === 3) {
@@ -2154,7 +1872,7 @@ export const PdfPages = memo(function PdfPages({
       }
       return
     }
-    if (pan || activeTool || reviewMode || !annotationActions || event.button !== 0) return
+    if (pan || activeTool || !annotationActions || event.button !== 0) return
     const sel = window.getSelection()
     if (sel && !sel.isCollapsed && sel.toString().trim()) return
     const hit = hitAnnotationAt(event)
@@ -2167,7 +1885,7 @@ export const PdfPages = memo(function PdfPages({
       peekTimer.current = null
       setSelection(null)
       // 对照模式：单击批注直接拉起右侧固定批注栏并定位，不再浮出小组件
-      if (clickOpensSidebar && onOpenAnnotation) {
+      if ((clickOpensSidebar || reviewMode) && onOpenAnnotation) {
         onOpenAnnotation(hit.annotation)
         return
       }
@@ -2237,53 +1955,83 @@ export const PdfPages = memo(function PdfPages({
     await createAnnotation(current, color, kind, line, true)
   }
 
-  // ── 自由绘制（矩形 / 荧光笔 / 激光笔 / 手写笔）────────────────────────
-  const drawRef = useRef<{
-    page: number
-    frame: HTMLElement
-    tool: PdfDrawTool
-    points: { x: number; y: number }[]
-  } | null>(null)
-  const [liveDraw, setLiveDraw] = useState<LiveDraw | null>(null)
-  // 橡皮拖拽中的实时笔迹；null 表示当前没有擦除操作
+  // ── 自由绘制：采样与显示独立于 React，页面只在真正保存后更新 ──────────────
+  const drawRef = useRef<DrawGesture | null>(null)
   const [erasePreview, setErasePreview] = useState<Map<string, PdfStroke[]> | null>(null)
   const eraseRef = useRef<EraseSession | null>(null)
+  const erasePaintRaf = useRef<number | null>(null)
   const eraserRingRef = useRef<HTMLDivElement | null>(null)
-  const [lasers, setLasers] = useState<LaserDraw[]>([])
-  const laserTimers = useRef<number[]>([])
-  useEffect(
-    () => () => {
-      laserTimers.current.forEach((t) => window.clearTimeout(t))
-      laserTimers.current = []
-    },
-    [],
-  )
+  const pendingInk = useRef(new Map<InkTrace, PendingInk>())
+  const [failedInk, setFailedInk] = useState<Array<{ trace: InkTrace; retry: () => void }>>([])
+  const laserInk = useRef(new Map<InkTrace, number>())
+  const paintedIds = useRef(new Set<string>())
+
+  const discardPending = (trace: InkTrace) => {
+    const pending = pendingInk.current.get(trace)
+    if (pending?.timeout !== null && pending?.timeout !== undefined) window.clearTimeout(pending.timeout)
+    pendingInk.current.delete(trace)
+    trace.dispose()
+  }
+  // React's stored stroke replaces the identical preview on the same paint:
+  // no clear-then-wait-for-server gap and no double-opacity flash.
+  useLayoutEffect(() => {
+    paintedIds.current = new Set(annotations.map(item => item.id))
+    for (const [trace, pending] of pendingInk.current) {
+      if (pending.rowId && paintedIds.current.has(pending.rowId)) discardPending(trace)
+    }
+  }, [annotations])
+
+  const releaseGesture = (gesture: DrawGesture) => {
+    gesture.bounds.dispose()
+    try {
+      if (gesture.capture.hasPointerCapture(gesture.pointerId)) gesture.capture.releasePointerCapture(gesture.pointerId)
+    } catch { /* pointer capture may already have been released */ }
+  }
+  const cancelErasePaint = () => {
+    if (erasePaintRaf.current !== null) window.cancelAnimationFrame(erasePaintRaf.current)
+    erasePaintRaf.current = null
+  }
+  useEffect(() => {
+    const d = drawRef.current
+    if (!d || (active && activeTool === d.tool)) return
+    drawRef.current = null
+    releaseGesture(d)
+    d.trace?.dispose()
+    cancelErasePaint()
+    eraseRef.current = null
+    setErasePreview(null)
+  }, [active, activeTool])
+  useEffect(() => () => {
+    const d = drawRef.current
+    drawRef.current = null
+    if (d) { releaseGesture(d); d.trace?.dispose() }
+    cancelErasePaint()
+    for (const trace of pendingInk.current.keys()) discardPending(trace)
+    for (const [trace, timer] of laserInk.current) {
+      window.clearTimeout(timer)
+      trace.dispose()
+    }
+    laserInk.current.clear()
+  }, [])
 
   const isDrawTool = isPdfDrawTool(activeTool)
 
   const frameAtPoint = (clientX: number, clientY: number) => {
     const el = document.elementFromPoint(clientX, clientY) as HTMLElement | null
     const frame = el?.closest<HTMLElement>('.pdf-page-frame') ?? null
-    if (!frame) return null
+    if (!frame || !scrollRef.current?.contains(frame)) return null
     const page = Number(frame.closest<HTMLElement>('[data-page]')?.dataset.page || 0)
     if (!page) return null
-    return { frame, page, rect: frame.getBoundingClientRect() }
+    const rect = frame.getBoundingClientRect()
+    return rect.width > 0 && rect.height > 0 ? { frame, page, rect } : null
   }
 
-  const normPoint = (clientX: number, clientY: number, rect: DOMRect) => ({
-    x: Math.min(1, Math.max(0, (clientX - rect.left) / Math.max(1, rect.width))),
-    y: Math.min(1, Math.max(0, (clientY - rect.top) / Math.max(1, rect.height))),
-  })
-
-  const drawStyleFor = (tool: PdfDrawTool): { color: string; width: number; opacity: number } => {
-    if (tool === 'pen') {
-      return { color: ANNOTATION_COLOR_HEX[lastAnnotationColor('comment')], width: 2.6, opacity: 0.95 }
-    }
-    if (tool === 'marker') {
-      return { color: ANNOTATION_COLOR_HEX[lastAnnotationColor('highlight')], width: 16, opacity: 0.38 }
-    }
-    if (tool === 'laser') return { color: '#e11d48', width: 3, opacity: 1 }
-    return { color: '#3f86d6', width: 1.4, opacity: 1 }
+  const scheduleErasePreview = () => {
+    if (erasePaintRaf.current !== null) return
+    erasePaintRaf.current = window.requestAnimationFrame(() => {
+      erasePaintRaf.current = null
+      if (eraseRef.current) setErasePreview(new Map(eraseRef.current.strokes))
+    })
   }
 
   /**
@@ -2324,7 +2072,7 @@ export const PdfPages = memo(function PdfPages({
       }
       session.strokes.set(target.id, kept)
     }
-    if (changed) setErasePreview(new Map(session.strokes))
+    if (changed) scheduleErasePreview()
   }
 
   /** 橡皮移动采样：按半径插值补点，快速拖动也不会漏掉中间的笔迹 */
@@ -2393,58 +2141,55 @@ export const PdfPages = memo(function PdfPages({
   }
 
   const beginDraw = (event: ReactPointerEvent<HTMLDivElement>) => {
-    if (!isDrawTool || !annotationActions) return false
+    if (!active || !isDrawTool || !annotationActions || drawRef.current || event.button !== 0 || !event.isPrimary) return false
     const hit = frameAtPoint(event.clientX, event.clientY)
     if (!hit) return false
-    try {
-      event.currentTarget.setPointerCapture(event.pointerId)
-    } catch {
-      /* 捕获失败不影响落笔 */
-    }
-    const p = normPoint(event.clientX, event.clientY, hit.rect)
+    event.preventDefault()
+    try { event.currentTarget.setPointerCapture(event.pointerId) } catch { /* capture can be unavailable */ }
+    const p = pointInRect(event.nativeEvent, hit.rect)
     const drawTool = activeTool as PdfDrawTool
-    drawRef.current = { page: hit.page, frame: hit.frame, tool: drawTool, points: [p] }
+    const bounds = new InkBounds(hit.frame, hit.rect)
+    const d: DrawGesture = {
+      page: hit.page, frame: hit.frame, capture: event.currentTarget, pointerId: event.pointerId,
+      tool: drawTool, bounds, trace: null, annotationColor: 'blue',
+    }
+    drawRef.current = d
     if (drawTool === 'eraser') {
-      // 只擦自由绘制的笔迹（荧光笔涂抹、手写勾画），划词批注与自动重点不受影响
       eraseRef.current = {
         frame: hit.frame,
         targets: annotations.filter(
-          (item) =>
-            item.page === hit.page &&
-            Boolean(item.strokes?.length) &&
-            isDrawStrokeAnnotation(item) &&
-            annotationOnSide(item, pdfSide),
+          item => item.page === hit.page && Boolean(item.strokes?.length) &&
+            isDrawStrokeAnnotation(item) && annotationOnSide(item, pdfSide),
         ),
         strokes: new Map(),
         last: p,
       }
-      setLiveDraw(null)
       eraseStrokesAt(p, hit.rect)
       return true
     }
-    // 激光笔也要进实时层：落笔即出现，按住移动时笔迹跟着鼠标实时延伸
-    setLiveDraw({ page: hit.page, tool: drawTool, points: [p], ...drawStyleFor(drawTool) })
+    // Style and coordinate system are captured at pointerdown, not read during
+    // movement. The final annotation therefore exactly matches its preview.
+    const prefs = penPrefs(drawTool)
+    d.annotationColor = prefs.color
+    d.trace = new InkTrace(hit.frame, drawTool, p, {
+      color: ANNOTATION_COLOR_HEX[prefs.color], width: prefs.width, opacity: prefs.opacity,
+    }, (drawTool === 'pen' || drawTool === 'marker') && prefs.straight)
     return true
   }
 
-  const moveDraw = (event: ReactPointerEvent<HTMLDivElement>) => {
+  const sampleDraw = (event: ReactPointerEvent<HTMLDivElement>, final = false) => {
     const d = drawRef.current
-    if (!d) return
-    const rect = d.frame.getBoundingClientRect()
-    const p = normPoint(event.clientX, event.clientY, rect)
-    if (d.tool === 'eraser') {
-      eraseAlong(p, rect)
-      return
+    if (!d || event.pointerId !== d.pointerId) return
+    const rect = d.bounds.get()
+    if (!rect.width || !rect.height) return
+    const samples = pointerSamples(event.nativeEvent)
+    let changed = false
+    for (let i = 0; i < samples.length; i += 1) {
+      const p = pointInRect(samples[i], rect)
+      if (d.tool === 'eraser') eraseAlong(p, rect)
+      else if (d.trace?.add(p, rect, final && i === samples.length - 1)) changed = true
     }
-    if (d.tool === 'rect') {
-      d.points = [d.points[0], p]
-    } else {
-      const last = d.points[d.points.length - 1]
-      if (Math.hypot((p.x - last.x) * rect.width, (p.y - last.y) * rect.height) < 1.5) return
-      d.points.push(p)
-    }
-    // 含激光笔在内的所有绘制工具都实时刷新预览，不再等到松手才出现
-    setLiveDraw({ page: d.page, tool: d.tool, points: [...d.points], ...drawStyleFor(d.tool) })
+    if (changed && !final) d.trace?.requestPaint()
   }
 
   const textInRect = (frame: HTMLElement, rect: PdfRect): string => {
@@ -2483,100 +2228,103 @@ export const PdfPages = memo(function PdfPages({
     }
   }
 
+  const saveInk = (d: DrawGesture, payload: Omit<Parameters<AnnotationActions['create']>[0], 'quote'>,
+    rect: PdfRect, fallbackQuote: string) => {
+    const trace = d.trace
+    const create = annotationActions?.create
+    if (!trace || !create) { trace?.dispose(); return }
+    const entry: PendingInk = { rowId: null, timeout: null }
+    pendingInk.current.set(trace, entry)
+    // Text extraction and I/O aren't part of the input dispatch or RAF paint.
+    // Keep the final local trace visible while the real annotation is saving.
+    let quote: string | null = null
+    const attempt = () => {
+      if (pendingInk.current.get(trace) !== entry) return
+      setFailedInk(items => items.some(item => item.trace === trace) ? items.filter(item => item.trace !== trace) : items)
+      window.setTimeout(() => {
+        void (async () => {
+          try {
+            quote ??= d.frame.isConnected ? textInRect(d.frame, rect) || fallbackQuote : fallbackQuote
+            const row = await create({ ...payload, quote })
+            if (pendingInk.current.get(trace) !== entry) return
+            if (row) {
+              entry.rowId = row.id
+              if (paintedIds.current.has(row.id)) { discardPending(trace); return }
+            }
+            // Normally the layout effect already removed this layer. Some embedder
+            // adapters return void; bound their retained preview after success.
+            entry.timeout = window.setTimeout(() => discardPending(trace), 1200)
+          } catch (error) {
+            console.warn('PDF 笔迹保存失败：', error)
+            // The exact unsaved trace stays visible. Retry only on explicit user
+            // action; silently dropping the stroke would lose their handwritten work.
+            if (pendingInk.current.get(trace) === entry) {
+              setFailedInk(items => [...items.filter(item => item.trace !== trace), { trace, retry: attempt }])
+            }
+          }
+        })()
+      }, 0)
+    }
+    attempt()
+  }
+
   const endDraw = (event: ReactPointerEvent<HTMLDivElement>, commit: boolean) => {
     const d = drawRef.current
+    if (!d || event.pointerId !== d.pointerId) return
+    // Include the final pointerup sample; some stylus drivers send no move at
+    // the very last position. Flush the exact geometry before the async save.
+    if (commit) sampleDraw(event, true)
     drawRef.current = null
-    setLiveDraw(null)
-    if (!d) return
-    try {
-      event.currentTarget.releasePointerCapture(event.pointerId)
-    } catch {
-      /* 指针已释放 */
-    }
+    releaseGesture(d)
     if (d.tool === 'eraser') {
       const session = eraseRef.current
       eraseRef.current = null
+      cancelErasePaint()
       setErasePreview(null)
       if (commit && session) commitErase(session)
       return
     }
-    if (!commit) return
+    const trace = d.trace
+    if (!trace) return
+    if (!commit) { trace.dispose(); return }
+    trace.flush()
     if (d.tool === 'laser') {
-      const id = `laser-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
-      setLasers((prev) => [...prev, { id, page: d.page, points: d.points }])
+      trace.finishLaser()
       const timer = window.setTimeout(() => {
-        setLasers((prev) => prev.filter((item) => item.id !== id))
+        laserInk.current.delete(trace)
+        trace.dispose()
       }, 1400)
-      laserTimers.current.push(timer)
+      laserInk.current.set(trace, timer)
       return
     }
-    if (!annotationActions) return
-    if (d.tool === 'rect') {
-      const a = d.points[0]
-      const b = d.points[d.points.length - 1] ?? a
-      const rect = bboxOf([a, b])
-      if (rect.w < 0.01 || rect.h < 0.01) return
-      const quote = textInRect(d.frame, rect) || '矩形框选区域'
-      // 矩形框选只画一圈红色线框（不填充），用笔迹路径表示，位置与拖拽范围严格一致
-      const x0 = rect.x
-      const y0 = rect.y
-      const x1 = rect.x + rect.w
-      const y1 = rect.y + rect.h
-      const outline: PdfStroke = {
-        points: [
-          [x0, y0],
-          [x1, y0],
-          [x1, y1],
-          [x0, y1],
-          [x0, y0],
-        ],
-        color: '#d32f2f',
-        width: 1.6,
-        opacity: 1,
-      }
-      void annotationActions.create({
-        block_id: '',
-        source: 'en',
-        start: 0,
-        end: 0,
-        quote,
-        color: 'pink',
-        kind: 'ink',
-        line_style: null,
-        page: d.page,
-        rects: [rect],
-        strokes: [outline],
-        pdf_side: pdfSide,
-      })
-      return
+    if (!annotationActions) { trace.dispose(); return }
+    const rect = bboxOf(trace.points)
+    const base = {
+      source: 'en' as const,
+      start: 0, end: 0, color: d.annotationColor, line_style: null,
+      page: d.page, rects: [rect], pdf_side: pdfSide,
     }
-    if (d.points.length < 2) return
-    const rect = bboxOf(d.points)
-    const style = drawStyleFor(d.tool)
-    const kind: AnnotationKind = d.tool === 'marker' ? 'highlight' : 'ink'
-    const color =
-      d.tool === 'marker' ? lastAnnotationColor('highlight') : lastAnnotationColor('comment')
-    const stroke: PdfStroke = {
-      points: d.points.map((p) => [p.x, p.y] as [number, number]),
-      color: style.color,
-      width: style.width,
-      opacity: style.opacity,
-    }
-    const quote = textInRect(d.frame, rect) || (d.tool === 'marker' ? '荧光标记' : '手写标注')
-    void annotationActions.create({
-      block_id: DRAW_STROKE_BLOCK_ID,
-      source: 'en',
-      start: 0,
-      end: 0,
-      quote,
-      color,
-      kind,
-      line_style: null,
-      page: d.page,
-      rects: [rect],
-      strokes: [stroke],
-      pdf_side: pdfSide,
+    const strokeOf = (points: InkPoint[]): PdfStroke => ({
+      points: points.map(p => [p.x, p.y]),
+      ...trace.style,
     })
+    if (d.tool === 'rect') {
+      if (rect.w < .01 || rect.h < .01) { trace.dispose(); return }
+      const outline = rectangleOutline(trace.points[0], trace.points[1] ?? trace.points[0])
+      saveInk(d, { ...base, block_id: '', kind: 'ink', strokes: [strokeOf(outline)] }, rect, '矩形框选区域')
+      return
+    }
+    // The server permits 20,000 points per stroke. Split unusually long
+    // gestures without losing geometry; carry the shared endpoint across chunks.
+    const strokes: PdfStroke[] = []
+    for (let i = 0; i < trace.points.length; i += 19999) {
+      const points = trace.points.slice(i, i + 20000)
+      if (i && points.length < 2) break
+      strokes.push(strokeOf(points))
+    }
+    saveInk(d, {
+      ...base, block_id: DRAW_STROKE_BLOCK_ID, kind: d.tool === 'marker' ? 'highlight' : 'ink', strokes,
+    }, rect, d.tool === 'marker' ? '荧光标记' : '手写标注')
   }
 
   const pages = Array.from({ length: total }, (_, index) => index + 1)
@@ -2611,10 +2359,13 @@ export const PdfPages = memo(function PdfPages({
       }}
       onPointerDown={(event) => {
         if (isDrawTool) {
-          if (activeTool === 'eraser') updateEraserRing(event.clientX, event.clientY)
-          beginDraw(event)
-          setSelection(null)
-          setAnnToolbar(null)
+          if (beginDraw(event)) {
+            if (activeTool === 'eraser') updateEraserRing(event.clientX, event.clientY)
+            hideAutoHighlightTip()
+            window.getSelection()?.removeAllRanges()
+            setSelection(null)
+            setAnnToolbar(null)
+          }
           return
         }
         onPanPointerDown(event)
@@ -2623,7 +2374,7 @@ export const PdfPages = memo(function PdfPages({
       onPointerMove={(event) => {
         if (activeTool === 'eraser') updateEraserRing(event.clientX, event.clientY)
         if (drawRef.current) {
-          moveDraw(event)
+          if (event.pointerId === drawRef.current.pointerId) { event.preventDefault(); sampleDraw(event) }
           return
         }
         onPanPointerMove(event)
@@ -2640,6 +2391,9 @@ export const PdfPages = memo(function PdfPages({
         endPan(event)
         endBlankSelection(event, true)
       }}
+      onLostPointerCapture={(event) => {
+        if (drawRef.current?.pointerId === event.pointerId) endDraw(event, false)
+      }}
       onPointerCancel={(event) => {
         if (drawRef.current) {
           endDraw(event, false)
@@ -2650,6 +2404,16 @@ export const PdfPages = memo(function PdfPages({
       }}
     >
 
+      {active && failedInk.length > 0 && (
+        <div className="pdf-ink-save-error" role="alert">
+          <span>{failedInk.length} 条笔迹尚未保存，已保留在页面上。</span>
+          <button type="button" onClick={() => failedInk.forEach(item => item.retry())}>重试保存</button>
+          <button type="button" onClick={() => {
+            failedInk.forEach(item => discardPending(item.trace))
+            setFailedInk([])
+          }}>移除未保存笔迹</button>
+        </div>
+      )}
       {activeTool === 'eraser' && (
         <div ref={eraserRingRef} className="pdf-eraser-ring" aria-hidden />
       )}
@@ -2755,6 +2519,7 @@ export const PdfPages = memo(function PdfPages({
                         page={page}
                         annotations={annotations}
                         pdfSide={pdfSide}
+                        pageAspect={aspect}
                       />
                       <PdfInkLayer
                         page={page}
@@ -2762,7 +2527,6 @@ export const PdfPages = memo(function PdfPages({
                         pdfSide={pdfSide}
                         erasePreview={erasePreview}
                       />
-                      <PdfDrawOverlay page={page} live={liveDraw} lasers={lasers} />
                       {(() => {
                         if (!focusAnnotation) return null
                         const focused = (annotations ?? []).find(
@@ -2794,6 +2558,7 @@ export const PdfPages = memo(function PdfPages({
                       stacked={stackedNotes}
                       actions={annotationActions}
                       focusAnnotation={focusAnnotation}
+                      onLocate={onOpenAnnotation}
                       pdfSide={pdfSide}
                     />
                   )}
@@ -2842,13 +2607,13 @@ export const PdfPages = memo(function PdfPages({
                         }
                       }}
                     />
+                    <PdfAnnotationLayer page={page} annotations={annotations} pdfSide={pdfSide} pageAspect={aspect} />
                     <PdfInkLayer
                       page={page}
                       annotations={annotations}
                       pdfSide={pdfSide}
                       erasePreview={erasePreview}
                     />
-                    <PdfDrawOverlay page={page} live={liveDraw} lasers={lasers} />
                   </div>
                   <figcaption>第 {page} 页</figcaption>
                 </figure>
@@ -2860,6 +2625,7 @@ export const PdfPages = memo(function PdfPages({
                     stacked={stackedNotes}
                     actions={annotationActions}
                     focusAnnotation={focusAnnotation}
+                    onLocate={onOpenAnnotation}
                     pdfSide={pdfSide}
                   />
                 )}
@@ -2970,7 +2736,7 @@ export const PdfPages = memo(function PdfPages({
         />
       )}
 
-      {typeof document !== 'undefined' &&
+      {active && typeof document !== 'undefined' &&
         createPortal(
           <div ref={autoTipRef} className="pdf-auto-tip" role="tooltip" />,
           document.body,

@@ -77,6 +77,15 @@ def _node_exe() -> str | None:
                 if candidate.is_file():
                     _NODE_EXE = str(candidate)
                     return _NODE_EXE
+    try:
+        from server import node_setup
+
+        existing = node_setup.installed_exe() or node_setup.system_exe()
+        if existing is not None:
+            _NODE_EXE = str(existing)
+            return _NODE_EXE
+    except Exception:  # noqa: BLE001 - standalone library remains usable without the server
+        pass
     _NODE_EXE = shutil.which("node")
     return _NODE_EXE
 

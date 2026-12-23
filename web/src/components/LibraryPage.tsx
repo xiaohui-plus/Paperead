@@ -32,6 +32,7 @@ import {
   IconGrid,
   IconRefresh,
   IconRows,
+  IconSearch,
   IconSettings,
   IconUpload,
 } from './icons'
@@ -995,7 +996,7 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
   }, [allPapers, query, filter, sort, activeFolderId, dragPaper?.id, manualOrder])
 
   return (
-    <div className="library">
+    <div className="library workspace-glass workspace-library">
       <Sidebar
         active="library"
         count={allPapers.length}
@@ -1064,10 +1065,10 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
                 全部文献
               </button>
             )}
-            <h1>{selectedFolder?.name ?? '文献库'}</h1>
-            {selectedFolder && (
-              <span className="library-count">{folderPapers.length} 篇</span>
-            )}
+            <div className="workspace-library-heading">
+              <h1>{selectedFolder?.name ?? '文献库'}</h1>
+              <p>{selectedFolder ? '文件夹中的文献' : '把每一次阅读，沉淀为知识'} · {loading ? '加载中' : folderPapers.length + ' 篇'}</p>
+            </div>
           </div>
           <div className="library-head-actions">
             {!mobile && (
@@ -1163,8 +1164,11 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
           </div>
         )}
 
+        <div className="workspace-library-controls">
         <div className="library-search">
+          <IconSearch />
           <input
+            aria-label="搜索文献"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="搜索标题、作者或文件名…"
@@ -1217,8 +1221,10 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
           )}
         </div>
 
+        </div>
+
         {loading ? (
-          <div className="library-empty">正在加载…</div>
+          <div className="library-empty" role="status">正在加载…</div>
         ) : visible.length === 0 ? (
           <div className="library-empty">
             {allPapers.length === 0 ? (

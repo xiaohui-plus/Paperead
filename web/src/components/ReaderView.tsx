@@ -11,7 +11,9 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from 'react'
 import type { Block, Paper, ReaderContextItem, ReaderQuote, ReaderQuoteDraft, ViewMode } from '../types'
-import { loadPaper } from '../lib/api'
+import { loadPaper, loadPaperPreview } from '../lib/api'
+import { prefetchGuide } from './GuidePanel'
+import { reparsePaper } from '../lib/library'
 import { outlineOf } from '../lib/blocks'
 import { keyPoints } from '../lib/assistant'
 import {
@@ -36,7 +38,6 @@ import {
   type ReadingHighlight,
   type TranslationJob,
   type TranslationManifest,
-  type TranslationReport,
 } from '../lib/library'
 import { mediaUrl } from '../lib/mobile'
 import { canRunLocally, serverReachable } from '../lib/connectivity'
@@ -69,6 +70,7 @@ import { MobileDock } from './MobileDock'
 import { NotesDock } from './NotesDock'
 import { Reader } from './Reader'
 import { DualReader } from './DualReader'
+import { PdfPaneChrome } from './PdfPaneChrome'
 
 import { EngineDownloadDialog } from './EngineDownloadDialog'
 import { TranslationSkeleton } from './TranslationSkeleton'
@@ -83,6 +85,8 @@ const PdfPages = lazy(async () => {
 
 interface Props {
   paperId: string
+  active?: boolean
+  onTitle?: (id: string, title: string) => void
   onBack: () => void
 }
 
@@ -96,7 +100,7 @@ const AUTO_COLLAPSE_WIDTH = 980
 
 function readInitialTab(): TabKey {
   const q = new URLSearchParams(window.location.search).get('tab')
-  return (PANEL_TABS.some((t) => t.key === q) ? q : 'guide') as TabKey
+  return (PANEL_TABS.some((t) => t.key === q) ? q : 'chat') as TabKey
 }
 
 function readPanelWidth(): number {
@@ -246,10 +250,28 @@ function annotationInputOf(item: Annotation): Parameters<typeof addAnnotation>[1
   } as Parameters<typeof addAnnotation>[1]
 }
 
-export function ReaderView({ paperId, onBack }: Props) {
+export function ReaderView({ paperId, onBack, active = true, onTitle }: Props) {
   const [paper, setPaper] = useState<Paper | null>(null)
   const [error, setError] = useState('')
   const [parsing, setParsing] = useState(false)
+  const [blocksReady, setBlocksReady] = useState(false)
+  const [parseError, setParseError] = useState('')
+  const [loadEpoch, setLoadEpoch] = useState(0)
+  const retryParse = async () => {
+    setParseError('')
+    setParsing(true)
+    try {
+      const cfg = visionModel()
+      await reparsePaper(paperId, cfg ? toPayload(cfg) : null)
+      setLoadEpoch(n => n + 1)
+    } catch (e) {
+      setParseError(e instanceof Error ? e.message : String(e))
+      setParsing(false)
+    }
+  }
+  useEffect(() => {
+    if (paper?.title) onTitle?.(paperId, paper.title)
+  }, [paper?.title, onTitle, paperId])
   const [mode, setMode] = useState<ViewMode>(loadDefaultReadingMode)
   const [scale, setScale] = useState(1)
   const [activeId, setActiveId] = useState('')
@@ -316,6 +338,8 @@ export function ReaderView({ paperId, onBack }: Props) {
       paperId !== 'demo' &&
       new URLSearchParams(window.location.search).get('view') === 'dual',
   )
+  // Synchronous navigation intent prevents a late translation callback from reopening a view.
+  const readerViewIntent = useRef<'source' | 'dual' | 'reflow'>(dualMode ? 'dual' : pdfMode ? 'source' : 'reflow')
   // 双栏模式临时折叠阅读助手：只影响本次模式，不写入用户偏好
   const [dualCollapsed, setDualCollapsed] = useState(
     () =>
@@ -435,6 +459,7 @@ export function ReaderView({ paperId, onBack }: Props) {
   // 原版 PDF 的放大倍率与标注工具：Ctrl+滚轮改倍率，顶栏工具条切换手型/标注/绘制
   const [pdfZoom, setPdfZoom] = useState(1)
   const [pdfTool, setPdfTool] = useState<PdfTool | null>(null)
+  const [reflowTool, setReflowTool] = useState<PdfTool | null>(null)
 
   // 译文 PDF：P2 生成的页级回填产物，右栏直接用 pdf.js 渲染它
   const translatedPdfUrl =
@@ -475,6 +500,16 @@ export function ReaderView({ paperId, onBack }: Props) {
     if (comparingPdf && !panelHidden) setComparisonAssistantMounted(true)
   }, [comparingPdf, panelHidden])
   const [panelTab, setPanelTab] = useState<TabKey>(readInitialTab)
+  useEffect(() => {
+    if (!active) return
+    const url = new URL(window.location.href)
+    if (url.searchParams.get('p') !== paperId) return
+    url.searchParams.set('view', dualMode ? 'dual' : pdfMode ? 'pdf' : 'reflow')
+    if (pdfExpanded) url.searchParams.set('full', '1')
+    else url.searchParams.delete('full')
+    url.searchParams.set('tab', panelTab)
+    window.history.replaceState({}, '', url)
+  }, [active, paperId, dualMode, pdfMode, pdfExpanded, panelTab])
   // 双击正文高亮后要聚焦的批注条：at 让连续双击同一条也能重新滚动
   const [focusAnnotation, setFocusAnnotation] = useState<{
     id: string
@@ -614,55 +649,22 @@ export function ReaderView({ paperId, onBack }: Props) {
     if (translatedPdfReady) setHasTranslatedPdf(true)
   }, [translatedPdfReady])
 
-  /** 确认译文 PDF 是否已由全局翻译引擎产出；缺失时服务端会要求重新发起全文翻译 */
-  const buildTranslatedPdf = useCallback(async () => {
-    if (paperId === 'demo') return
-    setPdfBuilding(true)
+  /** Check a real PDF independently of model and dependency readiness. */
+  const checkTranslatedPdf = useCallback(async (lang: string) => {
     try {
-      const res = await fetch(
-        `/api/papers/${encodeURIComponent(paperId)}/translated-pdf/build?lang=${encodeURIComponent(targetLang)}`,
-        { method: 'POST' },
+      const result = await fetch(
+        `/api/papers/${encodeURIComponent(paperId)}/translated-pdf?lang=${encodeURIComponent(lang)}`,
+        { method: 'HEAD', cache: 'no-store' },
       )
-      const data = (await res.json().catch(() => ({}))) as {
-        cached?: boolean
-        status?: string
-        coverage?: number
-        detail?: string
+      if (loadTargetLang() !== lang) return false
+      if (result.ok) {
+        setHasTranslatedPdf(true)
+        setTranslatedPdfReady(true)
+        return true
       }
-      if (!res.ok) {
-        // 依赖（翻译引擎）还没下载好：这不是翻译失败，打开带进度的下载弹窗，
-        // 装好后会自动继续，避免只给一行「译文 PDF 生成失败」。
-        if (res.headers.get('X-Translation-Code') === 'engine_missing') {
-          if (!enginePromptedRef.current) {
-            enginePromptedRef.current = true
-            setTranslationNotice(null)
-            setEngineDialogOpen(true)
-          } else {
-            setTranslationNotice({
-              tone: 'warn',
-              text: '翻译引擎仍未就绪，可在设置 → 依赖中重新安装后重试。',
-              action: 'settings',
-            })
-          }
-          return
-        }
-        setTranslationNotice({
-          tone: 'error',
-          text: data.detail || `译文 PDF 生成失败（HTTP ${res.status}）`,
-        })
-        return
-      }
-      if (!data.cached) setTranslatedPdfVersion((v) => v + 1)
-      // 译文 PDF 已成功生成即视为完成：个别页/块覆盖率不足属设计保留原文，不再提示问题
-    } catch (e) {
-      setTranslationNotice({
-        tone: 'error',
-        text: e instanceof Error ? e.message : '译文 PDF 生成失败',
-      })
-    } finally {
-      setPdfBuilding(false)
-    }
-  }, [paperId, targetLang])
+    } catch { /* offline; a pre-existing local server artifact is preferred */ }
+    return false
+  }, [paperId])
 
   /** 把服务端任务返回的新块合并进 paper；轮询与重连共用。 */
   const applyTranslationBlocks = useCallback(
@@ -691,468 +693,233 @@ export function ReaderView({ paperId, onBack }: Props) {
    * 轮询服务端任务。组件卸载/切论文只停止轮询，不取消服务端任务；
    * 重新进入论文时由 active-job 副作用自动接上。
    */
+
   const pollTranslationJob = useCallback(
     async (job: TranslationJob, cursor = 0) => {
+      if (fullRunning.current) return
       const token = ++pollTokenRef.current
       fullRunning.current = true
       setTranslateStarting(false)
       setTranslating(true)
-      setDualMode(true)
-      setDualCollapsed(true)
-      setPdfMode(false)
-      setJobProgress({
-        done: job.done,
-        total: job.total,
-        failed: job.failed,
-        stage: job.stage,
-        stageDone: job.stage_done,
-        stageTotal: job.stage_total,
-      })
-
       let jobCursor = cursor
-      let report: TranslationReport | null = job.report ?? null
-      let terminal: TranslationJob['status'] = job.status
-      let lastError: { code: string; message: string } | null = job.error ?? null
-
-
+      let latest = job
       try {
         while (pollTokenRef.current === token) {
           const data = await getTranslationJob(paperId, job.job_id, jobCursor)
           if (pollTokenRef.current !== token) return
+          latest = data
           applyTranslationBlocks(data.blocks ?? [], data.lang)
           jobCursor = data.next_cursor ?? jobCursor
-          terminal = data.status
-          lastError = data.error ?? null
-          report = data.report ?? report
           setJobProgress({
-            done: data.done,
-            total: data.total,
-            failed: data.failed,
-            stage: data.stage,
-            stageDone: data.stage_done,
-            stageTotal: data.stage_total,
+            done: data.done, total: data.total, failed: data.failed,
+            stage: data.stage, stageDone: data.stage_done, stageTotal: data.stage_total,
           })
-
-          if (terminal === 'running' || terminal === 'queued') {
+          if (data.status === 'running' || data.status === 'queued') {
             setTranslationNotice({
               tone: 'info',
               text: engineStageText(data.stage, data.stage_done, data.stage_total, '正在准备翻译任务…'),
             })
-
-            await new Promise((resolve) =>
-              window.setTimeout(resolve, 1200),
-            )
+            await new Promise((resolve) => window.setTimeout(resolve, 1200))
             continue
           }
           break
         }
+        if (pollTokenRef.current !== token) return
+        // An existing text report is not proof of a generated PDF. Check the
+        // actual artifact only after terminal success (including partial).
+        if (latest.status === 'succeeded' || latest.status === 'partial') {
+          setPdfBuilding(true)
+          const ready = await checkTranslatedPdf(latest.lang)
+          if (pollTokenRef.current !== token) return
+          if (ready) {
+            setTranslatedPdfVersion(v => v + 1)
+            setTranslationNotice(null)
+          } else {
+            setTranslationNotice({
+              tone: 'error',
+              text: '译文 PDF 未生成，已译正文保留。请重试生成 PDF。',
+              action: 'retry',
+            })
+          }
+        } else if (latest.status === 'paused') {
+          setTranslationNotice({
+            tone: 'warn', text: latest.error?.message || '翻译任务已暂停，进度已保存。',
+            action: latest.error?.code === 'engine_missing' ? 'settings' : 'resume',
+          })
+        } else if (latest.status === 'failed') {
+          setTranslationNotice({
+            tone: 'error', text: latest.error?.message || '翻译失败，已译正文保留。',
+            action: ['auth', 'quota', 'engine_missing'].includes(latest.error?.code ?? '') ? 'settings' : 'retry',
+          })
+        } else if (latest.status === 'cancelled') {
+          setTranslationNotice({ tone: 'warn', text: '翻译任务已取消，已译部分保留。', action: 'retry' })
+        }
       } catch (e) {
         if (pollTokenRef.current === token) {
           const msg = e instanceof Error ? e.message : String(e)
-          setTranslationNotice({
-            tone: 'error',
-            text: `翻译任务中断：${msg}`,
-            action: 'retry',
-          })
+          setTranslationNotice({ tone: 'error', text: '翻译任务中断：' + msg, action: 'retry' })
         }
-        return
       } finally {
         if (pollTokenRef.current === token) {
           fullRunning.current = false
           setTranslating(false)
-
-          if ((report?.translated ?? 0) > 0) {
-            // 只要译文已生成成功，就不再提示任何失败块 / 覆盖率 / 保留原文等“问题”
-            setTranslationNotice(null)
-          } else if (terminal === 'paused') {
-            setTranslationNotice({
-              tone: 'warn',
-              text: lastError?.message || '翻译任务已暂停，进度已保存。',
-              action: 'resume',
-            })
-          } else if (terminal === 'failed') {
-            // 引擎依赖没装好不是翻译失败：弹下载进度窗，装好后自动接着翻译。
-            if (lastError?.code === 'engine_missing') {
-              if (!enginePromptedRef.current) {
-                enginePromptedRef.current = true
-                setTranslationNotice(null)
-                setEngineDialogOpen(true)
-              } else {
-                setTranslationNotice({
-                  tone: 'warn',
-                  text: '翻译引擎仍未就绪，可在设置 → 依赖中重新安装后重试。',
-                  action: 'settings',
-                })
-              }
-            } else {
-              setTranslationNotice({
-                tone: 'error',
-                text: `${lastError?.message || '翻译失败'}（${lastError?.code || 'unknown'}）`,
-                action:
-                  lastError?.code === 'auth' || lastError?.code === 'quota'
-                    ? 'settings'
-                    : 'retry',
-              })
-            }
-          } else if (terminal === 'cancelled') {
-            setTranslationNotice({
-              tone: 'warn',
-              text: '翻译任务已取消，已译部分保留。',
-              action: 'retry',
-            })
-          } else if (report) {
-            if (report.translated === 0) {
-              setTranslationNotice({
-                tone: 'error',
-                text: `正文翻译完成 0/${report.total}，${report.failed} 块失败；已跳过生成空译文 PDF。`,
-                action: report.failed ? 'retry' : undefined,
-              })
-
-            } else {
-              setTranslationNotice(null)
-            }
-          }
-
-          if ((report?.translated ?? 0) > 0) void buildTranslatedPdf()
+          setPdfBuilding(false)
+          setJobProgress(null)
           void refreshTranslationManifest()
         }
       }
     },
-    [
-      paperId,
-      applyTranslationBlocks,
-      buildTranslatedPdf,
-      refreshTranslationManifest,
-    ],
+    [paperId, applyTranslationBlocks, checkTranslatedPdf, refreshTranslationManifest],
   )
 
-  /**
-   * 全文翻译：`toggle` 是顶栏按钮语义（进入/退出双栏），`enter` 用于自动进入
-   * 与「继续翻译/重试」这类不该切换视图的调用。`force` 只由显式的重试/续跑按钮
-   * 传入；默认对已产出译文 PDF 的论文只展示既有译文，绝不自动重翻。
-   */
+  // Only PDF view navigation chooses a view. This async routine may reconnect
+  // or start a job but must never pull the user out of original/reflow reading.
+  const pdfStartPending = useRef(false)
   const translateAll = useCallback(
-    async (action: 'toggle' | 'enter' = 'toggle', opts?: { force?: boolean }) => {
-    const force = opts?.force === true
-    const current = paperRef.current
-    if (!current || paperId === 'demo') return
-    // 已在双栏：这次点击是「退出」，回到原版 PDF 阅读页（不是重排流式页）。
-    // 翻译任务归服务端，退出后继续跑，重新点进来接着看进度。
-    if (dualMode && action === 'toggle') {
-      setTranslateStarting(false)
-      setDualMode(false)
-      setDualCollapsed(false)
-      if (canShowPdf) {
-        setPdfMode(true)
-        const url = new URL(window.location.href)
-        url.searchParams.set('view', 'pdf')
-        window.history.replaceState({}, '', url)
-      }
-      return
-    }
-    const targetLangNow = loadTargetLang()
-    const cfg = readyModel(loadModelSettings(), 'answer')
-    // 点击即进入双栏：右侧先出纸张骨架，清单与任务在后台继续准备。
-    if (!cfg) {
-      setSettingsKind('answer')
-      setSettingsOpen(true)
-      return
-    }
-    // 点击本身负责启动翻译，标记一次让自动启动 effect 不再重复触发
-    manualEnterRef.current = true
-    setDualMode(true)
-    setDualCollapsed(true)
-    setPdfMode(false)
-    setTranslateStarting(true)
-    const online = await serverReachable()
-    let cacheCold = false
-
-    // 依赖预检：引擎还没下载好时先弹下载进度窗，不要等任务跑起来再报翻译失败。
-    if (online) {
+    async (_action: 'toggle' | 'enter' = 'enter', opts?: { force?: boolean }) => {
+      if (readerViewIntent.current !== 'dual' || paperId === 'demo' ||
+          pdfStartPending.current || fullRunning.current) return
+      const current = paperRef.current
+      if (!current) return
+      const targetLangNow = loadTargetLang()
+      const stillRequested = () => readerViewIntent.current === 'dual' && loadTargetLang() === targetLangNow
+      pdfStartPending.current = true
+      setTranslateStarting(true)
+      setTranslationNotice(null)
       try {
-        const engine = await getEngineStatus()
-        if (!engine.installed) {
-          setTranslateStarting(false)
-          if (!enginePromptedRef.current) {
-            enginePromptedRef.current = true
-            setTranslationNotice(null)
-            setEngineDialogOpen(true)
-          } else {
-            setTranslationNotice({
-              tone: 'warn',
-              text: '翻译引擎仍未就绪，可在设置 → 依赖中重新安装后重试。',
-              action: 'settings',
-            })
-          }
+        // HEAD comes before parse/model/engine checks. Cached PDFs remain
+        // readable without a configured model or an installed engine.
+        const existingPdf = await checkTranslatedPdf(targetLangNow)
+        if (!stillRequested()) return
+        if (existingPdf && !opts?.force) return
+
+        if (!blocksReady) {
+          dualAutoStarted.current = false
+          manualEnterRef.current = false
           return
         }
-        // 引擎本体装好但模型/字体缓存还没下过：翻译能开始，只是首篇会慢一些。
-        // 记下来交给「预计耗时」弹窗提示，不再单独发常驻通知。
-        if (engine.cache_ready === false) cacheCold = true
-      } catch {
-        // 状态接口不可用时不阻断，任务接口仍会返回 engine_missing
-      }
-    }
-
-    // 已产出译文 PDF 的论文：直接呈现既有译文，绝不因为「还剩少量块没译」而自动
-    // 重跑翻译——用户明确要求已翻译的文章不再自动重新翻译（哪怕译文有问题）。
-    // 判定依据是译文产物本身（HEAD 译文 PDF），而不是块数量统计/每次重新估算。
-    // 只有显式重试（force）才会继续走后面的翻译任务逻辑。
-    if (online) {
-      let hasTranslatedPdf = false
-      try {
-        const head = await fetch(
-          `/api/papers/${encodeURIComponent(paperId)}/translated-pdf?lang=${encodeURIComponent(
-            targetLangNow,
-          )}`,
-          { method: 'HEAD' },
-        )
-        hasTranslatedPdf = head.ok
-      } catch {
-        hasTranslatedPdf = false
-      }
-      if (hasTranslatedPdf && !force) {
-        setTranslateStarting(false)
-        setTranslatedPdfReady(true)
-        setDualMode(true)
-        setDualCollapsed(true)
-        setPdfMode(false)
-        return
-      }
-    }
-
-    // 服务端清单是唯一口径：参考文献/图内文字/公式碎片不再算「还差几块」。
-    let manifest: TranslationManifest | null = null
-    if (online) {
-      try {
-        manifest = await fetchTranslationManifest(paperId, targetLangNow)
-        setTranslationManifest(manifest)
-      } catch {
-        // 清单拿不到时退回旧判断，不阻断翻译
-      }
-    }
-    const legacyPending = current.blocks.some(
-      (b) =>
-        (b.translatable || b.kind === 'caption') &&
-        b.text.trim() &&
-        !(b.translated ?? '').trim(),
-    )
-    const pending = manifest
-      ? manifest.pending > 0 || manifest.failed > 0
-      : legacyPending
-    // 正文已译完但缺译文 PDF 时，改发一个「只出成品」的任务
-    let rebuildPdf = false
-
-    // 双栏退出已在函数开头处理；这里只管进入：无待译块时直接展示已有译文。
-    if (manifest && manifest.eligible_total === 0) {
-      setTranslateStarting(false)
-      const refs = manifest.excluded?.reference ?? 0
-      // 纯参考文献论文按设计保留原文，属正常结果，不提示问题；
-      // 只有「完全找不到可译正文（疑似扫描版/解析未完成）」才提示。
-      if (refs === 0) {
-        setTranslationNotice({
-          tone: 'error',
-          text: '本篇没有可翻译的正文块（可能是扫描版或解析未完成），不会生成译文 PDF。',
-        })
-      }
-      return
-    }
-    if (!pending) {
-      // 正文已有译文：确认译文 PDF 是否也生成了。老论文可能只有分块译文、
-      // 没有成品 PDF，这时自动补一次引擎任务，让「译文/对照」直接有内容可看。
-      let hasPdf = true
-      if (online) {
-        try {
-          const head = await fetch(
-            `/api/papers/${encodeURIComponent(paperId)}/translated-pdf?lang=${encodeURIComponent(
-              targetLangNow,
-            )}`,
-            { method: 'HEAD' },
-          )
-          hasPdf = head.ok
-        } catch {
-          hasPdf = true
-        }
-      }
-      if (hasPdf) {
-        setTranslateStarting(false)
-        setDualMode(true)
-        setDualCollapsed(true)
-        setPdfMode(false)
-        return
-      }
-      rebuildPdf = true
-    }
-
-    // 真正要翻译时先给一个「预计耗时」提示（可关闭，不阻塞后台翻译）。
-    // 只在整篇首次翻译时提示；已经翻译过的论文（增量重译 / 补译）不再弹窗打扰。
-    const hasExistingTranslation = manifest
-      ? manifest.translated > 0
-      : current.blocks.some((b) => (b.translated ?? '').trim())
-    if (pending && !hasExistingTranslation) {
-      const pendingPages = new Set<number>()
-      if (manifest) {
-        for (const row of manifest.blocks) {
-          if (row.status !== 'done' && row.status !== 'skipped') pendingPages.add(row.page)
-        }
-      }
-      const pagesInScope = pendingPages.size > 0 ? pendingPages.size : current.page_count
-      const blocksPending = manifest
-        ? manifest.pending + manifest.failed
-        : current.blocks.filter(
-            (b) =>
-              (b.translatable || b.kind === 'caption') &&
-              b.text.trim() &&
-              !(b.translated ?? '').trim(),
-          ).length
-      setEstimate({
-        pages: current.page_count,
-        pagesInScope,
-        blocks: blocksPending,
-        cacheCold,
-      })
-    }
-
-    // 离线：沿用本机模型通道，不进入服务端任务。
-    if (!online) {
-      abortRef.current?.abort()
-      fullAbortRef.current?.abort()
-      const ac = new AbortController()
-      fullAbortRef.current = ac
-      fullRunning.current = true
-      setTranslateStarting(false)
-      setTranslating(true)
-      setDualMode(true)
-      setDualCollapsed(true)
-      setPdfMode(false)
-      try {
-        await translatePagesLocal({
-          paper: current,
-          pages: Array.from({ length: current.page_count }, (_, i) => i + 1),
-          config: { baseUrl: cfg.baseUrl, apiKey: cfg.apiKey, model: cfg.model },
-          targetLang: targetLangNow,
-          signal: ac.signal,
-          onPartial: (id, text) =>
-            setPaper((prev) =>
-              prev
-                ? {
-                    ...prev,
-                    blocks: prev.blocks.map((b) =>
-                      b.id === id ? { ...b, translated: text } : b,
-                    ),
-                  }
-                : prev,
-            ),
-          onBlock: (id, text) =>
-            setPaper((prev) =>
-              prev
-                ? {
-                    ...prev,
-                    translation_lang: targetLangNow,
-                    blocks: prev.blocks.map((b) =>
-                      b.id === id ? { ...b, translated: text } : b,
-                    ),
-                  }
-                : prev,
-            ),
-        })
-      } catch (e) {
-        const msg = e instanceof Error ? e.message : String(e)
-        setTranslationNotice({ tone: 'error', text: `本机翻译中断：${msg}` })
-      } finally {
-        if (fullAbortRef.current === ac) fullAbortRef.current = null
-        fullRunning.current = false
-        setTranslating(false)
-        void buildTranslatedPdf()
-      }
-      return
-    }
-
-    // 已有任务：running 直接重连；paused 点一次「翻译全文/继续」即续跑。
-    let active: TranslationJob | null = null
-    try {
-      active = await getActiveTranslationJob(paperId, targetLangNow)
-    } catch {
-      // /jobs 接口不可用时再走探活 + 新建
-    }
-    if (active?.status === 'running') {
-      setTranslationNotice(null)
-      await pollTranslationJob(active, 0)
-      return
-    }
-
-    // 长任务前先发一次最小请求：Key / 地址 / 网络问题不要等翻到一半才暴露。
-    try {
-      await probeModel(toPayload(cfg))
-    } catch (e) {
-      setTranslateStarting(false)
-      const msg = e instanceof Error ? e.message : String(e)
-      setTranslationNotice({
-        tone: 'error',
-        text: `模型连接失败，已取消本次翻译：${msg}`,
-        action: 'settings',
-      })
-      setSettingsKind('answer')
-      setSettingsOpen(true)
-      return
-    }
-
-    try {
-      const job =
-        active?.status === 'paused'
-          ? await resumeTranslationJob(paperId, active.job_id, toPayload(cfg))
-          : await startTranslationJob(
-              paperId,
-              toPayload(cfg),
-              [],
-              targetLangNow,
-              autoHighlights,
-              undefined,
-              undefined,
-              rebuildPdf,
-            )
-      setTranslationNotice(null)
-      await pollTranslationJob(job, 0)
-    } catch (e) {
-      setTranslateStarting(false)
-      // 引擎未就绪不是失败：打开带进度的下载弹窗，装好后自动继续翻译。
-      if (e instanceof ApiError && e.code === 'engine_missing') {
-        if (!enginePromptedRef.current) {
-          enginePromptedRef.current = true
-          setTranslationNotice(null)
-          setEngineDialogOpen(true)
-        } else {
+        const online = await serverReachable()
+        if (!stillRequested()) return
+        if (!online) {
           setTranslationNotice({
             tone: 'warn',
-            text: '翻译引擎仍未就绪，可在设置 → 依赖中重新安装后重试。',
-            action: 'settings',
+            text: '本地翻译服务未连接，无法生成保留原版式的译文 PDF。可先在重排阅读中看已译正文。',
+            action: 'retry',
+          })
+          return
+        }
+        // A running task can be followed without a model/engine preflight.
+        let active: TranslationJob | null = null
+        try { active = await getActiveTranslationJob(paperId, targetLangNow) } catch { /* new task */ }
+        if (!stillRequested()) return
+        if (active?.status === 'running' || active?.status === 'queued') {
+          void pollTranslationJob(active, 0)
+          return
+        }
+        if (active?.status === 'paused' && !opts?.force) {
+          setTranslationNotice({
+            tone: 'warn', text: active.error?.message || '上次翻译已暂停，点击继续即可接着翻译。',
+            action: 'resume',
+          })
+          return
+        }
+        const cfg = readyModel(loadModelSettings(), 'answer')
+        if (!cfg) {
+          setTranslationNotice({ tone: 'warn', text: '请先配置翻译模型，再生成译文 PDF。', action: 'settings' })
+          return
+        }
+        let cacheCold = false
+        try {
+          const engine = await getEngineStatus()
+          if (!stillRequested()) return
+          if (!engine.installed) {
+            setTranslationNotice({
+              tone: 'warn', text: '本地翻译引擎尚未安装。安装完成后可继续翻译。',
+              action: 'settings',
+            })
+            // This is the real dependency status, not a missing artifact.
+            if (!enginePromptedRef.current) {
+              enginePromptedRef.current = true
+              setEngineDialogOpen(true)
+            }
+            return
+          }
+          cacheCold = engine.cache_ready === false
+        } catch { /* job endpoint provides the authoritative error */ }
+
+        let manifest: TranslationManifest | null = null
+        try {
+          manifest = await fetchTranslationManifest(paperId, targetLangNow)
+          if (stillRequested()) setTranslationManifest(manifest)
+        } catch { /* use the local block snapshot */ }
+        if (!stillRequested()) return
+        if (manifest?.eligible_total === 0) {
+          setTranslationNotice({ tone: 'error', text: '本篇没有可翻译的正文块（可能是扫描版）。' })
+          return
+        }
+        const pending = manifest
+          ? manifest.pending > 0 || manifest.failed > 0
+          : current.blocks.some(b => (b.translatable || b.kind === 'caption') && b.text.trim() && !(b.translated ?? '').trim())
+        const existingBlocks = manifest ? manifest.translated > 0 : current.blocks.some(b => (b.translated ?? '').trim())
+        // A PDF must be generated even when every reflow block is already translated.
+        const rebuildPdf = !existingPdf
+        if (pending && !existingBlocks) {
+          const pendingPages = new Set<number>()
+          for (const row of manifest?.blocks ?? []) {
+            if (row.status !== 'done' && row.status !== 'skipped') pendingPages.add(row.page)
+          }
+          setEstimate({
+            pages: current.page_count,
+            pagesInScope: pendingPages.size || current.page_count,
+            blocks: manifest ? manifest.pending + manifest.failed : current.blocks.filter(b => b.translatable && !b.translated?.trim()).length,
+            cacheCold,
           })
         }
-        return
+        try {
+          await probeModel(toPayload(cfg))
+        } catch (e) {
+          if (stillRequested()) setTranslationNotice({
+            tone: 'error',
+            text: '模型连接失败：' + (e instanceof Error ? e.message : String(e)),
+            action: 'settings',
+          })
+          return
+        }
+        if (!stillRequested()) return
+        const job = active?.status === 'paused'
+          ? await resumeTranslationJob(paperId, active.job_id, toPayload(cfg))
+          : await startTranslationJob(
+              paperId, toPayload(cfg), [], targetLangNow, autoHighlights,
+              undefined, undefined, rebuildPdf,
+            )
+        // Once submitted, polling can continue in the background without
+        // changing readerViewIntent or navigation state.
+        void pollTranslationJob(job, 0)
+      } catch (e) {
+        if (stillRequested()) {
+          const missing = e instanceof ApiError && e.code === 'engine_missing'
+          setTranslationNotice({
+            tone: missing ? 'warn' : 'error',
+            text: missing ? '本地翻译引擎尚未就绪，请先完成安装。' : '翻译任务启动失败：' + (e instanceof Error ? e.message : String(e)),
+            action: missing ? 'settings' : 'retry',
+          })
+        }
+      } finally {
+        pdfStartPending.current = false
+        setTranslateStarting(false)
       }
-      const msg = e instanceof Error ? e.message : String(e)
-      setTranslationNotice({
-        tone: 'error',
-        text: `翻译任务启动失败：${msg}`,
-        action: 'retry',
-      })
-    }
-  }, [
-    dualMode,
-    canShowPdf,
-    paperId,
-    autoHighlights,
-    pollTranslationJob,
-  ])
+    },
+    [blocksReady, paperId, autoHighlights, checkTranslatedPdf, pollTranslationJob],
+  )
 
   // 打开论文 / 切回阅读页：有运行中的任务就自动接上；暂停则提示继续。
   useEffect(() => {
-    if (paperId === 'demo' || !configured) return
+    if (paperId === 'demo' || !blocksReady) return
     let alive = true
     void getActiveTranslationJob(paperId, targetLang)
       .then((job) => {
         if (!alive || !job) return
-        if (job.status === 'running') {
+        if (job.status === 'running' || job.status === 'queued') {
           void pollTranslationJob(job, 0)
         } else if (job.status === 'paused') {
           setTranslationNotice({
@@ -1166,7 +933,7 @@ export function ReaderView({ paperId, onBack }: Props) {
     return () => {
       alive = false
     }
-  }, [paperId, targetLang, configured, pollTranslationJob])
+  }, [paperId, targetLang, configured, pollTranslationJob, blocksReady])
 
   // 离开论文/切页时只停前端轮询，不取消服务端任务。
   useEffect(() => {
@@ -1181,20 +948,23 @@ export function ReaderView({ paperId, onBack }: Props) {
     setJobProgress(null)
   }, [paperId])
 
-  // URL 直接打开 ?view=dual 时，自动开始整篇翻译（只触发一次）
+  // One automatic start per dual entry, including direct URL loading.
   const dualAutoStarted = useRef(false)
-  // 用户点顶栏进入时，点击本身已经在启动翻译，避免 effect 再启动一次
   const manualEnterRef = useRef(false)
   useEffect(() => {
-    if (!dualMode || dualAutoStarted.current) return
+    if (!dualMode) {
+      dualAutoStarted.current = false
+      manualEnterRef.current = false
+      return
+    }
+    if (dualAutoStarted.current || !blocksReady) return
     dualAutoStarted.current = true
     if (manualEnterRef.current) {
       manualEnterRef.current = false
       return
     }
-    // 没配模型时不要自动弹设置，避免挡住双栏；用户点「翻译全文」时再引导配置
-    if (readyModel(loadModelSettings(), 'answer')) void translateAll('enter')
-  }, [dualMode, translateAll])
+    void translateAll('enter')
+  }, [dualMode, translateAll, blocksReady])
 
   // 进入双栏时强制刷新译文 PDF 的 URL，避免浏览器复用旧缓存
   useEffect(() => {
@@ -1210,42 +980,24 @@ export function ReaderView({ paperId, onBack }: Props) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [dualMode])
 
-  // 进入对照模式（左原文 + 右译文）时默认展开右侧固定批注栏；译文单栏走审阅模式，不需要它
-  useEffect(() => {
-    if (dualMode && dualShowSource) setNotesDockOpen(true)
-  }, [dualMode, dualShowSource])
+  // Keep the comparison paper area clear by default. The review button
+  // and clicking an existing annotation still open the sidebar on demand.
 
-  // 进入双栏前先确认译文 PDF 是否存在，避免 pdf.js 去加载 404
-  const autoPdfBuildRef = useRef(false)
+  // Never auto-start again after a failed HEAD; an explicit retry or
+  // the single entry effect owns starting/resuming the job.
   useEffect(() => {
-    if (!dualMode || !translatedPdfUrl) {
-      setTranslatedPdfReady(false)
-      return
-    }
+    if (!dualMode || !translatedPdfUrl) return
     let alive = true
-    fetch(translatedPdfUrl, { method: 'HEAD' })
-      .then((r) => {
-        if (!alive) return
-        setTranslatedPdfReady(r.ok)
-        if (r.ok || autoPdfBuildRef.current) return
-        // 已有译文但还没有译文 PDF：自动补建一次，避免每次进双栏都等
-        const hasTranslation = Boolean(
-          paperRef.current?.blocks.some((b) => (b.translated ?? '').trim()),
-        )
-        if (hasTranslation && configured) {
-          autoPdfBuildRef.current = true
-          // 这里不能再调 buildTranslatedPdf：它只重排「已有的引擎产物」，没有成品时会直接失败，
-          // 右栏就会永远停在「译文 PDF 尚未生成」。必须走全文翻译任务，由引擎真正生成 PDF。
-          void translateAll('enter')
+    fetch(translatedPdfUrl, { method: 'HEAD', cache: 'no-store' })
+      .then(r => {
+        if (alive) {
+          setTranslatedPdfReady(r.ok)
+          setHasTranslatedPdf(r.ok)
         }
       })
-      .catch(() => {
-        if (alive) setTranslatedPdfReady(false)
-      })
-    return () => {
-      alive = false
-    }
-  }, [dualMode, translatedPdfUrl, translateAll, configured])
+      .catch(() => { if (alive) setTranslatedPdfReady(false) })
+    return () => { alive = false }
+  }, [dualMode, translatedPdfUrl])
 
   // ── 阅读助手宽度：拖动中间分隔线调整 ───────────────────
   const maxPanelWidth = () => {
@@ -1422,7 +1174,7 @@ export function ReaderView({ paperId, onBack }: Props) {
         setPdfExpanded(false)
         const url = new URL(window.location.href)
         url.searchParams.delete('full')
-        window.history.replaceState({}, '', url)
+        if (url.searchParams.get('p') === paperId) window.history.replaceState({}, '', url)
       }
       setPanelTab('chat')
       setQuoteFocus({ at: Date.now() })
@@ -1449,8 +1201,12 @@ export function ReaderView({ paperId, onBack }: Props) {
   useEffect(() => {
     let alive = true
     let timer: number | undefined
+    let hasPreview = false
     setPaper(null)
     setError('')
+    setBlocksReady(false)
+    setParseError('')
+    setParsing(false)
     setVisiblePage(1)
     setSettledPage(1)
     setTranslationFailures({})
@@ -1467,30 +1223,80 @@ export function ReaderView({ paperId, onBack }: Props) {
       if (!alive) return
       if (local) {
         setParsing(false)
+        setBlocksReady(true)
         setPageUrls(local.pageUrls)
         setLocalPdfUrl(local.pdfUrl)
         setLocalKind(local.source)
         adoptPaperLanguage(local.paper)
+        setPdfPage(local.paper.progress?.page || 1)
+        setVisiblePage(local.paper.progress?.page || 1)
         setPaper(local.paper)
         return
       }
       try {
         const p = await loadPaper(paperId)
         if (!alive) return
+        // A scan-only PDF can legitimately have zero extracted blocks; keep
+        // the raw PDF usable and surface the extraction failure only in flow view.
+        if (paperId !== 'demo' && !p.blocks.length) {
+          const preview = await loadPaperPreview(paperId).catch(() => null)
+          if (!alive) return
+          if (preview?.error) {
+            setPaper(p)
+            setParseError(preview.error)
+            setParsing(false)
+            return
+          }
+        }
         setParsing(false)
+        setParseError('')
+        setBlocksReady(true)
         adoptPaperLanguage(p)
+        if (!hasPreview) {
+          setPdfPage(p.progress?.page || 1)
+          setVisiblePage(p.progress?.page || 1)
+        }
         setPaper(p)
+        void refreshTranslationManifest()
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e)
         if (!alive) return
-        // 409：还在解析中（版面 + 图表 + 公式识别），等一会儿再试（最多约 4 分钟）
-        if (msg.includes('解析') && n < 160) {
+        // PDF is already uploaded. Use its lightweight library metadata while
+        // layout parsing continues, without blocking the original PDF reader.
+        if (paperId !== 'demo' && msg.includes('解析')) {
           setParsing(true)
-          timer = window.setTimeout(() => void attempt(n + 1), 1500)
+          if (!hasPreview || n % 8 === 0) {
+            try {
+              const preview = await loadPaperPreview(paperId)
+              if (!alive) return
+              if (!hasPreview) {
+                hasPreview = true
+                setVisiblePage(preview.paper.progress?.page || 1)
+                setPdfPage(preview.paper.progress?.page || 1)
+                setPaper(preview.paper)
+              }
+              if (preview.error) {
+                setParseError(preview.error)
+                setParsing(false)
+                return
+              }
+            } catch (previewError) {
+              if (!alive) return
+              if (!hasPreview) {
+                setError(previewError instanceof Error ? previewError.message : String(previewError))
+                setParsing(false)
+                return
+              }
+            }
+          }
+          // Keep listening for lengthy documents until the tab is explicitly
+          // closed, backing off rather than restarting or timing out the job.
+          timer = window.setTimeout(() => void attempt(n + 1), n < 160 ? 1500 : 5000)
           return
         }
         setParsing(false)
-        setError(msg)
+        if (hasPreview) setParseError(msg)
+        else setError(msg)
       }
     }
     void attempt(0)
@@ -1498,7 +1304,13 @@ export function ReaderView({ paperId, onBack }: Props) {
       alive = false
       if (timer) window.clearTimeout(timer)
     }
-  }, [paperId, adoptPaperLanguage])
+  }, [paperId, adoptPaperLanguage, refreshTranslationManifest, loadEpoch])
+
+  // A guide is prepared quietly once the parsed blocks actually exist.
+  useEffect(() => {
+    if (!blocksReady || !configured || paperId === 'demo') return
+    void prefetchGuide(paperId).catch(() => {})
+  }, [blocksReady, configured, paperId, settingsVersion])
 
   // 旧论文解析时还没有识图模型：打开后批量补一次公式 LaTeX，不改版面、不动译文。
   // 设置里换了识图模型（settingsVersion 变化）后会重新检查没识别出来的公式。
@@ -1542,7 +1354,7 @@ export function ReaderView({ paperId, onBack }: Props) {
 
   // StoryReader 导入的书没有 PDF，误带 ?view=pdf 时回到重排阅读
   useEffect(() => {
-    if (localKind === 'storyreader' && pdfMode) setPdfMode(false)
+    if (localKind === 'storyreader' && pdfMode) { readerViewIntent.current = 'reflow'; setPdfMode(false) }
   }, [localKind, pdfMode])
 
   useEffect(() => {
@@ -1759,7 +1571,7 @@ export function ReaderView({ paperId, onBack }: Props) {
   // ── 阅读进度 ───────────────────────────────────────────
   // 打开论文时回到上次位置；深链优先，避免覆盖用户主动跳转
   useEffect(() => {
-    if (!paper || pdfMode || !annotationsEnabled || restored.current) return
+    if (!paper || !blocksReady || !active || pdfMode || !annotationsEnabled || restored.current) return
     restored.current = true
     const hash = decodeURIComponent(window.location.hash.slice(1))
     const progress = paper.progress
@@ -1789,10 +1601,10 @@ export function ReaderView({ paperId, onBack }: Props) {
         el.scrollTop = (progress.pct / 100) * Math.max(0, el.scrollHeight - el.clientHeight)
       }
     }, 120)
-  }, [paper, pdfMode, annotationsEnabled])
+  }, [paper, pdfMode, annotationsEnabled, blocksReady, active])
 
   // 滚动停稳后低频上报，避免每帧写盘
-  const readerReady = Boolean(paper)
+  const readerReady = Boolean(paper) && blocksReady && active
   useEffect(() => {
     if (!readerReady || pdfMode || !annotationsEnabled) return
     const el = scrollRef.current
@@ -2021,7 +1833,7 @@ export function ReaderView({ paperId, onBack }: Props) {
 
   // 进入阅读页先翻当前页 + 下一页；滚动停稳后换页继续增量翻
   useEffect(() => {
-    if (!paper) return
+    if (!paper || !blocksReady || !active) return
     const page = pdfMode ? pdfPage : settledPage
     const eligible = paper.blocks.filter(
       (b) =>
@@ -2032,7 +1844,7 @@ export function ReaderView({ paperId, onBack }: Props) {
     const ids = priorityBlocks(paper.blocks, visibleBlocks, pdfMode, page)
     const selected = eligible.filter((b) => ids.includes(b.id) && !b.translated)
     if (selected.length) void ensurePages([...new Set(selected.map((b) => b.page))], selected.map((b) => b.id))
-  }, [paper, settledPage, pdfMode, pdfPage, visibleBlocks, ensurePages, translationRetry, manifestStatus])
+  }, [paper, settledPage, pdfMode, pdfPage, visibleBlocks, ensurePages, translationRetry, manifestStatus, blocksReady, active])
 
   // 滚动停稳 700ms 才算「用户停留」，快速滑动过程中不触发翻译
   useEffect(() => {
@@ -2043,18 +1855,18 @@ export function ReaderView({ paperId, onBack }: Props) {
   // 看门狗：每 3 秒检查当前页是否还有没翻的块。
   // 流被中断、429、网络抖动都能自愈，不会出现"一直转圈但不动"。
   useEffect(() => {
-    if (paperId === 'demo' || !autoTranslate) return
+    if (paperId === 'demo' || !autoTranslate || !active || !blocksReady) return
     const timer = window.setInterval(() => {
       if (inFlight.current) return
       setTranslationRetry((value) => value + 1)
     }, 3000)
     return () => window.clearInterval(timer)
-  }, [paperId, autoTranslate])
+  }, [paperId, autoTranslate, active, blocksReady])
 
   // 翻译完成后补提取阅读重点：新翻的页由翻译流直接带回，
   // 这里兜底处理「打开时已经翻好」的旧论文。服务端会跳过已处理页。
   useEffect(() => {
-    if (paperId === 'demo' || !configured || !autoHighlights) return
+    if (paperId === 'demo' || !configured || !autoHighlights || !active || !blocksReady) return
     const run = () => {
       const current = paperRef.current
       if (!current) return
@@ -2099,11 +1911,11 @@ export function ReaderView({ paperId, onBack }: Props) {
       window.clearTimeout(first)
       window.clearInterval(timer)
     }
-  }, [paperId, settledPage, configured, mergeHighlights, autoHighlights])
+  }, [paperId, settledPage, configured, mergeHighlights, autoHighlights, active, blocksReady])
 
   // ── 深链 / 目录高亮 / 当前页 ───────────────────────────
   useEffect(() => {
-    if (!paper || pdfMode) return
+    if (!paper || !blocksReady || !active || pdfMode) return
     const hash = decodeURIComponent(window.location.hash.slice(1))
     if (!hash) return
     const timer = window.setTimeout(() => {
@@ -2114,7 +1926,7 @@ export function ReaderView({ paperId, onBack }: Props) {
       el?.dispatchEvent(new Event('scroll'))
     }, 120)
     return () => window.clearTimeout(timer)
-  }, [paper, pdfMode])
+  }, [paper, pdfMode, blocksReady, active])
 
   useEffect(() => {
     const el = scrollRef.current
@@ -2160,10 +1972,11 @@ export function ReaderView({ paperId, onBack }: Props) {
       // 批注栏里的 PDF 标注：即使当前在重排视图也切回原版并滚到该页
       if (!pdfMode) {
         savedScroll.current = scrollRef.current?.scrollTop ?? 0
+        readerViewIntent.current = 'source'
         setPdfMode(true)
         const url = new URL(window.location.href)
         url.searchParams.set('view', 'pdf')
-        window.history.replaceState({}, '', url)
+        if (url.searchParams.get('p') === paperId) window.history.replaceState({}, '', url)
       }
       jumpSeq.current += 1
       setPdfJump({ page, token: jumpSeq.current })
@@ -2185,6 +1998,10 @@ export function ReaderView({ paperId, onBack }: Props) {
     if (dualMode && dualShowSource && !narrowLayout) {
       // 对照模式：展开右侧固定批注栏并定位（点哪一侧批注，侧栏会自动切到该侧）
       setNotesDockOpen(true)
+    } else if (!narrowLayout && !isDrawStrokeAnnotation(annotation) &&
+      (annotation.page ? Boolean(annotation.rects?.length) : Boolean(annotation.block_id))) {
+      // 单栏批注直接展开 Word 式页边审阅，不再把读者拉离正文到左侧列表。
+      setPdfReview(true)
     } else {
       setPanelCollapsed(false)
       setPanelTab('comments')
@@ -2204,61 +2021,91 @@ export function ReaderView({ paperId, onBack }: Props) {
     setFocusHighlight({ id: highlight.id, at: Date.now() })
   }, [])
 
-  // 切到原版 PDF 时把当前页码带过去；切回来时恢复重排阅读的滚动位置
-  const togglePdf = () => {
-    if (!canShowPdf) return
-    const next = !pdfMode
-    if (next) {
-      savedScroll.current = scrollRef.current?.scrollTop ?? 0
-      setPdfPage(visiblePage)
-    }
-    setPdfMode(next)
+  /** Persist only this paper's view; hidden tabs never rewrite the active URL. */
+  const rememberReadingView = (next: 'source' | 'dual' | 'reflow') => {
     const url = new URL(window.location.href)
-    if (next) url.searchParams.set('view', 'pdf')
-    else url.searchParams.set('view', 'reflow')
+    if (url.searchParams.get('p') !== paperId) return
+    url.searchParams.set('view', next === 'source' ? 'pdf' : next)
     window.history.replaceState({}, '', url)
   }
 
-  /** 原文阅读页「重排翻译」入口：退出 PDF / 双栏，回到重排段落阅读。 */
-  const enterReflow = useCallback(() => {
+  /** Direct source route; does not start, cancel or toggle a translation task. */
+  const enterOriginal = () => {
+    if (!canShowPdf) return
+    readerViewIntent.current = 'source'
+    if (pdfMode && !dualMode) return
+    const target = dualMode ? (dualShowSource ? pdfPage : dualPageRight) : visiblePage
+    if (!pdfMode && !dualMode) savedScroll.current = scrollRef.current?.scrollTop ?? 0
+    setDualMode(false)
+    setDualCollapsed(false)
+    setPdfMode(true)
+    setNotesDockOpen(false)
+    setTranslateStarting(false)
+    setEstimate(null)
+    setEngineDialogOpen(false)
+    setPdfPage(target)
+    setVisiblePage(target)
+    jumpSeq.current += 1
+    setPdfJump({ page: target, token: jumpSeq.current })
+    rememberReadingView('source')
+  }
+
+  /** Stream-oriented reading is one independent destination, not a PDF sub-mode. */
+  const enterReflow = () => {
+    if (!pdfMode && !dualMode) return
+    readerViewIntent.current = 'reflow'
     savedScroll.current = 0
     setDualMode(false)
     setDualCollapsed(false)
     setPdfMode(false)
-    const url = new URL(window.location.href)
-    url.searchParams.set('view', 'reflow')
-    window.history.replaceState({}, '', url)
-  }, [])
-
-  /** 已产出译文 PDF 时直接进入双栏，不经过「模型配置 / 引擎预检」——已翻译的论文本就能直接看。 */
-  const enterDualFromExisting = (showSource: boolean) => {
-    setDualShowSource(showSource)
-    setTranslatedPdfReady(true)
+    setNotesDockOpen(false)
     setTranslateStarting(false)
-    setDualMode(true)
-    // 只有对照（左右双栏）默认折叠阅读助手；译文单栏保持侧栏现状，不主动收起
-    setDualCollapsed(showSource)
-    setPdfMode(false)
-    const url = new URL(window.location.href)
-    url.searchParams.set('view', 'dual')
-    window.history.replaceState({}, '', url)
+    setEstimate(null)
+    setEngineDialogOpen(false)
+    setMode(prev => prev === 'en' ? 'bilingual' : prev)
+    rememberReadingView('reflow')
   }
 
-  /** PDF 视图 / 双栏的「原文 · 译文 · 对照」切换（顶栏组件）。 */
+  /** The PDF translation destination always starts with both panes;
+   * the contextual only-translation toggle changes layout, not the job. */
   const setPdfReadingMode = (next: 'source' | 'zh' | 'dual') => {
-    if (next === 'source') {
-      // 已经在原文页就保持；在双栏则退出回原版 PDF
-      if (dualMode) void translateAll('toggle')
-      return
-    }
+    if (next === 'source') { enterOriginal(); return }
+    if (!canShowPdf) return
+    readerViewIntent.current = 'dual'
     const showSource = next === 'dual'
-    if (hasTranslatedPdf || translatedPdfReady) {
-      // 已翻译：原文页即可在三态间直接切换，无需重新翻译
-      enterDualFromExisting(showSource)
+    if (dualMode) {
+      if (showSource !== dualShowSource) {
+        if (showSource) {
+          setVisiblePage(dualPageRight)
+          setPdfPage(dualPageRight)
+        }
+        setDualShowSource(showSource)
+        setDualCollapsed(showSource)
+        if (!showSource) setNotesDockOpen(false)
+      }
+      rememberReadingView('dual')
       return
     }
+    if (!pdfMode) {
+      savedScroll.current = scrollRef.current?.scrollTop ?? 0
+      setPdfPage(visiblePage)
+    } else {
+      setVisiblePage(pdfPage)
+    }
+    // This explicit entry starts at most one job; the URL auto-start effect
+    // remains responsible for a dual deep link and for parse completion.
+    manualEnterRef.current = true
     setDualShowSource(showSource)
-    if (!dualMode) void translateAll('enter')
+    setDualCollapsed(showSource)
+    setDualMode(true)
+    setPdfMode(false)
+    rememberReadingView('dual')
+    if (hasTranslatedPdf === true || translatedPdfReady) {
+      setTranslatedPdfReady(true)
+      setTranslateStarting(false)
+      return
+    }
+    void translateAll('enter')
   }
 
   const togglePdfExpand = () => {
@@ -2268,7 +2115,7 @@ export function ReaderView({ paperId, onBack }: Props) {
     const url = new URL(window.location.href)
     if (next) url.searchParams.set('full', '1')
     else url.searchParams.delete('full')
-    window.history.replaceState({}, '', url)
+    if (url.searchParams.get('p') === paperId) window.history.replaceState({}, '', url)
   }
 
   const togglePdfReview = () => {
@@ -2305,6 +2152,8 @@ export function ReaderView({ paperId, onBack }: Props) {
   const restoreUndoLocation = async (loc: UndoLocation | undefined) => {
     if (!loc) return
     if (loc.mode === 'reflow') {
+      readerViewIntent.current = 'reflow'
+      rememberReadingView('reflow')
       setDualMode(false)
       setDualCollapsed(false)
       setPdfMode(false)
@@ -2323,11 +2172,15 @@ export function ReaderView({ paperId, onBack }: Props) {
       return
     }
     if (loc.mode === 'dual') {
+      readerViewIntent.current = 'dual'
+      rememberReadingView('dual')
       // 双栏内部保持原形态：译文单栏仍是译文单栏，不得被撤销强行切回对照
       setPdfMode(false)
       setDualMode(true)
       setDualShowSource(loc.dualShowSource ?? true)
     } else {
+      readerViewIntent.current = 'source'
+      rememberReadingView('source')
       setDualMode(false)
       setPdfMode(true)
     }
@@ -2384,6 +2237,7 @@ export function ReaderView({ paperId, onBack }: Props) {
 
   // Ctrl/Cmd+Z 撤销；输入框/文本域内交给浏览器原生撤销，不拦截
   useEffect(() => {
+    if (!active) return
     const onKey = (event: KeyboardEvent) => {
       if (!(event.ctrlKey || event.metaKey) || event.shiftKey) return
       if (event.key.toLowerCase() !== 'z') return
@@ -2395,7 +2249,7 @@ export function ReaderView({ paperId, onBack }: Props) {
     }
     document.addEventListener('keydown', onKey)
     return () => document.removeEventListener('keydown', onKey)
-  }, [])
+  }, [active])
 
   // 原版视图里 Reader 是卸载状态，滚动位置存在内存里，切回来补上
   useEffect(() => {
@@ -2440,7 +2294,7 @@ export function ReaderView({ paperId, onBack }: Props) {
         </button>
         <div>
           <div className="spinner" />
-          {parsing ? '正在解析版面、图表和公式…' : '正在加载论文…'}
+          {parsing && !pdfMode ? '正在解析版面、图表和公式…' : '正在打开论文…'}
         </div>
       </div>
     )
@@ -2476,12 +2330,10 @@ export function ReaderView({ paperId, onBack }: Props) {
   const total = manifestTotal
   const showTranslationCount = !pdfMode && !dualMode
   // 右栏骨架阶段：翻译中 → 译文 PDF 生成中 → 还没开始
-  const skeletonPhase: 'translating' | 'building' | 'idle' =
-    translating || translateStarting
-      ? 'translating'
-      : pdfBuilding
-        ? 'building'
-        : 'idle'
+  const skeletonPhase: 'translating' | 'building' | 'parsing' | 'idle' =
+    pdfBuilding ? 'building' :
+    !blocksReady ? (parseError ? 'idle' : 'parsing') :
+    translating || translateStarting ? 'translating' : 'idle'
 
   const sampleImage =
     paper.blocks.find((b) => b.kind === 'equation' && b.image_path)?.image_path ?? undefined
@@ -2489,10 +2341,23 @@ export function ReaderView({ paperId, onBack }: Props) {
     (b) => b.kind === 'equation' && b.image_path && !b.latex,
   )
   const hasVision = Boolean(visionModel())
+  const floatingPaperChrome = true
+  const chromeLeft = !panelHidden && !(pdfMode && pdfExpanded) ? panelWidth + 6 : 0
+  const chromeRight = comparingPdf && notesDockOpen && !narrowLayout
+    ? 'clamp(180px, 14vw, 260px)' : '0px'
+  // The comparison skeleton already reports the running stage. Only show
+  // additional notices that are actionable, errors, or have no skeleton.
+  const showTranslationNotice = translationNotice && dualMode &&
+    translatedPdfReady && translationNotice.tone !== 'info'
 
   return (
-    <div className="app">
+    <div className={'app' + (floatingPaperChrome ? ' has-floating-paper-chrome' : '')}
+      style={{
+        '--reader-chrome-left': chromeLeft + 'px',
+        '--reader-chrome-right': chromeRight,
+      } as CSSProperties}>
       <TopBar
+        active={active}
         paper={paper}
         isDemo={paperId === 'demo'}
         mode={mode}
@@ -2520,7 +2385,6 @@ export function ReaderView({ paperId, onBack }: Props) {
         page={pdfMode || dualMode ? pdfPage : visiblePage}
         canShowPdf={canShowPdf}
         pdfMode={pdfMode}
-        onTogglePdf={togglePdf}
         pdfHref={pdfHref}
         pdfExpanded={pdfExpanded}
         onTogglePdfExpand={togglePdfExpand}
@@ -2535,22 +2399,13 @@ export function ReaderView({ paperId, onBack }: Props) {
         autoTranslate={autoTranslate}
         onToggleAutoTranslate={toggleAutoTranslate}
         dualMode={dualMode}
-        hasTranslatedPdf={hasTranslatedPdf ?? undefined}
         onDualViewMode={setPdfReadingMode}
         onEnterReflow={enterReflow}
         dualShowSource={dualShowSource}
         dualSync={dualSync}
         onToggleDualSync={() => setDualSync((v) => !v)}
-        dualZoomLeft={dualZoomLeft}
-        dualZoomRight={dualZoomRight}
-        onDualZoomLeft={(value) => setDualZoomLeft(value)}
-        onDualZoomRight={(value) => setDualZoomRight(value)}
-        dualSplit={dualSplit}
-        dualPageRight={dualPageRight}
-        pdfZoom={pdfZoom}
-        onPdfZoom={(value) => setPdfZoom(value)}
-        pdfTool={pdfTool}
-        onPickPdfTool={(t) => setPdfTool((prev) => (prev === t ? null : t))}
+        pdfTool={pdfMode || dualMode ? pdfTool : reflowTool}
+        onPickPdfTool={(t) => (pdfMode || dualMode ? setPdfTool : setReflowTool)((prev) => (prev === t ? null : t))}
         canUndo={canUndo}
         onUndo={() => void undo()}
         translatedPdfReady={translatedPdfReady}
@@ -2559,16 +2414,16 @@ export function ReaderView({ paperId, onBack }: Props) {
       />
 
       <EngineDownloadDialog
-        open={engineDialogOpen}
+        open={active && engineDialogOpen}
         onClose={() => setEngineDialogOpen(false)}
         onReady={() => {
           setEngineDialogOpen(false)
-          void translateAll('enter')
+          void translateAll('enter', { force: true })
         }}
       />
 
       <TranslationEstimateDialog
-        open={Boolean(estimate)}
+        open={active && Boolean(estimate)}
         onClose={() => setEstimate(null)}
         pages={estimate?.pages ?? 0}
         pagesInScope={estimate?.pagesInScope ?? 0}
@@ -2576,7 +2431,10 @@ export function ReaderView({ paperId, onBack }: Props) {
         cacheCold={estimate?.cacheCold ?? false}
       />
 
-      {translationNotice && (
+      {/* Full-document translation progresses in the background while reading
+          the original PDF. Keep its status and recovery actions in translation
+          view instead of stealing a row from the original page. */}
+      {translationNotice && showTranslationNotice && (
         <div
           className={`formula-notice translation-notice is-${translationNotice.tone}`}
           role="status"
@@ -2656,6 +2514,8 @@ export function ReaderView({ paperId, onBack }: Props) {
             <LeftPanel
               paperId={paperId}
               paper={paper}
+              active={active}
+              contentReady={blocksReady}
               outline={outline}
               points={points}
               activeId={activeId}
@@ -2692,7 +2552,15 @@ export function ReaderView({ paperId, onBack }: Props) {
             />
           </>
         )}
-        {dualMode ? (
+        {!pdfMode && !dualMode && !blocksReady ? (
+          <div className="reader-parse-wait" role="status">
+            {!parseError && <div className="spinner" />}
+            <strong>{parseError ? '暂时无法准备流式阅读' : '正在解析版面、图表和公式…'}</strong>
+            <p>{parseError || '解析完成后会自动进入翻译阅读；也可以先返回原版 PDF。'}</p>
+            {parseError && <button className="btn" onClick={() => void retryParse()}>重试解析</button>}
+            <button className="btn" onClick={enterOriginal}>返回原版 PDF</button>
+          </div>
+        ) : dualMode ? (
           <div className="reader-split">
           <DualReader
             showSource={dualShowSource}
@@ -2716,6 +2584,7 @@ export function ReaderView({ paperId, onBack }: Props) {
                   }
             }
             pdfPane={
+              <PdfPaneChrome active={active} side="source" page={pdfPage} pageCount={paper.page_count} zoom={dualZoomLeft} onZoom={setDualZoomLeft}>
               <Suspense
                 fallback={
                   <div className="pdf-view">
@@ -2726,6 +2595,7 @@ export function ReaderView({ paperId, onBack }: Props) {
                 }
               >
                 <PdfPages
+                  active={active}
                   paperId={paperId}
                   pageCount={paper.page_count}
                   pageSizes={paper.page_sizes}
@@ -2752,9 +2622,11 @@ export function ReaderView({ paperId, onBack }: Props) {
                   onOpenHighlight={openHighlight}
                 />
               </Suspense>
+              </PdfPaneChrome>
             }
             translationPane={
-              translatedPdfReady ? (
+              <PdfPaneChrome active={active} side="zh" page={dualPageRight} pageCount={paper.page_count} zoom={dualZoomRight} onZoom={setDualZoomRight} ready={translatedPdfReady}>
+              {translatedPdfReady ? (
                 <Suspense
                   fallback={
                     <div className="pdf-view">
@@ -2765,6 +2637,7 @@ export function ReaderView({ paperId, onBack }: Props) {
                   }
                 >
                   <PdfPages
+                  active={active}
                     paperId={paperId}
                     pageCount={paper.page_count}
                     pageSizes={paper.page_sizes}
@@ -2797,8 +2670,20 @@ export function ReaderView({ paperId, onBack }: Props) {
                   phase={skeletonPhase}
                   done={progressDone}
                   total={progressTotal}
+                  statusText={skeletonPhase === 'idle' ? (parseError || (translationNotice?.tone !== 'info' ? translationNotice?.text : undefined)) : undefined}
+                  actionLabel={skeletonPhase === 'idle' ? (parseError ? '重试解析' : translationNotice?.action === 'settings' ? '去设置' : translationNotice?.action === 'resume' ? '继续翻译' : '重试翻译') : undefined}
+                  onAction={skeletonPhase === 'idle' ? () => {
+                    if (parseError) {
+                      void retryParse()
+                    } else if (translationNotice?.action === 'settings') {
+                      setSettingsKind('answer')
+                      setSettingsOpen(true)
+                    } else {
+                      void translateAll('enter', { force: true })
+                    }
+                  } : undefined}
                   stageText={
-                    engineStage
+                    skeletonPhase === 'translating' && engineStage
                       ? engineStageText(
                           engineStage,
                           engineStageDone,
@@ -2808,7 +2693,8 @@ export function ReaderView({ paperId, onBack }: Props) {
                       : ''
                   }
                 />
-              )
+              )}
+              </PdfPaneChrome>
             }
           />
           {comparingPdf && !narrowLayout && (
@@ -2828,6 +2714,7 @@ export function ReaderView({ paperId, onBack }: Props) {
           )}
           </div>
         ) : pdfMode ? (
+          <PdfPaneChrome active={active} side="source" page={pdfPage} pageCount={paper.page_count} zoom={pdfZoom} onZoom={setPdfZoom}>
           <Suspense
             fallback={
               <div className="pdf-view">
@@ -2838,6 +2725,7 @@ export function ReaderView({ paperId, onBack }: Props) {
             }
           >
             <PdfPages
+                  active={active}
               paperId={paperId}
               pageCount={paper.page_count}
               pageSizes={paper.page_sizes}
@@ -2861,8 +2749,12 @@ export function ReaderView({ paperId, onBack }: Props) {
               onOpenHighlight={openHighlight}
             />
           </Suspense>
+          </PdfPaneChrome>
         ) : (
           <Reader
+            reviewMode={pdfReview && !narrowLayout}
+            focusAnnotation={focusAnnotation}
+            tool={reflowTool}
             paper={paper}
             mode={mode}
             scale={scale}
@@ -2902,8 +2794,10 @@ hint={
 
       </div>
 
-      {(!(pdfMode && pdfExpanded) || narrowLayout) && (
+      {active && (!(pdfMode && pdfExpanded) || narrowLayout) && (
         <MobileDock
+          active={active}
+          contentReady={blocksReady}
           paperId={paperId}
           paper={paper}
           outline={outline}
@@ -2933,7 +2827,7 @@ hint={
       )}
 
       <SettingsDialog
-        open={settingsOpen}
+        open={active && settingsOpen}
         onClose={() => setSettingsOpen(false)}
         initialKind={settingsKind}
         sampleImage={sampleImage}

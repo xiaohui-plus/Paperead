@@ -5,13 +5,13 @@ import {
   IconChevron,
   IconCompass,
   IconEdit,
-  IconFolderPlus,
   IconList,
   IconSearch,
   IconSettings,
   IconUpdate,
 } from './icons'
 import { isMobileShell } from '../lib/mobile'
+import '../workspace-glass.css'
 import { installUpdateInApp } from '../lib/update'
 import {
   getUpdateCenterState,
@@ -144,17 +144,7 @@ export function Sidebar({
         })}
       </nav>
 
-        {projectSection ?? folderSection ?? (
-          <div className="library-folders">
-            <div className="folders-head">
-              <span>文件夹</span>
-              <button className="icon-btn" title="新建文件夹（即将上线）" disabled>
-                <IconFolderPlus />
-              </button>
-            </div>
-            <p className="folders-empty">还没有文件夹</p>
-          </div>
-        )}
+        {projectSection ?? folderSection ?? null}
       </div>
 
       {updateVisible && (

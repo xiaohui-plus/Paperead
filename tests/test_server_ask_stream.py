@@ -203,7 +203,8 @@ def test_ask_stream_emits_error_but_keeps_partial_text(monkeypatch, tmp_path):
 def test_ask_stream_requires_model_config(monkeypatch, tmp_path):
     main = _load_main(monkeypatch, tmp_path)
     _use_fake_paper(main, monkeypatch)
-    monkeypatch.delenv("PAPEREAD_API_KEY", raising=False)
+    for name in ("PAPEREAD_API_KEY", "PAPER_REFLOW_API_KEY", "OPENAI_API_KEY", "DEEPSEEK_API_KEY"):
+        monkeypatch.delenv(name, raising=False)
 
     res = _post_stream(main)
     assert res.status_code == 400

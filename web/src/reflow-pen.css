@@ -1,0 +1,21 @@
+/* The flow viewer only exposes marks that are anchored to actual text. Keep its tray shorter than PDF. */
+.pdf-annot-toolbar[data-text-only='true'][data-dock='top']:not([data-collapsed='true']) {
+  --tray-max: 172px;
+}
+.pdf-annot-toolbar[data-text-only='true']:is([data-dock='left'],[data-dock='right']):not([data-collapsed='true']) .pdf-annot-items {
+  --vertical-length: min(182px, calc(var(--available-height) - 24px));
+}
+.pdf-annot-toolbar[data-text-only='true'][data-dock='bottom']:not([data-collapsed='true']) .pdf-annot-items {
+  --horizontal-length: min(172px, calc(100vw / var(--ui-zoom,1) - 24px));
+}
+.reflow-eraser-tip { margin: 0; color: #4b5f78; line-height: 1.75; font-size: 12px; }
+.main-scroll[data-annot-tool='eraser'] .reader [data-aid] {
+  cursor: crosshair;
+}
+.main-scroll[data-annot-tool='eraser'] .reader [data-aid]:hover {
+  outline: 1px dashed currentColor;
+  outline-offset: 2px;
+}
+@media (max-width: 630px) {
+  .pdf-annot-toolbar[data-text-only='true'][data-dock='top']:not([data-collapsed='true']) { --tray-max: 38vw; }
+}

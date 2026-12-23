@@ -29,16 +29,25 @@ function MessageBubble({ text }: { text: string }) {
   useEffect(() => {
     const element = bubble.current
     if (!element || typeof ResizeObserver === 'undefined') return
-    const observer = new ResizeObserver(() => {
+    let timer: number | undefined
+    const measure = () => {
       const width = element.clientWidth
       const previous = lastWidth.current
       lastWidth.current = width
       setCollapsible(element.scrollHeight > collapsedHeight(width) + 1)
-      // 左右拉窄时自动收起已展开的长消息，避免窄栏被正文继续撑长。
+      // Recompute once the divider settles rather than updating every bubble
+      // (and its React state) on every resize frame.
       if (previous > 0 && width < previous - 80) setExpanded(false)
+    }
+    const observer = new ResizeObserver(() => {
+      if (timer !== undefined) window.clearTimeout(timer)
+      timer = window.setTimeout(measure, 100)
     })
     observer.observe(element)
-    return () => observer.disconnect()
+    return () => {
+      observer.disconnect()
+      if (timer !== undefined) window.clearTimeout(timer)
+    }
   }, [text])
 
   return (
@@ -177,6 +186,14 @@ export function Transcript({
     stick.current = true
   }, [anchorRequest, chat.messages])
 
+  // User input wins over the current streamed-answer pin. Programmatic
+  // scroll events alone must not cancel it, but wheel/touch/keyboard should.
+  const releaseScrollAnchor = () => {
+    anchorId.current = null
+    holdTop.current = false
+    stick.current = false
+  }
+
   const onScroll = () => {
     const element = scroller.current
     if (!element) return
@@ -218,7 +235,15 @@ export function Transcript({
         scrollRef={scroller}
         contentSelector=".project-transcript-body"
       />
-      <div className="project-transcript-scroll" ref={scroller} onScroll={onScroll}>
+      <div className="project-transcript-scroll" ref={scroller} onScroll={onScroll}
+        onWheelCapture={event => { if (event.deltaY < 0) releaseScrollAnchor() }}
+        onTouchStart={releaseScrollAnchor}
+        onKeyDown={event => { if (['PageUp', 'ArrowUp', 'Home'].includes(event.key)) releaseScrollAnchor() }}
+        onPointerDown={event => {
+          const box = event.currentTarget
+          const rect = box.getBoundingClientRect()
+          if (event.pointerType === 'mouse' && event.clientX >= rect.right - 12) releaseScrollAnchor()
+        }}>
         <div className="project-transcript-body">
           {rows.map((row) =>
             row.kind === 'message' ? (

@@ -415,7 +415,7 @@ export function NotesPage({ onNav, onOpenPaper }: Props) {
     rows: { path: string; description?: string }[],
     apply: (map: Record<string, string>) => void,
   ) => {
-    const missing = rows.filter((row) => !row.description).map((row) => row.path)
+    const missing = rows.filter((row) => !row.description?.trim()).map((row) => row.path)
     if (!missing.length) return
     // 后端一次最多取 30 条；整页 60 篇拆两批并发，每批仍只起一条 curl。
     const chunks: string[][] = []
@@ -428,7 +428,7 @@ export function NotesPage({ onNav, onOpenPaper }: Props) {
       )
       apply(Object.assign({}, ...maps) as Record<string, string>)
     } catch {
-      // 摘要失败不影响列表展示，保留骨架
+      // 摘要失败不影响列表展示：无真实摘要时仅展示论文标题。
     }
   }
 
@@ -733,7 +733,7 @@ export function NotesPage({ onNav, onOpenPaper }: Props) {
   )
 
   return (
-    <div className="library">
+    <div className="library workspace-glass workspace-notes">
       <Sidebar
         active="notes"
         onNav={onNav}
@@ -814,7 +814,7 @@ export function NotesPage({ onNav, onOpenPaper }: Props) {
           </div>
         ) : field && activeCard ? (
           <div className="notes-field" data-nav-open={navOpen} data-conf-open={confOpen}>
-            <aside className="notes-nav">
+            <aside className="notes-nav" aria-label="领域目录">
               <button
                 className="notes-nav-back"
                 onClick={resetToDefault}
@@ -859,14 +859,18 @@ export function NotesPage({ onNav, onOpenPaper }: Props) {
                   <button
                     className="notes-icon-btn notes-nav-toggle"
                     title="领域目录"
-                    onClick={() => setNavOpen((value) => !value)}
+                    aria-label="领域目录"
+                    aria-expanded={navOpen}
+                    onClick={() => { setConfOpen(false); setNavOpen((value) => !value) }}
                   >
                     <IconLayers />
                   </button>
                   <button
                     className="notes-icon-btn notes-conferences-toggle"
                     title="切换会议"
-                    onClick={() => setConfOpen((value) => !value)}
+                    aria-label="切换会议"
+                    aria-expanded={confOpen}
+                    onClick={() => { setNavOpen(false); setConfOpen((value) => !value) }}
                   >
                     <IconCalendarDays />
                   </button>
@@ -922,10 +926,8 @@ export function NotesPage({ onNav, onOpenPaper }: Props) {
                         <IconFileText size={13} />
                         <span>{item.title}</span>
                       </button>
-                      {item.description ? (
-                        <p>{item.description}</p>
-                      ) : (
-                        <div className="notes-paper-skeleton" />
+                      {item.description?.trim() && (
+                        <p className="notes-paper-preview">{item.description.trim()}</p>
                       )}
                     </article>
                   ))}
@@ -1055,12 +1057,10 @@ export function NotesPage({ onNav, onOpenPaper }: Props) {
                         />
                       </em>
                     </button>
-                    {item.description ? (
-                      <p>
-                        <HighlightText text={item.description} terms={termsFor(item)} />
+                    {item.description?.trim() && (
+                      <p className="notes-paper-preview">
+                        <HighlightText text={item.description.trim()} terms={termsFor(item)} />
                       </p>
-                    ) : (
-                      <div className="notes-paper-skeleton" />
                     )}
                   </article>
                 ))}

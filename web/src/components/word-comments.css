@@ -1,0 +1,189 @@
+/* Word-inspired comment review: paper and margin are one white sheet.
+   Dotted leaders are actual source-coordinate paths, never decorative lines
+   disconnected from the selected text. */
+.pdf-page-row.is-review:not(.is-stacked) {
+  background: #fff;
+  box-shadow: 0 2px 16px rgb(17 24 39 / .10);
+  border-radius: 2px;
+  gap: 16px;
+}
+.pdf-page-row.is-review:not(.is-stacked) .pdf-page-frame { box-shadow: none; }
+.pdf-page-row.is-review:not(.is-stacked) .pdf-page figcaption { color: #788497; }
+.word-comment-margin {
+  position: relative;
+  min-width: 0;
+  background: white;
+  color: #28384d;
+  flex: 0 0 244px;
+  width: 244px;
+  overflow: visible;
+}
+.pdf-page-row .word-comment-margin.pdf-margin-notes { flex-basis: 244px; width: 244px; }
+.word-comment-margin.is-stacked,
+.pdf-page-row.is-stacked .word-comment-margin.pdf-margin-notes {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: min(100%, 660px);
+  flex: none;
+  gap: 8px;
+  height: auto !important;
+  padding: 8px 12px;
+  background: #fff;
+}
+.word-comment-margin.is-stacked:empty { display: none; }
+.word-comment-leaders {
+  display: block;
+  position: absolute;
+  top: 0;
+  left: 0;
+  overflow: visible;
+  pointer-events: none;
+  /* above the sibling PDF/text layer, below interactive comment cards */
+  z-index: 2;
+}
+.word-comment-leaders path {
+  fill: none;
+  stroke: #3979c3;
+  stroke-width: .9;
+  stroke-dasharray: 2 3.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  opacity: .55;
+  vector-effect: non-scaling-stroke;
+}
+.word-comment-leaders circle { fill: #3979c3; opacity: .65; }
+.word-comment-leaders .is-active path { stroke: #1562bb; stroke-width: 1.35; opacity: .95; }
+.word-comment-leaders .is-active circle { fill: #1562bb; opacity: 1; }
+.word-comment-card {
+  position: absolute;
+  left: 0;
+  right: 10px;
+  z-index: 3;
+  border: 0;
+  border-left: 1.5px solid #3074bd;
+  border-radius: 0;
+  padding: 1px 7px 4px 9px;
+  min-width: 0;
+  background: #fff;
+  transition: background-color .16s ease, border-color .16s ease;
+}
+.word-comment-margin.is-stacked .word-comment-card { position: relative; left: auto; right: auto; }
+.word-comment-card:hover, .word-comment-card.is-focused { background: #f4f8fd; border-left-color: #135fae; }
+.word-comment-head {
+  display: flex;
+  align-items: baseline;
+  min-width: 0;
+  gap: 5px;
+  line-height: 1.35;
+  min-height: 20px;
+}
+.word-comment-author {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  padding: 1px 0;
+  font-weight: 700;
+  font-size: 11.7px;
+  color: #1d5d9f;
+  white-space: nowrap;
+}
+.word-comment-num { font-size: 9px; font-variant-numeric: tabular-nums; color: #6487b0; font-weight: 500; }
+.word-comment-source { font-size: 9.5px; color: #748298; white-space: nowrap; margin-left: auto; }
+.word-comment-locate { font-size: 10px; padding: 1px 2px; color: #687e98; white-space: nowrap; opacity: 0; }
+.word-comment-card:hover .word-comment-locate, .word-comment-card:focus-within .word-comment-locate, .word-comment-card.is-focused .word-comment-locate { opacity: 1; }
+.word-comment-preview {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  width: 100%;
+  overflow: hidden;
+  padding: 0;
+  margin: 2px 0 0;
+  line-height: 1.45;
+  font-size: 12px;
+  color: #26364b;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  text-align: left;
+}
+.word-comment-preview.is-quote { color: #66758b; font-size: 11px; -webkit-line-clamp: 2; }
+.word-comment-quote {
+  margin: 3px 0 5px;
+  padding: 3px 5px;
+  border-left: 1px solid #d1e0f2;
+  color: #66758a;
+  font-size: 11.5px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  max-height: 100px;
+  overflow-y: auto;
+}
+.word-comment-input {
+  display: block;
+  width: 100%;
+  resize: vertical;
+  min-height: 38px;
+  max-height: 140px;
+  padding: 4px 5px;
+  border: 1px solid #cddced;
+  border-radius: 3px;
+  outline: none;
+  font: inherit;
+  font-size: 11.5px;
+  line-height: 1.5;
+  background: #fff;
+  color: #25364c;
+}
+.word-comment-input:focus { border-color: #3474b6; }
+.word-comment-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin-top: 3px; font-size: 10.5px; color: #60748f; }
+.word-comment-actions button { padding: 2px 3px; color: #245d9b; }
+.word-comment-actions .word-comment-danger, .word-comment-error { color: #b13d3b; }
+.word-comment-error { margin: 2px 0; font-size: 10.5px; }
+.word-comment-actions span { margin-right: auto; }
+.word-comment-card button:focus-visible { outline: 1px solid #3979c3; outline-offset: 2px; }
+@media (hover:none) { .word-comment-locate { opacity: 1; } }
+
+.main-scroll.is-comment-review { background: white; }
+.reader-review-layout {
+  display: flex;
+  max-width: 1170px;
+  width: 100%;
+  margin: 0 auto;
+  gap: 12px;
+  align-items: flex-start;
+}
+.reader-review-layout > .reader { flex: 1 1 auto; min-width: 0; width: 100%; margin: 0; padding-inline: clamp(16px,3vw,38px); }
+.reader-review-layout > .reflow-comment-margin { margin-top: 40px; }
+.reader-review-layout.is-stacked { flex-direction: column; gap: 6px; align-items: center; }
+.reader-review-layout.is-stacked > .reader { max-width: 100%; }
+.reader-review-layout.is-stacked > .reflow-comment-margin { margin: 0 auto 24px; }
+
+/* Even in a dual pane or a floating notes drawer, the same visual hierarchy
+   makes text/editing easy to scan without nested boxes or placeholder fields. */
+.notes-sidebar, .notes-dock { background: #fff; }
+.notes-panel .note-card {
+  border: 0;
+  border-left: 1.5px solid #3274bd;
+  border-radius: 0;
+  box-shadow: none;
+  padding: 4px 8px 5px;
+  background: #fff;
+}
+.notes-panel .note-card:hover { background: #f5f8fd; border-left-color: #145da8; }
+.notes-panel .note-meta { gap: 5px; line-height: 1.25; }
+.notes-panel .note-meta .note-author { color: #1d5d9f; font-weight: 700; font-size: 11px; white-space: nowrap; }
+.notes-panel .note-type { border: 0; padding: 0; color: #78869b; }
+.notes-panel .note-quotes { margin: 3px 0; }
+.notes-panel .note-quote { font-size: 11.5px; line-height: 1.45; }
+.notes-panel .note-preview { color: #293b53; font-size: 12px; -webkit-line-clamp: 3; margin-top: 3px; }
+.notes-panel .note-card.is-collapsed:has(.note-preview) .note-quotes { display: none; }
+.notes-panel .note-input { background: #fff; border-color: #d3dfed; }
+.notes-panel .note-card.is-collapsed .note-jump { display: inline; }
+.notes-sidebar .notes-panel { gap: 8px; }
+@media(prefers-reduced-motion: reduce) { .word-comment-card { transition: none; } }
+
+.word-comment-anchor-flash { outline: 1px solid #3979c3; outline-offset: 1px; }
+.app.has-floating-paper-chrome .notes-sidebar { background: white; }

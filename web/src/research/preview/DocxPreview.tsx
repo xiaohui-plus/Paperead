@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
+import { IconHand } from '../../components/icons'
+import { usePreviewPan } from './continuousPreview'
 
 interface Props {
   url: string
@@ -13,7 +15,7 @@ const A4_PAGE = {
 } as const
 
 /** 页面缩放下限，避免窗口很窄时文字小到看不清。 */
-const MIN_PAGE_ZOOM = 0.5
+const MIN_PAGE_ZOOM = 0.3
 
 /**
  * 有些 docx（例如 pandoc 导出的）只有空的 <w:sectPr/>，缺少纸张尺寸和页边距，
@@ -31,11 +33,14 @@ function applyFallbackPageStyle(host: HTMLElement) {
 /** 纸张比预览区宽时等比缩小，避免出现横向滚动条；窗口变宽后恢复原尺寸。 */
 function fitPageZoom(host: HTMLElement) {
   const pages = Array.from(host.querySelectorAll<HTMLElement>('section.docx'))
-  const available = host.clientWidth
+  const style = getComputedStyle(host)
+  const available = host.clientWidth - parseFloat(style.paddingLeft || "0") - parseFloat(style.paddingRight || "0")
   if (!pages.length || available <= 0) return
   let zoom = 1
   for (const page of pages) {
-    const width = Number.parseFloat(page.style.width)
+    // Word page widths can be expressed in pt, cm, or px. offsetWidth
+    // measures actual unzoomed CSS pixels including padding and border.
+    const width = page.offsetWidth
     if (width > available) zoom = Math.min(zoom, available / width)
   }
   zoom = Math.max(MIN_PAGE_ZOOM, zoom)
@@ -53,6 +58,8 @@ export function DocxPreview({ url, name }: Props) {
   const host = useRef<HTMLDivElement>(null)
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(true)
+  const [hand, setHand] = useState(false)
+  const pan = usePreviewPan(hand)
 
   useEffect(() => {
     let alive = true
@@ -77,6 +84,7 @@ export function DocxPreview({ url, name }: Props) {
         renderHeaders: true,
         renderFooters: true,
         renderFootnotes: true,
+        renderAltChunks: false,
         useBase64URL: true,
       })
       applyFallbackPageStyle(element)
@@ -110,7 +118,8 @@ export function DocxPreview({ url, name }: Props) {
 
   return (
     <div className="docx-preview">
-      <div ref={host} className="docx-preview-host" aria-label={`${name} 文档预览`} />
+      <div ref={host} className="docx-preview-host continuous-preview-scroll" aria-label={`${name} 连续文档预览`} tabIndex={0} {...pan}/>
+      {!loading && !error && <button type="button" className="preview-hand-float preview-hand-toggle" aria-label="手形拖动预览" aria-pressed={hand} title="手形拖动" onClick={()=>setHand(v=>!v)}><IconHand/></button>}
       {error ? (
         <p className="project-preview-note">{error}</p>
       ) : loading ? (

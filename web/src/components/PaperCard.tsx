@@ -87,6 +87,8 @@ export function PaperCard({
   onDragEnd,
 }: Props) {
   const busy = paper.status === 'parsing'
+  // PDF 已存在时阅读不依赖后台解析，不让解析状态盖住可读文献。
+  const hasPdf = Boolean(paper.file_url)
   const hasTranslation = paper.translated > 0
   const failed = paper.status === 'failed'
   const readPct = Math.min(100, Math.max(0, paper.read_pct ?? 0))
@@ -98,6 +100,15 @@ export function PaperCard({
       data-paper-id={paper.id}
       data-insert={insertPosition ?? undefined}
       onClick={() => onOpen(paper.id)}
+      tabIndex={0}
+      aria-label={paper.title || paper.filename || '打开文献'}
+      onKeyDown={(event) => {
+        if (event.target !== event.currentTarget) return
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault()
+          onOpen(paper.id)
+        }
+      }}
       title={paper.title}
       draggable={draggable}
       data-dragging={dragging}
@@ -123,7 +134,7 @@ export function PaperCard({
         ) : (
           <div className="cover-fallback">PDF</div>
         )}
-        {paper.status !== 'ready' && (
+        {paper.status !== 'ready' && (failed || !hasPdf) && (
           <span className="paper-status" data-status={paper.status}>
             {STATUS_LABEL[paper.status] ?? paper.status}
           </span>
@@ -200,7 +211,7 @@ export function PaperCard({
           {paper.error}
         </div>
       )}
-      {busy && <div className="paper-progress" />}
+      {busy && !hasPdf && <div className="paper-progress" />}
     </article>
   )
 }

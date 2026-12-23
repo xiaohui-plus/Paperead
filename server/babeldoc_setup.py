@@ -71,48 +71,16 @@ def installed() -> bool:
 
 
 def _ready() -> bool:
-    """当前 App 是否已有可直接使用的引擎。
-
-    先认期望版本目录；其余版本目录也认——历史清单版本号与 ``ENGINE_VERSION``
-    不一致时，旧目录其实完全能跑。若只认精确目录，会出现「已下载到 100%、
-    但每次启动仍判定未就绪并重复下载」的死循环，用户看到的就是「显示装好了
-    却始终无法完成依赖」。
-    """
-    explicit = os.environ.get("PAPEREAD_BABELDOC_HOME", "").strip()
-    if explicit:
-        return babeldoc_engine.launcher(Path(explicit).expanduser()) is not None
-    if babeldoc_engine.launcher(install_dir()) is not None:
-        return True
-    root = babeldoc_engine.engine_root()
-    if root.is_dir():
-        try:
-            children = sorted(root.iterdir(), reverse=True)
-        except OSError:
-            children = []
-        for child in children:
-            if child.is_dir() and babeldoc_engine.launcher(child) is not None:
-                return True
-    return False
+    """Match the same usable engine selected by the actual translation launcher."""
+    return babeldoc_engine.engine_home() is not None
 
 
 def installed_version() -> str:
-    """已安装引擎的目录名（版本）；没有则返回空串。"""
-    explicit = os.environ.get("PAPEREAD_BABELDOC_HOME", "").strip()
-    if explicit:
-        home = Path(explicit).expanduser()
-        return home.name if babeldoc_engine.launcher(home) is not None else ""
-    if babeldoc_engine.launcher(install_dir()) is not None:
-        return ENGINE_VERSION
-    root = babeldoc_engine.engine_root()
-    if root.is_dir():
-        try:
-            children = sorted(root.iterdir(), reverse=True)
-        except OSError:
-            children = []
-        for child in children:
-            if child.is_dir() and babeldoc_engine.launcher(child) is not None:
-                return child.name
-    return ""
+    """For managed engines, the directory name is the installed version."""
+    home = babeldoc_engine.engine_home()
+    if home is None:
+        return ""
+    return home.name if home.name[:1].isdigit() else ""
 
 
 def _legacy_manifest_urls() -> list[str]:
@@ -165,15 +133,15 @@ def status() -> dict[str, Any]:
     # ``installed`` 表示「任意版本可用」，``ready`` 表示「当前期望版本或任一
     # 可用引擎已就位」；``installedVersion`` 与 ``expectedVersion`` 不同时，前端
     # 可以提示「可升级到新版本」，但翻译入口仍可继续使用旧引擎。
-    data["installed"] = installed()
-    data["ready"] = _ready()
+    home = babeldoc_engine.engine_home()
+    data["installed"] = home is not None
+    data["ready"] = home is not None
     data["version"] = ENGINE_VERSION
     data["expectedVersion"] = ENGINE_VERSION
-    data["installedVersion"] = installed_version()
+    data["installedVersion"] = home.name if home and home.name[:1].isdigit() else ""
     data["upgradeAvailable"] = bool(
         data["installedVersion"] and data["installedVersion"] != ENGINE_VERSION
     )
-    home = babeldoc_engine.engine_home()
     data["home"] = str(home or install_dir())
     try:
         data["cache_ready"] = bool(babeldoc_engine.status().get("cache_ready"))
@@ -182,7 +150,9 @@ def status() -> dict[str, Any]:
     alive = _THREAD is not None and _THREAD.is_alive()
     data["threadAlive"] = alive
     # 线程已退出但状态还停在 running（异常逃逸/进程被挂起）时不能让界面永远转圈。
-    if data["status"] == "running" and not alive:
+    if data["ready"] and data["status"] == "idle" and not alive:
+        data.update(status="done", phase="done", percent=100, error="")
+    elif data["status"] == "running" and not alive:
         data["status"] = "error"
         data["error"] = data.get("error") or "下载线程已退出，请重试。"
     return data
