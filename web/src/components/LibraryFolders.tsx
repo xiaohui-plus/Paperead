@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState, type DragEvent } from 'react'
 import type { Folder } from '../lib/library'
 import { IconBook, IconFolder, IconFolderPapers, IconPlus } from './icons'
 
-/** 左侧「全部文献」行的拖放目标标识，不会与后端文件夹 id 冲突。 */
+/** 左侧「未归档」行的拖放目标标识，不会与后端文件夹 id 冲突。 */
 export const ALL_FOLDER_TARGET = '__library_all__'
 
 interface Props {
@@ -12,7 +12,7 @@ interface Props {
   loading: boolean
   error: string | null
   dragPaperId: string | null
-  /** 正在拖拽的文献当前是否归属于某个文件夹（决定「全部文献」行是否可接收） */
+  /** 正在拖拽的文献当前是否归属于某个文件夹（决定「未归档」行是否可接收） */
   dragPaperInFolder: boolean
   dragOverFolderId: string | null
   /** 因拖拽悬停而自动打开、尚未落定的文件夹 */
@@ -289,7 +289,7 @@ export function LibraryFolders({
               <i className="folder-icon">
                 <IconBook />
               </i>
-              <span className="folder-name">全部文献</span>
+              <span className="folder-name">未归档</span>
               {dragPaperId && dragPaperInFolder && dragOverFolderId === ALL_FOLDER_TARGET ? (
                 <span className="folder-drop-label">松开移出</span>
               ) : (

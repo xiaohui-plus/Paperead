@@ -11,60 +11,70 @@
 
 ## 一、先记住一句话
 
-**构建顺序大于一切：sidecar → agent → tools → 前端 → 安装包。**
+**构建顺序大于一切：前端 → sidecar → agent / 扩展 / 工具 → 安装包 → 安卓包。**
 任何一个环节漏了，装出来的软件都会「看起来正常，一用就废」。
 
 ```
-set_version.py      改版本号（4 个文件一起改）
+set_version.py      改版本号（package.json / web / Cargo / pyproject / paperead 一起改）
       │
-build-sidecar.ps1   把 server/ + paperead/ 冻成 86MB 的 paperead-server.exe
+build:installer     一条龙：
+  ├─ build-sidecar    重建 web/dist → 把 server/ + paperead/ + 前端冻成 paperead-server.exe 并冒烟启动
+  ├─ stage-agent      把 agent/ 拷进 resources，删掉没用的开发文件（不含 node.exe）
+  ├─ stage-extension  打浏览器扩展产物进 resources
+  ├─ stage-tools      准备 pandoc 下载源（安装包不内嵌）
+  ├─ stage-node       准备 node 轻量下载源（安装包不内嵌）
+  └─ tauri build      前端 + Rust 壳 + 资源，压成 NSIS 安装包
       │
-stage-agent.ps1     把 agent/ 拷进 resources，顺手删掉 136MB 没用的东西
+build:android       构建 arm64 APK（更新说明与桌面端共用同一版本号）
       │
-stage-tools.ps1     准备 pandoc：便携版带上，安装包只带走下载源
+整理发布物料        复制 exe + .sig 到 release/，生成 zip、latest.json、android.json、SHA256SUMS.txt
       │
-tauri build         前端 + Rust 壳 + 资源，压成 NSIS 安装包
+verify:release      版本号、签名、SHA256、pytest、sidecar 启动冒烟
       │
-verify              装一遍、点一遍、跑一次导出（首次会下载 pandoc）
+commit → push → tag（必须最后打 tag）
       │
-publish             GitHub 自动 / Gitee 手动
+release:publish     GitHub draft 转正 / Gitee 版本发行版 + latest 固定版 + 下载自检
 ```
 
 ---
 
-## 二、三条咒语（直接抄）
+## 二、几条咒语（直接抄）
 
 ```powershell
-# 1) 一条龙构建（sidecar / agent / pandoc 下载源，签名自动用 prod 密钥）
+# 1) 一条龙构建 Windows 安装包（自动重建前端与 sidecar）
 npm run build:installer
 
-# 2) 便携版 + 发布物料
-npm run build:portable
+# 2) 安卓 APK（arm64，release 签名）
+npm run build:android
 
-# 3) 发版前体检（版本号、签名、SHA256、pytest）
+# 3) 发版前体检（版本号、签名、SHA256、pytest、sidecar 冒烟）
 npm run verify:release
 
-# 4) 安卓 APK（arm64，release 签名）
-npm run build:android
+# 4) 双平台发布（GitHub draft 转正 + Gitee 版本版 / latest + 下载自检）
+npm run release:publish -- -Version 0.2.48
+
+# 可选：仅本地备份/调试用的便携版，不随正式版本发布
+npm run build:portable
 ```
 
 产物在这里：
 
-| 东西 | 位置 | 体积参考 |
+| 东西 | 位置 | 说明 |
 | --- | --- | --- |
-| 安装包 | `src-tauri/target/release/bundle/nsis/Paperead_x.y.z_x64-setup.exe` | 70 MB 左右（不含 pandoc） |
-| 安装包压缩包 | `release/Paperead_x.y.z_x64-setup.zip` | 与安装包接近（发版时自动生成） |
-| 更新签名 | 同目录 `.exe.sig` | 1 KB |
-| 便携版 | `release/Paperead_x.y.z_portable_x64.zip` | 190 MB 左右（自带 pandoc） |
-| 安卓 APK | `release/Paperead_x.y.z_android-arm64.apk` | 11 MB 左右 |
-| pandoc 下载源 | `release/pandoc-2.19.2-windows-x86_64.zip` | 24 MB |
-| 校验和 | `release/SHA256SUMS.txt` | 1 KB |
+| 安装包 | `src-tauri/target/release/bundle/nsis/Paperead_x.y.z_x64-setup.exe` | 需复制到 `release/`，连 `.sig` 一起 |
+| 安装包压缩包 | `release/Paperead_x.y.z_x64-setup.zip` | 发版时由 `pack-installer.ps1` 生成 |
+| 更新签名 | `release/Paperead_x.y.z_x64-setup.exe.sig` | 自动更新校验用 |
+| 更新清单 | `release/latest.json` | Windows 自动更新；url 指向 Gitee 直链 |
+| 安卓 APK | `release/Paperead_x.y.z_android-arm64.apk` | 正式版同步发布 |
+| 安卓更新清单 | `release/android.json` | 由 `release-publish.ps1` 在检测到 APK 时生成 |
+| 校验和 | `release/SHA256SUMS.txt` | 覆盖本次发布的桌面安装包等物料 |
+| 依赖下载源 | `release/babeldoc-engine-*`、`node-*-lite.zip`、`pandoc-*.zip` | 仅在有更新时随 `latest` 固定发行版上传 |
 
-> 安装包还要复制成 `release/Paperead_x.y.z_x64-setup.exe`（连 `.sig` 一起），`release-publish.ps1` 从这里取物料。
+> 正式发布只提供 Windows x64 安装包（exe + zip 备用）和 Android arm64 APK，不再上传便携包、源码包等额外产物。
 
 ---
 
-## 三、最容易翻车的六个地方
+## 三、最容易翻车的七个地方
 
 ### 坑 1：`tauri build` 不会重建 Python sidecar
 
@@ -150,6 +160,17 @@ Error: EISDIR: illegal operation on a directory, lstat 'C:'
 - 签名密钥在 `src-tauri/gen/android/paperead-release.keystore` 与 `keystore.properties`（都被 gitignore），**务必离线备份**，换密钥会导致老用户无法覆盖升级
 - APK 只出 arm64（`Paperead_x.y.z_android-arm64.apk`，约 11 MB），模拟器/其他架构要自己加 `-Target`
 
+### 坑 7：正式安装包点「登录 Zotero」没有打开授权页
+
+**症状**：开发机登录正常，装出来的新包点登录却退回到 API Key 方式，或提示未配置 OAuth。
+**原因**：Zotero OAuth 应用凭据只写在开发机 `data/zotero-oauth.json` 里，没有随安装包分发。
+**解法**：
+
+- 官方 OAuth 应用（注册于 zotero.org/oauth/apps）的 `BUILTIN_CLIENT_KEY` / `BUILTIN_CLIENT_SECRET` 内置在 [server/zotero_oauth.py](../server/zotero_oauth.py)，正式包无需数据文件即可直接走授权登录
+- 需要临时覆盖时用环境变量 `PAPEREAD_ZOTERO_OAUTH_CLIENT_*` 或数据目录 `zotero-oauth.json`（优先级更高）
+- 回调地址不要写死：`callback_url()` 读取 `PAPEREAD_PORT`（桌面端固定 17321），注册页回调填 `http://127.0.0.1:17321/api/zotero/oauth/callback`，开发端口 8010 由 `oauth_callback` 动态覆盖
+- 换应用凭据时只改内置常量并重新构建 sidecar，否则安装包仍会带旧凭据
+
 ---
 
 ## 四、验证：不看日志不算数
@@ -194,10 +215,12 @@ npm run release:publish -- -Version 0.1.7
 
 脚本（`scripts/release-publish.ps1`）依次做四件事：
 
-1. **GitHub**：把 CI 生成的 draft release 转正并设为 latest；Gitee 描述自动取 GitHub 更新说明，两边一字不差
-2. **Gitee 版本发行版**：不存在就创建（tag 必须先推上去），再上传安装包、安装包压缩包、安卓 APK、`pandoc-*.zip`、`latest.json`、`SHA256SUMS.txt`，同名附件自动替换
-3. **Gitee `latest` 固定发行版**：不存在就创建，并把 `latest.json` 附件替换成本次版本
-4. **下载自检**：Gitee 安装包和 latest.json 直链必须返回 200，且 latest.json 内嵌版本一致，否则退出码 1
+1. **GitHub**：把 CI 生成的 draft release 转正并设为 latest，并补传本机才有的 `SHA256SUMS.txt`、安装包 zip、安卓 APK 与 `android.json`；Gitee 描述自动取 GitHub 更新说明，两边一字不差
+2. **Gitee 版本发行版**：不存在就创建（tag 必须先推上去），再上传安装包、`.exe.sig`、安装包压缩包、安卓 APK、`android.json`、`latest.json`、`SHA256SUMS.txt`，同名附件自动替换
+3. **Gitee `latest` 固定发行版**：不存在就创建，并把 `latest.json`（有 APK 时连同 `android.json`）替换成本次版本；有更新的引擎分卷时一并维护
+4. **下载自检**：Gitee 安装包、zip、`latest.json`、APK、`android.json` 直链必须返回 200 且版本一致，否则退出码 1
+
+启动发布脚本前，本地物料要准备好：`build:installer` 产出的 exe 与 `.sig` 复制到 `release/`；运行 `build:android` 产出 APK；用 `make_latest_json.py --url https://gitee.com/deng_xiaohui/paperead/releases/download/vX.Y.Z/Paperead_X.Y.Z_x64-setup.exe` 生成 `release/latest.json`；生成 `release/SHA256SUMS.txt`。发布说明写在 `.github/workflows/release.yml` 的 `releaseBody`，发版前同步更新。
 
 常用参数：`-SkipGithub` / `-SkipGitee` 只发一边（收尾补漏时用）、`-Notes "说明"` 覆盖更新描述。
 
@@ -232,19 +255,19 @@ Invoke-RestMethod -Uri "https://api.github.com/repos/xiaohui-plus/Paperead/relea
   -Method Patch -Headers $h -ContentType "application/json" -Body $body
 ```
 
-GitHub 附件：安装包、便携版、**安卓 APK**、`pandoc-*.zip`、源码 zip、`latest.json`、`SHA256SUMS.txt`。
+GitHub 附件：安装包、安装包压缩包、**安卓 APK**、`latest.json`、`android.json`、`SHA256SUMS.txt`（以及需要更新的依赖下载源）。
 其中安卓 APK 是本地构建的，CI 手里没有：`release-publish.ps1` 在把 draft 转正之前会先补传，所以 **先跑 `npm run build:android` 再发版**。
 
 ### Gitee（手动）
 
-1. 先推 tag 和分支：`git push gitee v0.1.5`、`git push gitee feat/desktop-m0:master`
+1. 先推 commit 和 tag：`git push gitee v0.2.48`、`git push gitee feat/desktop-m0:master`（tag 必须是最后打）
 2. 建发行版：`POST https://gitee.com/api/v5/repos/deng_xiaohui/paperead/releases`
 3. 传附件：`POST .../releases/{id}/attach_files?access_token=...`，multipart 字段名固定是 `file`
 
-Gitee 附件：安装包、**安装包压缩包**、**安卓 APK**（有产出时才发）、`pandoc-2.19.2-windows-x86_64.zip`、`latest.json`、`SHA256SUMS.txt`。
+Gitee 附件：安装包、**`.exe.sig`**、**安装包压缩包**、**安卓 APK** 与 **`android.json`**、`latest.json`、`SHA256SUMS.txt`；有更新依赖时再带 `pandoc-*.zip`、`node-*-lite.zip`、`babeldoc-engine-*` 分卷。
 安装包压缩包由 `scripts/pack-installer.ps1` 生成（`npm run pack:installer`，`release:publish` 会自动调用）：
 exe 直链常被浏览器或安全软件拦截，zip 是同一版本的备用下载，解压后运行同一个安装包。
-便携版走 GitHub（> 100 MB 超 Gitee 限制）。pandoc 那个 zip 是安装包首次启动的下载源，漏传的话用户导出会一直失败。
+便携版仅保留作本地调试，不随正式版本发布。pandoc 那个 zip 是安装包首次启动的下载源，漏传的话用户导出会一直失败。
 
 **另外必须维护一个固定 tag 为 `latest` 的发行版**（脚本会自动创建和替换）：
 Gitee 没有 `releases/latest/download/` 永久直链，应用的更新检查端点第一位就是
@@ -283,40 +306,45 @@ Invoke-RestMethod -Method Delete `
 - [ ] GitHub Release 已可见，附件可下载
 - [ ] Gitee Release 已可见，附件可下载
 - [ ] 两边版本号、更新说明一字不差
-- [ ] 安装包与便携版是同一次构建的产物
+- [ ] 安装包与 Android APK 是同一次版本构建的产物
 - [ ] 安装包压缩包（`Paperead_x.y.z_x64-setup.zip`）已随版本发布，下载 200
+- [ ] Android APK 与 `android.json` 已随版本及 `latest` 固定发行版发布，下载 200
 - [ ] `latest.json` 可访问、内嵌下载 url 有效（已装用户的自动更新依赖它）
 
 ### 别忘了
 
 - README 顶部两条下载链接（GitHub + Gitee）已同步
-- `make_latest_json.py` 里的 `--url` 指向 **Gitee 安装包直链**（国内拉取主通道），例如 `https://gitee.com/deng_xiaohui/paperead/releases/download/v0.1.7/Paperead_0.1.7_x64-setup.exe`
+- `make_latest_json.py` 里的 `--url` 指向 **Gitee 安装包直链**（国内拉取主通道），例如 `https://gitee.com/deng_xiaohui/paperead/releases/download/v0.2.48/Paperead_0.2.48_x64-setup.exe`
+- `release/android.json` 的 `url` 指向 **Gitee APK 直链**，且 `sha256` / `size` 必须与本次 APK 一致（`release:publish` 会自动生成）
 - 图标改动用 `npx tauri icon src-tauri/icons/app-icon.svg`，资源管理器还显示旧图就 `ie4uinit.exe -show`
 
 ---
 
 ## 六、发版检查清单（打印出来贴墙上）
 
-- [ ] 版本号 `0.1.x` 已用 `scripts/set_version.py` 改完
+- [ ] 版本号 `0.2.x` 已用 `scripts/set_version.py` 改完
+- [ ] `.github/workflows/release.yml` 的 `releaseBody` 更新说明已同步本次功能
 - [ ] `npm run build:installer` 成功，安装包 < 100 MB
-- [ ] `npm run build:portable` 成功（自带 pandoc）
 - [ ] `npm run build:android` 成功，`release/Paperead_x.y.z_android-arm64.apk` 已生成
+- [ ] `release/` 已放入 exe + `.sig`，生成 zip、`latest.json`（url 指向 Gitee 直链）、`android.json`、`SHA256SUMS.txt`
 - [ ] `npm run verify:release` 通过
 - [ ] 装一遍：进程在、agent ready、pandoc 自动下载成功、docx/latex 导出成功
-- [ ] `release/pandoc-2.19.2-windows-x86_64.zip` 已随发行版上传（GitHub + Gitee）
+- [ ] Zotero 登录冒烟：安装版数据目录没有 `zotero-oauth.json` 时，点「登录 Zotero」仍能打开授权页
+- [ ] 依赖下载源若有更新，已随 `latest` 固定发行版上传（pandoc / node / babeldoc）
 - [ ] 桌面快捷方式图标是蓝底白 P
 - [ ] 代码已推到 GitHub `main` 和 Gitee `master`
 - [ ] 主窗口端口没动过：`src-tauri/src/sidecar.rs` 的 `PREFERRED_PORT = 17321`
       （前端跑在 `http://127.0.0.1:<端口>`，localStorage 按端口隔离；端口一变，
       模型配置等设置就像「升级后丢了」，虽然会自动从数据目录恢复，但主题等其它偏好会重置）
-- [ ] tag 指向**最终** commit
+- [ ] tag 指向**最终** commit（先 commit/push，再打 tag）
 - [ ] GitHub draft 已转为正式 release 并设为 latest
 - [ ] 安装包签名状态已确认（`Get-AuthenticodeSignature` 为 `Valid`，或在更新说明中提示未签名）
 - [ ] Gitee 发行版已创建，附件齐全、下载链接返回 200
-- [ ] Gitee `latest` 固定发行版的 `latest.json` 已替换为本次版本（更新检查第一位端点）
-- [ ] **两个平台版本号、更新说明、安装包完全一致**
+- [ ] Gitee `latest` 固定发行版的 `latest.json` 与 `android.json` 已替换为本次版本（更新检查第一位端点）
+- [ ] **两个平台版本号、更新说明、安装包与 APK 完全一致**
 - [ ] `latest.json` 可访问、内嵌下载 url 有效（国内拉取主通道）
 - [ ] README 下载链接（GitHub + Gitee）已同步
+- [ ] 正式发布只包含 Windows exe/zip 与 Android APK，未上传便携包或源码包
 
 ---
 

@@ -58,6 +58,8 @@ def isolated(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     monkeypatch.delenv("PAPEREAD_ZOTERO_OAUTH_CLIENT_SECRET", raising=False)
     monkeypatch.delenv("PAPEREAD_ZOTERO_OAUTH_CALLBACK", raising=False)
     monkeypatch.setenv("PAPEREAD_PORT", "17321")
+    monkeypatch.setattr(zotero_oauth, "BUILTIN_CLIENT_KEY", "")
+    monkeypatch.setattr(zotero_oauth, "BUILTIN_CLIENT_SECRET", "")
     zotero_oauth.reset_for_tests()
     zotero_web.reset_remote_cache()
     yield tmp_path
@@ -96,6 +98,13 @@ def test_callback_defaults_to_sidecar_port(isolated: Path) -> None:
         "http://127.0.0.1:17321/api/zotero/oauth/callback"
     )
     assert zotero_oauth.public_config(isolated)["configured"] is False
+
+
+def test_builtin_oauth_app_works_without_data_config(tmp_path: Path) -> None:
+    """正式安装包的数据目录没有 zotero-oauth.json，也应默认可用 OAuth 登录。"""
+    assert zotero_oauth.public_config(tmp_path)["configured"] is True
+    assert zotero_oauth.client_key(tmp_path) == zotero_oauth.BUILTIN_CLIENT_KEY
+    assert zotero_oauth.client_secret(tmp_path) == zotero_oauth.BUILTIN_CLIENT_SECRET
 
 
 def test_start_requires_oauth_app(isolated: Path) -> None:
@@ -311,6 +320,9 @@ def test_oauth_routes_are_reachable(
     monkeypatch.setenv("PAPEREAD_MOCK", "1")
     monkeypatch.delenv("PAPEREAD_ZOTERO_OAUTH_CLIENT_KEY", raising=False)
     monkeypatch.delenv("PAPEREAD_ZOTERO_OAUTH_CLIENT_SECRET", raising=False)
+
+    monkeypatch.setattr(zotero_oauth, "BUILTIN_CLIENT_KEY", "")
+    monkeypatch.setattr(zotero_oauth, "BUILTIN_CLIENT_SECRET", "")
 
     import server.main as main
 

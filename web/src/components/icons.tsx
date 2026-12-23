@@ -666,3 +666,14 @@ export const IconLoader = themed(Loader2)
 export const IconCode = themed(CodeXml)
 /** 笔记元信息：关键词 */
 export const IconTag = themed(Tag)
+
+/** 卡片更多操作 */
+export function IconMore() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden>
+      <circle cx="5" cy="12" r="1.7" />
+      <circle cx="12" cy="12" r="1.7" />
+      <circle cx="19" cy="12" r="1.7" />
+    </svg>
+  )
+}

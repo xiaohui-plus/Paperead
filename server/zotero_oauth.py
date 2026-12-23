@@ -16,7 +16,8 @@ Client Secret，并把注册时的回调地址填成 ``public_config()["callback
 1. 环境变量 ``PAPEREAD_ZOTERO_OAUTH_CLIENT_KEY`` / ``..._CLIENT_SECRET`` /
    ``..._CALLBACK``；
 2. 数据目录下的 ``zotero-oauth.json``（``client_key`` / ``client_secret`` /
-   ``callback`` 三个字段）。
+   ``callback`` 三个字段）；
+3. 代码内置的 Paperead 官方 OAuth 应用凭据（正式安装包默认可用）。
 """
 
 from __future__ import annotations
@@ -41,6 +42,11 @@ DEFAULT_AUTHORIZE = "https://www.zotero.org/oauth/authorize"
 DEFAULT_ACCESS = "https://www.zotero.org/oauth/access"
 KEY_NAME = "Paperead"
 TEMP_TTL = 15 * 60.0
+# Zotero OAuth 应用注册于 https://www.zotero.org/oauth/apps。
+# 桌面客户端需要内置应用凭据，用户才能直接点「登录 Zotero」完成授权；
+# 可通过环境变量或数据目录的 zotero-oauth.json 覆盖。
+BUILTIN_CLIENT_KEY = "3e8fb27ea548395ec548"
+BUILTIN_CLIENT_SECRET = "44d0200622f83c544c39"
 
 _LOCK = threading.Lock()
 _PENDING: dict[str, dict[str, Any]] = {}
@@ -86,7 +92,14 @@ def _setting(data_dir: Path | str, key: str, env: str) -> str:
     value = os.environ.get(env, "").strip()
     if value:
         return value
-    return load_config(data_dir).get(key, "")
+    value = load_config(data_dir).get(key, "")
+    if value:
+        return value
+    if key == "client_key":
+        return BUILTIN_CLIENT_KEY
+    if key == "client_secret":
+        return BUILTIN_CLIENT_SECRET
+    return ""
 
 
 def client_key(data_dir: Path | str) -> str:

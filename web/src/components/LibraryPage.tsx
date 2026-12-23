@@ -27,7 +27,6 @@ function visionPayload() {
   return model ? toPayload(model) : null
 }
 import {
-  IconBack,
   IconFolder,
   IconGrid,
   IconRefresh,
@@ -617,11 +616,16 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
   const selectedFolder =
     folders.find((folder) => folder.id === activeFolderId) ?? null
 
+  const unfiledCount = useMemo(
+    () => allPapers.filter((paper) => !paper.folder_id).length,
+    [allPapers],
+  )
+
   const folderPapers = useMemo(
     () =>
       activeFolderId
         ? allPapers.filter((paper) => paper.folder_id === activeFolderId)
-        : allPapers,
+        : allPapers.filter((paper) => !paper.folder_id),
     [allPapers, activeFolderId],
   )
 
@@ -653,8 +657,8 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
     try {
       const folder = await createFolder(name)
       setFolders((prev) => [...prev, folder])
-      setActiveFolderId(folder.id)
-      notify(`已创建「${folder.name}」`)
+      // 新建后停留在当前视图，方便直接把论文拖进左侧新文件夹
+      notify(`已创建「${folder.name}」，可拖拽论文移入`)
       return true
     } catch (error) {
       notify(errorText(error), 'err')
@@ -680,7 +684,7 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
     const count = folderCounts.get(folder.id) ?? 0
     if (
       !window.confirm(
-        `删除文件夹「${folder.name}」？里面的 ${count} 篇论文会回到全部文献，不会删除论文。`,
+        `删除文件夹「${folder.name}」？里面的 ${count} 篇论文会回到未归档，不会删除论文。`,
       )
     ) {
       return
@@ -699,7 +703,7 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
       const result = await deleteFolder(folder.id)
       notify(
         `已删除「${folder.name}」${
-          result.moved ? `，${result.moved} 篇论文回到全部文献` : ''
+          result.moved ? `，${result.moved} 篇论文回到未归档` : ''
         }`,
       )
     } catch (error) {
@@ -726,7 +730,7 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
         notify(
           folderId
             ? `已移入「${folders.find((f) => f.id === folderId)?.name ?? '文件夹'}」`
-            : '已移出到全部文献',
+            : '已移出到未归档',
         )
         return true
       } catch (error) {
@@ -954,11 +958,10 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
   const visible = useMemo(() => {
     const q = query.trim().toLowerCase()
     let rows = allPapers.filter((p) => {
-      if (
-        activeFolderId &&
-        p.folder_id !== activeFolderId &&
-        p.id !== dragPaper?.id
-      ) {
+      const matchesFolder = activeFolderId
+        ? p.folder_id === activeFolderId
+        : !p.folder_id
+      if (!matchesFolder && p.id !== dragPaper?.id) {
         return false
       }
       if (q) {
@@ -1005,7 +1008,7 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
         folderSection={
           <LibraryFolders
             folders={folderRows}
-            totalCount={allPapers.length}
+            totalCount={unfiledCount}
             activeFolderId={activeFolderId}
             loading={foldersLoading}
             error={folderError}
@@ -1055,16 +1058,6 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
       >
         <header className="library-head">
           <div className="library-title">
-            {selectedFolder && (
-              <button
-                className="library-crumb"
-                onClick={() => setActiveFolderId(null)}
-                title="返回全部文献"
-              >
-                <IconBack />
-                全部文献
-              </button>
-            )}
             <div className="workspace-library-heading">
               <h1>{selectedFolder?.name ?? '文献库'}</h1>
               <p>{selectedFolder ? '文件夹中的文献' : '把每一次阅读，沉淀为知识'} · {loading ? '加载中' : folderPapers.length + ' 篇'}</p>
@@ -1276,7 +1269,12 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
                 insertPosition={insertTarget?.id === p.id ? insertTarget.position : null}
                 onDragStart={handlePaperDragStart}
                 onDragEnd={handlePaperDragEnd}
-
+                folders={folderRows}
+                onMoveToFolder={
+                  demoMode || offlineMode
+                    ? undefined
+                    : (paper, folderId) => void movePaper(paper.id, folderId)
+                }
                 downloading={Boolean(pdfBusy[p.id])}
                 onDownloadPdf={offlineMode ? undefined : onDownloadPdf}
               />
@@ -1360,9 +1358,9 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
           <span className="folder-out-icon">
             <IconFolder />
           </span>
-          <b>{dragOutDone ? '已移出' : '全部文献'}</b>
+          <b>{dragOutDone ? '已移出' : '未归档'}</b>
           <span className="folder-out-sub">
-            {dragOutDone ? '论文已回到全部文献' : `从「${dragFolderName}」移出`}
+            {dragOutDone ? '论文已移入未归档' : `从「${dragFolderName}」移出`}
           </span>
           {!dragOutDone && <small>停留 0.7 秒移出</small>}
           <span className="folder-out-progress">

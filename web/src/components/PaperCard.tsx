@@ -1,5 +1,7 @@
-import type { PaperRow } from '../lib/library'
-import { IconDownload, IconRefresh, IconTrash } from './icons'
+import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react'
+import { createPortal } from 'react-dom'
+import type { Folder, PaperRow } from '../lib/library'
+import { IconBack, IconChevron, IconFolder, IconMore } from './icons'
 
 interface Props {
   paper: PaperRow
@@ -16,6 +18,9 @@ interface Props {
   insertPosition?: 'before' | 'after' | null
   onDragStart?: (paper: PaperRow) => void
   onDragEnd?: () => void
+  /** 可选的目标文件夹；传入后菜单里出现「移动到文件夹」 */
+  folders?: Folder[]
+  onMoveToFolder?: (paper: PaperRow, folderId: string | null) => void
 }
 
 const STATUS_LABEL: Record<string, string> = {
@@ -85,7 +90,14 @@ export function PaperCard({
   insertPosition = null,
   onDragStart,
   onDragEnd,
+  folders = [],
+  onMoveToFolder,
 }: Props) {
+  const [menuView, setMenuView] = useState<'root' | 'move' | null>(null)
+  const [menuPos, setMenuPos] = useState<{ x: number; y: number } | null>(null)
+  const menuRef = useRef<HTMLDivElement>(null)
+  const moreRef = useRef<HTMLButtonElement>(null)
+  const anchorRef = useRef<{ top: number; right: number; bottom: number } | null>(null)
   const busy = paper.status === 'parsing'
   // PDF 已存在时阅读不依赖后台解析，不让解析状态盖住可读文献。
   const hasPdf = Boolean(paper.file_url)
@@ -93,6 +105,75 @@ export function PaperCard({
   const failed = paper.status === 'failed'
   const readPct = Math.min(100, Math.max(0, paper.read_pct ?? 0))
   const finished = readPct >= 95
+
+  const positionFor = (view: 'root' | 'move') => {
+    const anchor = anchorRef.current
+    if (!anchor) return null
+    const zoom =
+      Number.parseFloat(getComputedStyle(document.documentElement).zoom || '1') || 1
+    const width = (view === 'move' ? 190 : 158) * zoom
+    const rows =
+      view === 'move'
+        ? Math.max(1, folders.length + (paper.folder_id ? 1 : 0))
+        : 4
+    const height =
+      view === 'move' ? Math.min(340, 54 + rows * 34) * zoom : 164 * zoom
+    let left = anchor.right - width
+    left = Math.max(8 * zoom, Math.min(left, window.innerWidth - width - 8 * zoom))
+    let top = anchor.bottom + 4 * zoom
+    if (top + height > window.innerHeight - 8 * zoom) {
+      top = anchor.top - height - 4 * zoom
+    }
+    top = Math.max(8 * zoom, top)
+    return { x: left / zoom, y: top / zoom }
+  }
+
+  const closeMenu = () => {
+    setMenuView(null)
+    setMenuPos(null)
+  }
+
+  const toggleMenu = (event: ReactMouseEvent<HTMLButtonElement>) => {
+    event.stopPropagation()
+    if (menuView) {
+      closeMenu()
+      return
+    }
+    const rect = event.currentTarget.getBoundingClientRect()
+    anchorRef.current = { top: rect.top, right: rect.right, bottom: rect.bottom }
+    setMenuView('root')
+    setMenuPos(positionFor('root'))
+  }
+
+  const switchMenuView = (view: 'root' | 'move') => {
+    setMenuView(view)
+    setMenuPos(positionFor(view))
+  }
+
+  useEffect(() => {
+    if (!menuView) return
+    const onDown = (event: MouseEvent) => {
+      const target = event.target as Node
+      if (menuRef.current?.contains(target) || moreRef.current?.contains(target)) {
+        return
+      }
+      closeMenu()
+    }
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') closeMenu()
+    }
+    const onViewportChange = () => closeMenu()
+    document.addEventListener('mousedown', onDown)
+    window.addEventListener('keydown', onKey)
+    window.addEventListener('resize', onViewportChange)
+    window.addEventListener('scroll', onViewportChange, true)
+    return () => {
+      document.removeEventListener('mousedown', onDown)
+      window.removeEventListener('keydown', onKey)
+      window.removeEventListener('resize', onViewportChange)
+      window.removeEventListener('scroll', onViewportChange, true)
+    }
+  }, [menuView])
 
   return (
     <article
@@ -170,41 +251,118 @@ export function PaperCard({
       )}
 
       <div className="paper-actions" onClick={(e) => e.stopPropagation()}>
-        {!paper.offline && !busy && (
-          <button
-            type="button"
-            className="paper-icon-btn"
-            onClick={() => onReparse(paper)}
-            title={failed ? '重新解析（上次失败）' : '重新解析'}
-            aria-label="重新解析"
-          >
-            <IconRefresh />
-          </button>
-        )}
-        {!paper.offline && onDownloadPdf && (
-          <button
-            type="button"
-            className="paper-icon-btn"
-            onClick={() => onDownloadPdf(paper)}
-            disabled={downloading}
-            title={downloading ? '正在下载 PDF…' : '下载 PDF 到本地'}
-            aria-label="下载 PDF 到本地"
-          >
-            <span className={downloading ? 'paper-icon-spin' : undefined}>
-              <IconDownload />
-            </span>
-          </button>
-        )}
         <button
+          ref={moreRef}
           type="button"
-          className="paper-icon-btn danger"
-          onClick={() => onDelete(paper)}
-          title="删除论文"
-          aria-label="删除论文"
+          className="paper-icon-btn paper-more-btn"
+          onClick={toggleMenu}
+          title="更多操作"
+          aria-label="更多操作"
+          aria-haspopup="menu"
+          aria-expanded={Boolean(menuView)}
         >
-          <IconTrash />
+          <IconMore />
         </button>
       </div>
+
+      {menuView &&
+        menuPos &&
+        createPortal(
+          <div
+            className="paper-menu"
+            ref={menuRef}
+            role="menu"
+            style={{ left: menuPos.x, top: menuPos.y }}
+            onClick={(event) => event.stopPropagation()}
+            onMouseDown={(event) => event.stopPropagation()}
+          >
+            {menuView === 'root' ? (
+              <>
+                {!paper.offline && !busy && (
+                  <button
+                    role="menuitem"
+                    onClick={() => {
+                      closeMenu()
+                      onReparse(paper)
+                    }}
+                  >
+                    {failed ? '重新解析（上次失败）' : '重新解析'}
+                  </button>
+                )}
+                {!paper.offline && onDownloadPdf && (
+                  <button
+                    role="menuitem"
+                    disabled={downloading}
+                    onClick={() => {
+                      if (downloading) return
+                      closeMenu()
+                      onDownloadPdf(paper)
+                    }}
+                  >
+                    {downloading ? '正在下载 PDF…' : '下载 PDF 到本地'}
+                  </button>
+                )}
+                {!paper.offline && onMoveToFolder && (
+                  <button
+                    role="menuitem"
+                    className="paper-menu-next"
+                    onClick={() => switchMenuView('move')}
+                  >
+                    <span>移动到文件夹</span>
+                    <IconChevron />
+                  </button>
+                )}
+                <button
+                  role="menuitem"
+                  className="is-danger"
+                  onClick={() => {
+                    closeMenu()
+                    onDelete(paper)
+                  }}
+                >
+                  删除论文
+                </button>
+              </>
+            ) : (
+              <>
+                <div className="paper-menu-head">
+                  <button role="menuitem" onClick={() => switchMenuView('root')}>
+                    <IconBack />
+                    <span>移动到文件夹</span>
+                  </button>
+                </div>
+                <div className="paper-menu-list">
+                  {folders.length === 0 && (
+                    <p className="paper-menu-empty">还没有文件夹，先在左侧新建</p>
+                  )}
+                  {folders.map((folder) => {
+                    const current = paper.folder_id === folder.id
+                    return (
+                      <button
+                        key={folder.id}
+                        role="menuitem"
+                        className={`paper-menu-folder${current ? ' is-current' : ''}`}
+                        onClick={() => {
+                          closeMenu()
+                          if (!current) onMoveToFolder?.(paper, folder.id)
+                        }}
+                      >
+                        <IconFolder />
+                        <span>{folder.name}</span>
+                        {current ? (
+                          <i className="paper-menu-check">当前</i>
+                        ) : folder.paper_count > 0 ? (
+                          <em>{folder.paper_count}</em>
+                        ) : null}
+                      </button>
+                    )
+                  })}
+                </div>
+              </>
+            )}
+          </div>,
+          document.body,
+        )}
 
       {paper.status === 'failed' && paper.error && (
         <div className="paper-error" title={paper.error}>
