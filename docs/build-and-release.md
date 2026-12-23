@@ -231,7 +231,7 @@ npm run release:publish -- -Version 0.1.7
 - 启用条件：仓库配置了 `SIGNPATH_API_TOKEN`（Secret）和 `SIGNPATH_ORGANIZATION_ID`（Variable）。没配置时 `release.yml` 里整段签名步骤自动跳过，发布链路与以前完全一致。
 - 只签 `Paperead_x.y.z_x64-setup.exe`：NSIS 是先把内部 exe 打包再产出安装包，事后无法回填，而用户下载的正是安装包本身。
 - **顺序不能改**：构建 → SignPath 签名 → `tauri signer sign` 重签 `.sig` → 重算 `SHA256SUMS.txt` → 重建 `latest.json` → `gh release upload --clobber`。签名会改变文件字节，跳过任何一步都会让自动更新在用户端校验失败。
-- `release-publish.ps1` 会检查本地安装包是否带有效签名；未签名且 GitHub 上有签名版时，先拉签名版覆盖 `release\` 再传 Gitee，保证两个平台分发的是同一份文件。
+- 如果 CI 启用了签名，Gitee 上传前必须从 GitHub draft 下载签名后的 `exe`、`.sig` 与 `latest.json` 覆盖本地 `release\` 物料（未签名包只用于本地验证），保证两个平台分发的是同一份文件。
 - 证书是新的就还没有 SmartScreen 信誉，头一批下载仍可能提示，属于正常现象，不是配置错误。
 
 申请材料、签名范围和验证方式见仓库根目录的 `CODE_SIGNING.md`。
@@ -240,7 +240,7 @@ npm run release:publish -- -Version 0.1.7
 
 ### GitHub（自动构建 + 手动转正）
 
-1. 推 tag：`git push origin v0.1.5`
+1. 推 tag：`git push origin v0.2.48`
 2. Actions 跑完会生成 **draft** release
 3. 手动把它变成正式版：
 
