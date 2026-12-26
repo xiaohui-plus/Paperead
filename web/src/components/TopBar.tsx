@@ -290,7 +290,7 @@ export function TopBar({
           <button type="submit">跳转</button>
         </form>
       </div>}
-      {mobilePenVisible && <MobilePenBar tool={pdfTool} onPick={onPickPdfTool} textOnly={!readerMode} />}
+      {mobilePenVisible && <MobilePenBar tool={pdfTool} onPick={onPickPdfTool} textOnly={!readerMode} active={active} suspended={mobileMore || pageJumpOpen} />}
       {showTranslationCount && <div className="mobile-translation-progress" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct}><i style={{width:pct+'%'}} /></div>}
       {mobileMore && <div className="mobile-reader-more">
         <button className="mobile-reader-more-dismiss" aria-label="关闭菜单" onClick={() => setMobileMore(false)} />

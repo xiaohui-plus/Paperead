@@ -1,5 +1,6 @@
 import { isValidElement, useEffect, useRef, useState, type ReactNode } from 'react'
 import ReactMarkdown from 'react-markdown'
+import { codeLanguage, highlightMarkdownCode } from './MarkdownCode'
 import rehypeKatex from 'rehype-katex'
 import remarkBreaks from 'remark-breaks'
 import remarkGfm from 'remark-gfm'
@@ -179,7 +180,7 @@ export function Markdown({
             }
             return (
               <code className={className} {...props}>
-                {children}
+                {localDocument && isBlock && codeLanguage(className) ? highlightMarkdownCode(raw,codeLanguage(className)) : children}
               </code>
             )
           },
@@ -202,6 +203,11 @@ export function Markdown({
           pre: ({ children }) => {
             const chart = mermaidChartOf(children)
             if (chart) return <MermaidDiagram chart={chart} />
+            if(localDocument){
+              const child=Array.isArray(children)?children[0]:children
+              const language=isValidElement(child)?codeLanguage((child.props as {className?:string}).className):''
+              return <div className="markdown-code-block">{language&&<div className="markdown-code-language">{language}</div>}<pre>{children}</pre></div>
+            }
             return <pre>{children}</pre>
           },
         }}

@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Markdown } from './Markdown'
 import { readLocalMarkdown, type LocalMarkdownDocument } from '../lib/offlineStore'
 import { saveLocalPdfProgress } from '../lib/localPdfState'
@@ -7,11 +7,44 @@ import './markdown-reader.css'
 interface Props {paperId:string;active?:boolean;onTitle?:(id:string,title:string)=>void;onBack:()=>void}
 export function MarkdownReader({paperId,active=true,onTitle,onBack}:Props) {
   const [doc,setDoc]=useState<LocalMarkdownDocument|null>(null)
+  // Do not reparse and syntax-highlight the entire document on each scroll.
+  const renderedMarkdown=useMemo(()=>doc?<Markdown text={doc.text} breaks={false} localDocument/>:null,[doc])
   const [error,setError]=useState('')
   const [source,setSource]=useState(false)
   const [scale,setScale]=useState(1)
   const [outline,setOutline]=useState<{label:string;level:number;node:HTMLElement}[]>([])
-  const [outlineOpen,setOutlineOpen]=useState(false)
+  const [wide,setWide]=useState(()=>matchMedia('(min-width: 960px)').matches)
+  const [outlineOpen,setOutlineOpen]=useState(()=>matchMedia('(min-width: 960px)').matches)
+  const [activeHeading,setActiveHeading]=useState(0)
+  const headingNodes=useRef<HTMLElement[]>([])
+  const outlineRef=useRef<HTMLElement>(null)
+  useEffect(()=>{
+    const query=matchMedia('(min-width: 960px)')
+    const resize=()=>{setWide(query.matches);setOutlineOpen(query.matches)}
+    query.addEventListener('change',resize)
+    return()=>query.removeEventListener('change',resize)
+  },[])
+  const trackHeading=()=>{
+    const host=scroll.current
+    if(!host||!headingNodes.current.length)return
+    const top=host.getBoundingClientRect().top+48
+    let low=0,high=headingNodes.current.length
+    while(low<high){const mid=(low+high)>>>1;if(headingNodes.current[mid].getBoundingClientRect().top<=top)low=mid+1;else high=mid}
+    setActiveHeading(Math.max(0,low-1))
+  }
+  useEffect(()=>{
+    const panel=outlineRef.current
+    const row=panel?.querySelector<HTMLElement>('[data-current="true"]')
+    if(!panel||!row)return
+    const r=row.getBoundingClientRect(),p=panel.getBoundingClientRect()
+    if(r.top<p.top||r.bottom>p.bottom)panel.scrollTop+=r.top-p.top-24
+  },[activeHeading,outlineOpen])
+  useEffect(()=>{
+    if(wide||!outlineOpen)return
+    const keydown=(event:KeyboardEvent)=>{if(event.key==='Escape')setOutlineOpen(false)}
+    window.addEventListener('keydown',keydown)
+    return()=>window.removeEventListener('keydown',keydown)
+  },[wide,outlineOpen])
   const [pct,setPct]=useState(0)
   const scroll=useRef<HTMLDivElement>(null)
   const article=useRef<HTMLDivElement>(null)
@@ -38,11 +71,11 @@ export function MarkdownReader({paperId,active=true,onTitle,onBack}:Props) {
     const rememberGeometry=()=>{geometry.current={height:el.scrollHeight,viewport:el.clientHeight}}
     const restorePosition=(percent:number)=>{rememberGeometry();el.scrollTop=Math.max(0,el.scrollHeight-el.clientHeight)*percent/100}
     const frame=requestAnimationFrame(()=>{
-      if(!source){setOutline(Array.from(article.current?.querySelectorAll<HTMLElement>('h1,h2,h3,h4,h5,h6')??[]).map(node=>({label:node.textContent||'',level:Number(node.tagName.slice(1)),node})))}
+      if(!source){headingNodes.current=Array.from(article.current?.querySelectorAll<HTMLElement>('h1,h2,h3,h4,h5,h6')??[]);setOutline(headingNodes.current.map(node=>({label:node.textContent||'',level:Number(node.tagName.slice(1)),node})))}
       restorePosition(targetPct)
       // Changing between rendered and source document adjusts the content height.
       // Suppress browser-generated scroll/anchor events until layout stabilizes.
-      release=window.setTimeout(()=>{restorePosition(targetPct);requestAnimationFrame(()=>{restored.current=true})},80)
+      release=window.setTimeout(()=>{restorePosition(targetPct);requestAnimationFrame(()=>{restored.current=true;if(!source)trackHeading()})},80)
     })
     // A device rotation or desktop viewport resize clamps scrollTop before a
     // rendering update. Treat it as a layout event, never as reading progress.
@@ -67,6 +100,7 @@ export function MarkdownReader({paperId,active=true,onTitle,onBack}:Props) {
     if(max<=0)return
     const value=Math.min(100,Math.max(0,el.scrollTop/max*100))
     progress.current=value;setPct(value)
+    if(!source)trackHeading()
     try{sessionStorage.setItem(progressKey,String(value))}catch{}
     window.clearTimeout(timer.current)
     timer.current=window.setTimeout(()=>void saveLocalPdfProgress(paperId,{pct:value,block_id:'',page:0}).catch(()=>undefined),180)
@@ -76,23 +110,45 @@ export function MarkdownReader({paperId,active=true,onTitle,onBack}:Props) {
     const url=URL.createObjectURL(doc.original),a=document.createElement('a')
     a.href=url;a.download=doc.filename;a.click();window.setTimeout(()=>URL.revokeObjectURL(url),1500)
   }
+  const jumpHeading=(entry:typeof outline[number],index:number)=>{
+    if(!wide)setOutlineOpen(false)
+    requestAnimationFrame(()=>{
+      const el=scroll.current
+      if(el){el.scrollTop+=entry.node.getBoundingClientRect().top-el.getBoundingClientRect().top-16;setActiveHeading(index)}
+    })
+  }
   return <div className="markdown-reader" data-local-markdown>
     <header className="markdown-reader-header">
-      <button type="button" onClick={onBack} aria-label="返回文献库" title="返回文献库">‹</button>
-      <div className="markdown-reader-heading"><strong>{doc?.title??'Markdown 阅读'}</strong><small>Markdown · 当前设备 · {Math.round(pct)}%</small></div>
-      <button type="button" aria-pressed={outlineOpen} onClick={()=>setOutlineOpen(v=>!v)} disabled={source||!outline.length}>目录</button>
-      <button type="button" aria-pressed={source} onClick={()=>{restored.current=false;setSource(v=>!v)}}>{source?'阅读':'源码'}</button>
-      <button type="button" onClick={()=>{restored.current=false;setScale(v=>Math.max(.8,v-.1))}} aria-label="缩小文字" disabled={scale<=.8}>A−</button>
-      <button type="button" onClick={()=>{restored.current=false;setScale(v=>Math.min(1.6,v+.1))}} aria-label="放大文字" disabled={scale>=1.6}>A+</button>
-      <button type="button" disabled={!doc} onClick={download} title="下载原始 Markdown">下载</button>
+      <button className="markdown-back" type="button" onClick={onBack} aria-label="返回文献库" title="返回文献库"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7"><path d="m14 6-6 6 6 6"/></svg></button>
+      <div className="markdown-reader-heading">
+        <span className="markdown-file-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5"><path d="M6 3h8l4 4v14H6zM14 3v5h4"/><path d="M9 12h6M9 16h6"/></svg></span>
+        <div><strong title={doc?.filename}>{doc?.title??'Markdown 阅读'}</strong><small>Markdown <i/> 已读 {Math.round(pct)}%</small></div>
+      </div>
+      <div className="markdown-reader-tools">
+        <button type="button" aria-pressed={outlineOpen&&!source} aria-expanded={outlineOpen&&!source} onClick={()=>setOutlineOpen(v=>!v)} disabled={source||!outline.length} title="显示/隐藏目录"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6"><rect x="4" y="5" width="16" height="14" rx="2"/><path d="M9 5v14"/></svg><span>目录</span></button>
+        <span className="markdown-tool-divider"/>
+        <button type="button" aria-pressed={source} onClick={()=>{restored.current=false;setSource(v=>!v)}}><span>{source?'阅读':'源码'}</span></button>
+        <span className="markdown-tool-divider"/>
+        <button type="button" onClick={()=>{restored.current=false;setScale(v=>Math.max(.8,Number((v-.1).toFixed(1))))}} aria-label="缩小文字" disabled={scale<=.8}>A−</button>
+        <button type="button" onClick={()=>{restored.current=false;setScale(v=>Math.min(1.6,Number((v+.1).toFixed(1))))}} aria-label="放大文字" disabled={scale>=1.6}>A+</button>
+        <span className="markdown-tool-divider"/>
+        <button type="button" disabled={!doc} onClick={download} title="下载原始 Markdown"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6"><path d="M12 4v11m-4-4 4 4 4-4M5 17v3h14v-3"/></svg><span>下载</span></button>
+      </div>
     </header>
     <div className="markdown-reader-meter" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(pct)}><i style={{width:`${pct}%`}}/></div>
     <div className="markdown-reader-body">
-      {outlineOpen&&!source&&<aside className="markdown-reader-outline"><strong>文档目录</strong>{outline.map((entry,i)=><button key={i} style={{paddingInlineStart:Math.max(0,entry.level-1)*9+6}} onClick={()=>{setOutlineOpen(false);requestAnimationFrame(()=>{const el=scroll.current;if(el){el.scrollTop+=entry.node.getBoundingClientRect().top-el.getBoundingClientRect().top-12}})}}>{entry.label}</button>)}</aside>}
+      {outlineOpen&&!source&&<>
+        {!wide&&<button type="button" className="markdown-outline-dismiss" aria-label="关闭目录" onClick={()=>setOutlineOpen(false)}/>}
+        <aside ref={outlineRef} className="markdown-reader-outline" aria-label="文档目录">
+          <div className="markdown-outline-top"><strong>文档目录</strong><button type="button" aria-label="收起目录" title="收起目录" onClick={()=>setOutlineOpen(false)}>×</button></div>
+          <div className="markdown-outline-file"><span>MD</span><strong title={doc?.filename}>{doc?.filename??'文档'}</strong></div>
+          {outline.length ? <nav aria-label="章节">{outline.map((entry,i)=><button type="button" key={i} data-current={activeHeading===i?'true':undefined} aria-current={activeHeading===i?'location':undefined} style={{paddingInlineStart:Math.min(4,Math.max(0,entry.level-1))*12+12}} title={entry.label} onClick={()=>jumpHeading(entry,i)}>{entry.label}</button>)}</nav> : <p className="markdown-outline-empty">此文档没有标题。</p>}
+        </aside>
+      </>}
       <div className="markdown-reader-scroll" ref={scroll} onScroll={updateProgress}>
         {error ? <div className="markdown-reader-empty">{error}</div> : !doc ? <div className="markdown-reader-empty">正在读取 Markdown…</div> :
         <div ref={article} className="markdown-reader-document" style={{fontSize:`${scale}rem`}}>
-          {source?<pre className="markdown-reader-source">{doc.text}</pre>:<Markdown text={doc.text} breaks={false} localDocument/>}
+          {source?<pre className="markdown-reader-source">{doc.text}</pre>:renderedMarkdown}
         </div>}
       </div>
     </div>

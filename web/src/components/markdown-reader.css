@@ -1,31 +1,106 @@
-/* Local Markdown reading keeps the document primary and never presents PDF-only controls. */
-.markdown-reader { height:100%;min-height:0;display:flex;flex-direction:column;background:#f2f6fb;color:var(--ink,#19283d); }
-.markdown-reader-header {display:flex;align-items:center;gap:7px;padding:8px 12px;background:#fbfdff;border-bottom:1px solid #dbe5ef;flex:0 0 auto;}
-.markdown-reader-header button {border:1px solid #d9e4ee;background:#f4f8fc;border-radius:9px;min-height:34px;padding:5px 10px;white-space:nowrap;cursor:pointer;color:#214b76;}
-.markdown-reader-header button[aria-pressed=true]{background:#dbeaff;border-color:#b3d5fa;}
-.markdown-reader-header button:disabled{opacity:.4;cursor:default;}
-.markdown-reader-heading{min-width:0;flex:1;display:flex;flex-direction:column;gap:2px;}
-.markdown-reader-heading strong{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:14px;}
-.markdown-reader-heading small{font-size:11px;color:#607891;}
-.markdown-reader-meter{height:3px;background:#eaf0f6;flex:none;}
-.markdown-reader-meter i{display:block;height:100%;background:#4d86c8;transition:width .15s;}
-.markdown-reader-body{position:relative;display:flex;min-height:0;flex:1;}
-.markdown-reader-scroll{flex:1;min-width:0;overflow:auto;overscroll-behavior:contain;scroll-behavior:auto;overflow-anchor:none;padding:20px 14px 60px;}
-.markdown-reader-document{max-width:900px;box-sizing:border-box;margin:0 auto;background:white;padding:36px clamp(16px,5vw,60px);border:1px solid #e2eaf2;border-radius:14px;line-height:1.75;overflow-wrap:anywhere;min-height:75vh;}
-.markdown-reader-document .md{font-size:inherit;line-height:inherit;}
-.markdown-reader-document .md :is(h1,h2,h3,h4,h5,h6){scroll-margin-top:15px;line-height:1.35;}
+/* A continuous white reading surface: no simulated paper card or gray shell. */
+.markdown-reader {
+  height:100%;min-height:0;display:flex;flex-direction:column;background:#fff;color:#252b35;
+  font-family:"Inter","Segoe UI","PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;
+}
+.markdown-reader-header {
+  display:flex;align-items:center;gap:10px;padding:7px 16px;background:#fff;
+  border-bottom:1px solid #e8ebef;flex:0 0 auto;min-height:45px;
+}
+.markdown-reader-header button {
+  display:inline-flex;align-items:center;justify-content:center;gap:5px;min-height:30px;
+  border:0;background:transparent;border-radius:6px;padding:4px 8px;white-space:nowrap;cursor:pointer;
+  color:#495465;font:inherit;font-size:12px;
+}
+.markdown-reader-header button:hover,.markdown-reader-header button[aria-pressed=true]{background:#f0f5fc;color:#1c5d9c;}
+.markdown-reader-header button:disabled{opacity:.38;cursor:default;background:transparent;}
+.markdown-reader-header button:focus-visible,.markdown-reader-outline button:focus-visible{outline:2px solid #4387ca;outline-offset:1px;}
+.markdown-reader-header svg{width:17px;height:17px;flex:none;}
+.markdown-reader-header .markdown-back{padding:4px;min-width:30px;}
+.markdown-reader-heading{min-width:0;flex:1;display:flex;align-items:center;gap:8px;}
+.markdown-file-icon{color:#467caf;display:grid;place-items:center;flex:none;}
+.markdown-file-icon svg{width:22px;height:22px;}
+.markdown-reader-heading>div{display:flex;flex-direction:column;gap:2px;min-width:0;}
+.markdown-reader-heading strong{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600;font-size:13px;color:#263342;}
+.markdown-reader-heading small{font-size:10px;letter-spacing:.03em;color:#89919e;display:flex;align-items:center;gap:6px;white-space:nowrap;}
+.markdown-reader-heading small i{width:3px;height:3px;border-radius:50%;background:#a5adba;}
+.markdown-reader-tools{display:flex;align-items:center;gap:3px;flex:none;}
+.markdown-tool-divider{height:18px;width:1px;background:#e8ebef;margin:0 3px;}
+.markdown-reader-meter{height:2px;background:#fff;flex:none;}
+.markdown-reader-meter i{display:block;height:100%;background:#3987ce;transition:width .15s;}
+.markdown-reader-body{position:relative;display:flex;min-height:0;flex:1;background:#fff;overflow:hidden;}
+.markdown-reader-scroll{flex:1;min-width:0;overflow:auto;overscroll-behavior:contain;scroll-behavior:auto;overflow-anchor:none;background:#fff;padding:0;}
+.markdown-reader-document {
+  max-width:940px;box-sizing:border-box;margin:0 auto;background:#fff;padding:44px clamp(28px,5vw,70px) 80px;
+  border:0;border-radius:0;line-height:1.85;overflow-wrap:anywhere;min-height:100%;color:#262d37;
+}
+.markdown-reader-document .md{font-size:inherit;line-height:inherit;letter-spacing:.005em;}
+.markdown-reader-document .md :is(h1,h2,h3,h4,h5,h6){scroll-margin-top:22px;color:#1d2633;line-height:1.4;font-weight:650;letter-spacing:-.02em;}
+.markdown-reader-document .md h1{font-size:2.1em;line-height:1.32;margin:1.5em 0 .7em;font-weight:720;}
+.markdown-reader-document .md h1:first-child{margin-top:0;}
+.markdown-reader-document .md h2{font-size:1.48em;margin:1.7em 0 .65em;}
+.markdown-reader-document .md h3{font-size:1.19em;margin:1.5em 0 .55em;}
+.markdown-reader-document .md h4{font-size:1.03em;margin:1.3em 0 .5em;}
+.markdown-reader-document .md h5,.markdown-reader-document .md h6{font-size:.95em;margin:1.1em 0 .4em;}
+.markdown-reader-document .md p{margin:.75em 0;}
+.markdown-reader-document .md :is(ul,ol){padding-inline-start:1.7em;margin:.6em 0 1em;}
+.markdown-reader-document .md li{margin:.3em 0;padding-inline-start:.14em;}
+.markdown-reader-document .md strong{font-weight:660;}
+.markdown-reader-document .md a{color:#2166ae;text-decoration:underline;text-decoration-color:#b7cce3;text-underline-offset:3px;}
+.markdown-reader-document .md a:hover{text-decoration-color:#2166ae;}
+.markdown-reader-document .md blockquote{padding:.25em 0 .25em 1.05em;margin:1.2em 0;border-left:3px solid #d7e3f0;border-radius:0;background:#fff;color:#657183;}
+.markdown-reader-document .md hr{border:0;border-top:1px solid #e2e6eb;margin:2em 0;}
 .markdown-reader-document .md pre,.markdown-reader-document .md-table,.markdown-reader-document .katex-display{max-width:100%;overflow-x:auto;}
-.markdown-reader-source{white-space:pre-wrap;overflow-wrap:anywhere;tab-size:4;margin:0;font:inherit;font-family:monospace;}
-.markdown-reader-outline{width:min(260px,35%);overflow:auto;flex:none;background:#f9fcff;border-right:1px solid #dae5ef;padding:12px;}
-.markdown-reader-outline button{display:block;width:100%;padding:6px;border:0;background:transparent;text-align:left;color:#34577b;overflow-wrap:anywhere;cursor:pointer;}
-.markdown-reader-outline strong{font-size:13px;}
-.markdown-reader-empty{padding:30px;color:#65768c;text-align:center;}
-.markdown-local-image{color:#657389;background:#edf3fa;border-radius:4px;padding:3px 6px;}
-@media(max-width:760px){
- .markdown-reader-header{flex-wrap:wrap;gap:4px;padding:6px 8px;}
- .markdown-reader-heading{flex:1 1 calc(100% - 55px);}
- .markdown-reader-header button{min-height:36px;padding:5px 9px;}
- .markdown-reader-scroll{padding:12px 8px 30px;}
- .markdown-reader-document{padding:18px 14px;border-radius:10px;}
- .markdown-reader-outline{position:absolute;z-index:5;left:0;top:0;bottom:0;width:min(280px,82%);box-shadow:5px 0 20px #233a5730;}
+.markdown-reader-document .md .md-table{margin:1.2em 0;border:1px solid #e0e5eb;border-radius:5px;overflow-x:auto;}
+.markdown-reader-document .md-table table{width:100%;border-collapse:collapse;margin:0;background:#fff;font-size:.92em;}
+.markdown-reader-document .md-table th,.markdown-reader-document .md-table td{border:0;border-bottom:1px solid #e5e9ee;border-right:1px solid #e5e9ee;padding:.58em .82em;line-height:1.55;vertical-align:top;text-align:inherit;}
+.markdown-reader-document .md-table th:last-child,.markdown-reader-document .md-table td:last-child{border-right:0;}
+.markdown-reader-document .md-table tr:last-child td{border-bottom:0;}
+.markdown-reader-document .md-table th{background:#f7f9fc;color:#3f4b5d;font-weight:650;}
+.markdown-reader-document .md-table tbody tr:nth-child(even){background:#fff;}
+.markdown-reader-document .md code{font-family:"Cascadia Code","Consolas","SFMono-Regular",monospace;font-size:.86em;background:#f5f7fa;color:#b64063;border:0;border-radius:4px;padding:.1em .35em;}
+.markdown-reader-document .markdown-code-block{border:1px solid #e2e7ed;background:#fcfdff;border-radius:7px;margin:1.2em 0;overflow:hidden;}
+.markdown-reader-document .markdown-code-language{height:29px;display:flex;align-items:center;padding:0 14px;font:500 11px "Cascadia Code","Consolas",monospace;color:#737e8e;background:#f7f9fc;border-bottom:1px solid #e8edf1;text-transform:lowercase;}
+.markdown-reader-document .md .markdown-code-block pre{background:#fcfdff;margin:0;border:0;border-radius:0;padding:14px 16px;font-size:.9em;line-height:1.65;white-space:pre;tab-size:4;}
+.markdown-reader-document .md .markdown-code-block pre code{font-size:inherit;color:#29394b;background:transparent;padding:0;white-space:pre;}
+.markdown-reader-document .md-token-comment{color:#82909e;font-style:italic;}
+.markdown-reader-document .md-token-keyword{color:#824ab0;font-weight:600;}
+.markdown-reader-document .md-token-string{color:#237f64;}
+.markdown-reader-document .md-token-number{color:#b15e29;}
+.markdown-reader-document .md-token-function{color:#245ea8;}
+.markdown-reader-document .md-token-property{color:#23699a;}
+.markdown-reader-source{white-space:pre-wrap;overflow-wrap:anywhere;tab-size:4;margin:0;font:inherit;font-family:"Cascadia Code","Consolas",monospace;line-height:1.65;}
+.markdown-reader-outline{width:225px;overflow:auto;flex:none;background:#fff;border-right:1px solid #e8ebef;padding:22px 12px 30px;scrollbar-width:thin;}
+.markdown-outline-top{display:flex;justify-content:space-between;align-items:center;margin:0 3px 14px;color:#87909d;}
+.markdown-outline-top strong{font-size:11px;font-weight:650;letter-spacing:.08em;}
+.markdown-outline-top button{width:24px;height:24px;font-size:17px;color:#8b94a2;text-align:center;padding:0;}
+.markdown-outline-file{display:flex;align-items:center;gap:7px;margin:0 4px 15px;padding-bottom:13px;border-bottom:1px solid #edf0f3;min-width:0;}
+.markdown-outline-file span{font:600 10px "Cascadia Code","Consolas",monospace;color:#4375a5;border:1px solid #d6e3f1;border-radius:4px;padding:3px 4px;flex:none;}
+.markdown-outline-file strong{font-size:12px;font-weight:600;color:#3b4859;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.markdown-reader-outline button{border:0;background:transparent;cursor:pointer;border-radius:4px;}
+.markdown-reader-outline nav button{display:block;width:100%;padding:8px 10px;border-left:2px solid transparent;text-align:left;color:#626d7d;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:12px;line-height:1.4;}
+.markdown-reader-outline nav button:hover{background:#f6f8fb;color:#2e4e75;}
+.markdown-reader-outline nav button[data-current=true]{border-left-color:#3c83c5;color:#205f9b;background:#f0f6fd;font-weight:650;border-radius:0 5px 5px 0;}
+.markdown-outline-empty{font-size:12px;color:#8b94a2;padding:0 8px;}
+.markdown-reader-empty{padding:35px;text-align:center;color:#798597;}
+.markdown-local-image{color:#697587;border:1px solid #e7ebef;background:#fff;border-radius:4px;padding:3px 6px;}
+.markdown-outline-dismiss{display:none;}
+@media(max-width:959px){
+  .markdown-reader-outline{position:absolute;z-index:5;left:0;top:0;bottom:0;width:min(285px,78%);box-shadow:4px 0 18px #152f4920;}
+  .markdown-outline-dismiss{display:block;position:absolute;z-index:4;inset:0;border:0;background:#1b2b3d18;}
+  .markdown-reader-document{padding-inline:clamp(24px,5vw,55px);}
+}
+@media(max-width:600px){
+  .markdown-reader-header{flex-wrap:wrap;gap:3px;padding:5px 9px;}
+  .markdown-reader-heading{flex:1 1 calc(100% - 45px);}
+  .markdown-reader-header button{min-height:32px;padding:4px 8px;}
+  .markdown-reader-tools{margin-left:30px;gap:2px;width:calc(100% - 30px);justify-content:flex-start;}
+  .markdown-reader-tools button{min-height:34px;}
+  .markdown-file-icon{display:none;}
+  .markdown-reader-document{padding:25px 19px 60px;line-height:1.83;}
+  .markdown-reader-document .md h1{font-size:1.85em;}
+  .markdown-reader-document .md h2{font-size:1.35em;}
+  .markdown-reader-document .md h3{font-size:1.15em;}
+  .markdown-reader-document .md .markdown-code-block pre{padding:12px;}
+  .markdown-reader-document .md-table th,.markdown-reader-document .md-table td{padding:.48em .64em;}
 }

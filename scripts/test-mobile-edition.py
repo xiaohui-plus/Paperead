@@ -115,6 +115,34 @@ try:
   cdp('DOM.setFileInputFiles',{'nodeId':node,'files':[str(pdf)]})
  def touch(typ,points):
   cdp('Input.dispatchTouchEvent',{'type':typ,'touchPoints':[dict(x=x,y=y,id=i) for i,(x,y) in enumerate(points)]})
+ def element_box(sel):
+  return js("(()=>{const e=document.querySelector("+json.dumps(sel)+");if(!e)return null;const r=e.getBoundingClientRect();return {x:r.x,y:r.y,w:r.width,h:r.height,right:r.right,bottom:r.bottom}})()")
+ def tablet_tap(sel):
+  b=element_box(sel)
+  assert b and b['w']>0 and b['h']>0,(sel,b)
+  touch('touchStart',[(b['x']+b['w']/2,b['y']+b['h']/2)])
+  time.sleep(.05)
+  touch('touchEnd',[])
+  time.sleep(.15)
+ def tablet_drag(x,y,dock):
+  b=element_box('.tablet-pen-handle')
+  sx,sy=b['x']+b['w']/2,b['y']+b['h']/2
+  touch('touchStart',[(sx,sy)])
+  for i in range(1,10):
+   touch('touchMove',[(sx+(x-sx)*i/9,sy+(y-sy)*i/9)])
+   time.sleep(.02)
+  touch('touchEnd',[])
+  wait(lambda:js("document.querySelector('.tablet-pen-tray').dataset.dock") == dock)
+  time.sleep(.36)
+  assert not js("document.querySelector('.tablet-pen-tray').dataset.collapsed==='true'")
+ def tablet_bounds():
+  tr=element_box('.tablet-pen-tray')
+  view=element_box('.workspace')
+  header=element_box('.mobile-reader-topbar')
+  nav=element_box('.mobile-dock')
+  assert tr and min(tr['w'],tr['h'])<=47 and max(tr['w'],tr['h'])<=301,tr
+  assert tr['x']>=view['x']-1 and tr['right']<=view['right']+1 and tr['y']>=max(header['bottom'],view['y'])-1 and tr['bottom']<=min(view['bottom'],nav['y'])+1,(tr,view,header,nav)
+  return tr
  cdp('Runtime.enable');cdp('Page.enable');cdp('Network.enable');cdp('Network.setBlockedURLs',{'urls':['https://*','http://localhost:*']})
  url=f'http://127.0.0.1:{port}/?edition=mobile'
  size(390,844)
@@ -190,16 +218,50 @@ try:
  clicktext('.pdf-zoom-menu-mobile [role=menuitemradio]','100%')
  wait(lambda:js("document.querySelector('.pdf-zoom-value').innerText==='100%'"))
  assert js("document.querySelector('.mobile-reader-topbar').getBoundingClientRect().height")<115
- assert not js("document.querySelector('.mobile-pen-bar')")
- print('reader bounds',js("[...document.querySelectorAll('.mobile-reader-heading,.mobile-reader-heading>button,.mobile-reader-mode-row,.mobile-pen-bar,.pdf-view')].map(n=>[n.className||n.getAttribute('aria-label'),n.getBoundingClientRect().x,n.getBoundingClientRect().right,n.getBoundingClientRect().height])"))
+ assert not js("document.querySelector('.tablet-pen-tray')")
+ print('reader bounds',js("[...document.querySelectorAll('.mobile-reader-heading,.mobile-reader-heading>button,.mobile-reader-mode-row,.tablet-pen-tray,.pdf-view')].map(n=>[n.className||n.getAttribute('aria-label'),n.getBoundingClientRect().x,n.getBoundingClientRect().right,n.getBoundingClientRect().height])"))
  assert js("document.querySelector('.mobile-reader-heading [aria-label=\"阅读设置和导出\"]').getBoundingClientRect().right <= innerWidth+1")
  assert js("document.querySelector('.pdf-view').getBoundingClientRect().height")>400
  assert js("document.documentElement.scrollWidth <= innerWidth+2")
  # Tablet retains handwriting; phone intentionally has no permanent pen tray.
  size(1024,768);time.sleep(.35)
- wait(lambda:js("!!document.querySelector('.mobile-pen-bar')"))
- click('.mobile-pen-strip button')
+ wait(lambda:js("document.querySelector('.tablet-pen-layer')?.dataset.active==='true'"))
+ tablet_bounds()
+ assert element_box('.mobile-reader-topbar')['h']<115
+ view=element_box('.workspace')
+ tablet_drag(view['x']+view['w']/2,view['y']+12,'top')
+ tablet_bounds()
+ tablet_drag(view['x']+12,view['y']+view['h']/2,'left')
+ tablet_bounds()
+ tablet_drag(view['x']+view['w']/2,view['bottom']-12,'bottom')
+ tablet_bounds()
+ tablet_drag(view['right']-12,view['y']+view['h']/2,'right')
+ tablet_bounds()
+ tablet_tap('.tablet-pen-handle')
+ wait(lambda:js("document.querySelector('.tablet-pen-tray').dataset.collapsed==='true'"))
+ time.sleep(.35)
+ r=tablet_bounds()
+ assert r['w']<=46.5 and r['h']<=46.5,r
+ size(768,1024);time.sleep(.4)
+ assert js("document.querySelector('.tablet-pen-tray').dataset.dock==='right' && document.querySelector('.tablet-pen-tray').dataset.collapsed==='true'")
+ tablet_bounds()
+ snap('tablet-pen-collapsed.png')
+ tablet_tap('.tablet-pen-handle')
+ wait(lambda:js("document.querySelector('.tablet-pen-tray').dataset.collapsed==='false'"))
+ time.sleep(.35)
+ size(1024,768);time.sleep(.4)
+ tablet_bounds()
+ snap('tablet-pen-dock.png')
+ tablet_tap('.tablet-pen-button[data-tool=pen]')
  wait(lambda:js("document.querySelector('.pdf-view').classList.contains('is-inking')"))
+ tablet_tap('.tablet-pen-button[data-tool=pen]')
+ wait(lambda:js("!!document.querySelector('.tablet-pen-settings')"))
+ tablet_tap('.tablet-pen-settings [aria-label=粉色]')
+ tablet_tap('.tablet-pen-settings [aria-label=增大粗细]')
+ snap('tablet-pen-settings.png')
+ tablet_tap('.tablet-pen-settings-close')
+ wait(lambda:js("!document.querySelector('.tablet-pen-settings')"))
+ assert js("JSON.parse(localStorage.getItem('paperead.tabletPenDock')).dock==='right'")
  box=js("(()=>{let r=document.querySelector('.pdf-page-frame').getBoundingClientRect();return {x:r.left+40,y:Math.max(r.top+120,document.querySelector('.pdf-view').getBoundingClientRect().top+90)}})()")
  x,y=box['x'],box['y']
  touch('touchStart',[(x,y)])
@@ -207,8 +269,10 @@ try:
  touch('touchEnd',[])
  wait(lambda:js("!document.querySelector('.mobile-reader-heading [aria-label=撤销]').disabled"),15)
  snap('tablet-ink.png')
+ size(844,390);time.sleep(.35)
+ wait(lambda:js("!document.querySelector('.tablet-pen-tray') && !document.querySelector('.pdf-view').classList.contains('is-inking')"))
  size(390,844);time.sleep(.35)
- wait(lambda:js("!document.querySelector('.mobile-pen-bar') && !document.querySelector('.pdf-view').classList.contains('is-inking')"))
+ wait(lambda:js("!document.querySelector('.tablet-pen-tray') && !document.querySelector('.pdf-view').classList.contains('is-inking')"))
  snap('phone-ink.png')
  click('[aria-label="返回文献库"]')
  wait(lambda:js("!!document.querySelector('.mobile-library-nav') && !!document.querySelector('.paper-card[data-paper-id]')"))
@@ -224,7 +288,7 @@ try:
  assert ann['annotations'][0]['strokes']
  assert ann['annotationCount']==1
  # native selection changes produce Paperead selection toolbar, no duplicate automatic marks
- assert not js("document.querySelector('.mobile-pen-bar')")
+ assert not js("document.querySelector('.tablet-pen-tray')")
  wait(lambda:js("!!document.querySelector('.textLayer span')"))
  time.sleep(.7) # wait for the settled high-resolution PDF text layer
  js("(()=>{const n=[...document.querySelectorAll('.textLayer span')].find(x=>x.textContent.length>15);let r=document.createRange();r.selectNodeContents(n);getSelection().removeAllRanges();getSelection().addRange(r)})()")
@@ -310,7 +374,7 @@ try:
  wait(lambda:js("document.querySelector('.mobile-sheet-body')?.innerText.includes('Fixture local guide is complete')"),30)
  snap('phone-ai-guide.png')
  click('.mobile-sheet-close')
- assert not js("document.querySelector('.mobile-pen-bar')")
+ assert not js("document.querySelector('.tablet-pen-tray')")
  wait(lambda:js("!!document.querySelector('.textLayer span')"))
  js("(()=>{const n=[...document.querySelectorAll('.textLayer span')].find(x=>x.textContent.length>15);let r=document.createRange();r.selectNodeContents(n);getSelection().removeAllRanges();getSelection().addRange(r)})()")
  wait(lambda:js("!![...document.querySelectorAll('.hl-toolbar button')].find(e=>e.getAttribute('aria-label')==='翻译选中的文字')"))
@@ -336,18 +400,20 @@ try:
  clicktext('.mobile-reader-modes button','PDF 翻译')
  wait(lambda:js("!!document.querySelector('.dual-pane-pdf canvas') && !!document.querySelector('.dual-pane-zh canvas')"),40)
  snap('tablet-dual.png')
- assert js("!!document.querySelector('.mobile-pen-bar')")
+ assert js("!!document.querySelector('.tablet-pen-tray')")
  assert js("document.querySelectorAll('.pdf-pane-zoom .pdf-zoom-step').length===0")
  assert js("[...document.querySelectorAll('.pdf-pane-zoom')].every(n=>n.getBoundingClientRect().width<60 && !n.querySelector('.pdf-pane-page'))")
  clicktext('.mobile-dock button','提问')
  wait(lambda:js("document.querySelector('.mobile-sheet').dataset.panel==='chat'"))
  pane=js("(()=>{let r=document.querySelector('.mobile-sheet').getBoundingClientRect();return [r.left,r.right,r.width]})()")
  assert pane[0]>500 and pane[1]<=1024 and pane[2]<460,pane
+ assert element_box('.tablet-pen-tray')['w']==0
  snap('tablet-ai-drawer.png')
  click('.mobile-sheet-close')
+ wait(lambda:element_box('.tablet-pen-tray')['w']>0)
  size(390,844);time.sleep(.8)
  snap('phone-translated.png')
- assert not js("document.querySelector('.mobile-pen-bar')")
+ assert not js("document.querySelector('.tablet-pen-tray')")
  assert js("document.querySelector('.dual-pane-zh').getBoundingClientRect().width")>300
  assert not js("!!document.querySelector('.dual-pane-pdf')")
  clicktext('.mobile-reader-modes button','重排翻译')

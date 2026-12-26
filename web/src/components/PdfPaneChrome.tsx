@@ -35,7 +35,7 @@ export function PdfPaneChrome({ side, page, pageCount, zoom, onZoom, ready = tru
       const loose = 5 * uiScale
       const highest = Math.max(0, r.height - original.height - gap)
       const farthest = Math.max(0, r.width - original.width - gap)
-      const obstacles = [...(app?.querySelectorAll<HTMLElement>('.reader-main-shell,.pdf-annot-items') ?? [])]
+      const obstacles = [...(app?.querySelectorAll<HTMLElement>('.reader-main-shell,.pdf-annot-items,.tablet-pen-layer[data-active=true] .tablet-pen-tray') ?? [])]
         .map(el => el.getBoundingClientRect())
         .filter(b => b.width && b.height && b.left < r.right && b.right > r.left && b.top < r.bottom && b.bottom > r.top)
       const ys = [gap, ...obstacles.map(b => b.bottom - r.top + loose)].filter(v => v >= 0 && v <= highest)
@@ -64,10 +64,10 @@ export function PdfPaneChrome({ side, page, pageCount, zoom, onZoom, ready = tru
     const ro = new ResizeObserver(schedule)
     ro.observe(pane)
     ro.observe(control)
-    app?.querySelectorAll<HTMLElement>('.reader-main-shell,.pdf-annot-items').forEach(el=>ro.observe(el))
+    app?.querySelectorAll<HTMLElement>('.reader-main-shell,.pdf-annot-items,.tablet-pen-layer[data-active=true] .tablet-pen-tray').forEach(el=>ro.observe(el))
     const mo = new MutationObserver(schedule)
     const topbar = app?.querySelector('.topbar')
-    if (topbar) mo.observe(topbar,{subtree:true,childList:true,attributes:true,attributeFilter:['data-dock','data-collapsed','data-dragging','style']})
+    if (topbar) mo.observe(topbar,{subtree:true,childList:true,attributes:true,attributeFilter:['data-dock','data-collapsed','data-dragging','data-active','style']})
     window.addEventListener('resize',schedule)
     measure()
     return () => { ro.disconnect(); mo.disconnect(); window.removeEventListener('resize',schedule); if(raf)cancelAnimationFrame(raf) }
