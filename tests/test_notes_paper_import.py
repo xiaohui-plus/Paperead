@@ -148,3 +148,91 @@ def test_import_note_paper_without_link(
 
     assert response.status_code == 400
     assert "链接" in response.json()["detail"]
+def test_note_pdf_download_does_not_write_remote_library(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client, store, papers, note_id, parsed = _client(tmp_path, monkeypatch)
+    response = client.get(f"/api/notes/{note_id}/pdf")
+    assert response.status_code == 200
+    assert response.headers["content-type"] == "application/pdf"
+    assert response.content == MINIMAL_PDF
+    assert not papers.added and not parsed
+    assert not store.get(note_id).get("paper_id")
+
+
+@pytest.mark.parametrize(("text", "expected"), [
+    ("**arXiv**: 2602.21143", "https://arxiv.org/pdf/2602.21143"),
+    ("**arXiv:** [2602.21143](https://arxiv.org/abs/2602.21143)", "https://arxiv.org/pdf/2602.21143"),
+    ("论文：https://openreview.net/forum?id=abc123", "https://openreview.net/pdf?id=abc123"),
+    ("论文：[ACL](https://aclanthology.org/2025.acl-long.42/)", "https://aclanthology.org/2025.acl-long.42.pdf"),
+    ("论文：[PMLR](https://proceedings.mlr.press/v210/example.pdf)", "https://proceedings.mlr.press/v210/example.pdf"),
+])
+def test_bibliographic_pdf_source_formats(text: str, expected: str) -> None:
+    assert notes_api._candidate_urls([{"kind": "para", "text": text}]) == [expected]
+
+
+@pytest.mark.parametrize("source", [
+    "http://127.0.0.1/paper.pdf",
+    "https://arxiv.org.evil.test/abs/2602.21143",
+    "https://arxiv.org@127.0.0.1/paper.pdf",
+    "https://evil@arxiv.org/pdf/2602.21143",
+    "https://arxiv.org:9999/pdf/2602.21143",
+    "https://arxiv.org:abc/pdf/2602.21143",
+    "file:///private/paper.pdf",
+])
+def test_untrusted_note_urls_are_ignored(source: str) -> None:
+    assert notes_api._candidate_urls([{"kind": "para", "text": f"**论文**: [{source}]({source})"}]) == []
+
+
+def test_reference_is_not_mistaken_for_current_paper() -> None:
+    assert notes_api._candidate_urls([
+        {"kind": "title", "text": "A paper without an identified PDF"},
+        {"kind": "heading", "text": "相关文献"},
+        {"kind": "para", "text": "https://arxiv.org/abs/2602.21143"},
+    ]) == []
+
+
+def test_pdf_redirect_is_revalidated_before_network(monkeypatch: pytest.MonkeyPatch) -> None:
+    from server import notes_http
+    calls = []
+    def hop(url, timeout, max_bytes):
+        calls.append(url)
+        return 302, "https://127.0.0.1/private.pdf", b""
+    monkeypatch.setattr(notes_http, "_pdf_hop", hop)
+    with pytest.raises(RuntimeError, match="不受支持"):
+        notes_http.http_get_paper_pdf("https://arxiv.org/pdf/2602.21143", {"arxiv.org"})
+    assert calls == ["https://arxiv.org/pdf/2602.21143"]
+
+
+def test_pdf_relative_redirect_allowed_and_size_bound(monkeypatch: pytest.MonkeyPatch) -> None:
+    from server import notes_http
+    calls = []
+    def hop(url, timeout, max_bytes):
+        calls.append(url)
+        if len(calls) == 1:
+            return 302, "/pdf/2602.21143v2", b""
+        return 200, "", MINIMAL_PDF
+    monkeypatch.setattr(notes_http, "_pdf_hop", hop)
+    assert notes_http.http_get_paper_pdf("https://arxiv.org/pdf/2602.21143", {"arxiv.org"}) == MINIMAL_PDF
+    assert calls == ["https://arxiv.org/pdf/2602.21143", "https://arxiv.org/pdf/2602.21143v2"]
+    monkeypatch.setattr(notes_http, "_pdf_hop", lambda *_: (200, "", MINIMAL_PDF))
+    with pytest.raises(ValueError, match="大小上限"):
+        notes_http.http_get_paper_pdf("https://arxiv.org/pdf/2602.21143", {"arxiv.org"}, max_bytes=4)
+
+def test_explicit_metadata_heading_is_supported_but_citations_are_not() -> None:
+    assert notes_api._candidate_urls([
+        {"kind": "title", "text": "Demo"},
+        {"kind": "heading", "text": "论文信息"},
+        {"kind": "para", "text": "**arXiv**: 2602.21143"},
+        {"kind": "heading", "text": "参考文献"},
+        {"kind": "para", "text": "https://arxiv.org/abs/2602.12345"},
+    ]) == ["https://arxiv.org/pdf/2602.21143"]
+
+
+def test_known_ecva_direct_pdf_and_arxiv_html() -> None:
+    assert notes_api._candidate_urls([
+        {"kind": "para", "text": "https://www.ecva.net/papers/eccv_2024/papers_ECCV/papers/12345.pdf"},
+    ]) == ["https://www.ecva.net/papers/eccv_2024/papers_ECCV/papers/12345.pdf"]
+    assert notes_api._candidate_urls([
+        {"kind": "para", "text": "https://arxiv.org/html/2602.21143v2"},
+    ]) == ["https://arxiv.org/pdf/2602.21143v2"]

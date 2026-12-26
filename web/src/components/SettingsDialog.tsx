@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import './settings-mobile.css'
 import {
   BUNDLED_VERSION,
   canInstallInApp,
@@ -68,6 +69,7 @@ import {
   IconBack,
   IconBook,
   IconCheck,
+  IconChevron,
   IconFeedback,
   IconLayoutTemplate,
   IconPlug,
@@ -109,6 +111,47 @@ interface Props {
   onSaved?: (settings: ModelSettings) => void
   onLibraryChanged?: () => void
   initialKind?: ModelKind
+}
+
+type SettingsTab = 'models' | 'reading' | 'scholar' | 'review' | 'sync' | 'plugins' | 'general' | 'feedback' | 'reward'
+
+const SETTINGS_SECTIONS = [
+  { title: '阅读与研究', entries: [
+    { id: 'models', label: '配置模型', subtitle: '回答模型、识图模型与密钥', icon: IconSettings, tone: 'blue' },
+    { id: 'reading', label: '阅读界面', subtitle: '译文语言、字体、字号与阅读重点', icon: IconBook, tone: 'teal' },
+    { id: 'scholar', label: '文献检索', subtitle: '检索数据源与 API Key', icon: IconSearch, tone: 'purple' },
+  ] },
+  { title: '资料与工具', entries: [
+    { id: 'sync', label: '文件同步', subtitle: 'Zotero、学术阅读与手机', icon: IconRefresh, tone: 'blue' },
+    { id: 'plugins', label: '插件与连接', subtitle: '浏览器扩展与配对', icon: IconPlug, tone: 'teal', desktopOnly: true },
+    { id: 'review', label: '模板', subtitle: '论文写作与汇报版式', icon: IconLayoutTemplate, tone: 'purple', desktopOnly: true },
+  ] },
+  { title: '应用', entries: [
+    { id: 'general', label: '常规设置', subtitle: '版本更新、存储与运行环境', icon: IconSettings, tone: 'slate' },
+    { id: 'feedback', label: '问题反馈', subtitle: '报告问题或提出建议', icon: IconFeedback, tone: 'orange' },
+    { id: 'reward', label: '打赏支持', subtitle: '自愿支持 Paperead', icon: IconReward, tone: 'rose' },
+  ] },
+] satisfies Array<{ title: string; entries: Array<{ id: SettingsTab; label: string; subtitle: string; icon: typeof IconSettings; tone: string; desktopOnly?: boolean }> }>
+
+const SETTINGS_COMPACT_QUERY = '(max-width: 760px), (max-width: 1000px) and (orientation: landscape) and (pointer: coarse) and (max-height: 540px)'
+const SETTINGS_TABLET_QUERY = '(max-width: 1100px)'
+
+function useSettingsLayout() {
+  const read = () => window.matchMedia(SETTINGS_COMPACT_QUERY).matches ? 'compact' as const :
+    window.matchMedia(SETTINGS_TABLET_QUERY).matches ? 'tablet' as const : 'desktop' as const
+  const [layout, setLayout] = useState(read)
+  useEffect(() => {
+    const compact = window.matchMedia(SETTINGS_COMPACT_QUERY)
+    const tablet = window.matchMedia(SETTINGS_TABLET_QUERY)
+    const update = () => setLayout(read())
+    compact.addEventListener('change', update)
+    tablet.addEventListener('change', update)
+    return () => {
+      compact.removeEventListener('change', update)
+      tablet.removeEventListener('change', update)
+    }
+  }, [])
+  return layout
 }
 
 type TestState =
@@ -277,13 +320,12 @@ export function SettingsDialog({
   sampleImage,
   onSaved,
   onLibraryChanged,
-  initialKind = 'answer',
+  initialKind: requestedKind,
 }: Props) {
+  const initialKind = requestedKind ?? 'answer'
   const [settings, setSettings] = useState<ModelSettings>(loadModelSettings)
   const [kind, setKind] = useState<ModelKind>(initialKind)
-  const [tab, setTab] = useState<
-    'models' | 'reading' | 'scholar' | 'review' | 'sync' | 'plugins' | 'general' | 'feedback' | 'reward'
-  >('models')
+  const [tab, setTab] = useState<SettingsTab>('models')
   const [editor, setEditor] = useState<EditorState | null>(null)
   const [saving, setSaving] = useState(false)
   const [test, setTest] = useState<TestState>({ kind: 'idle' })
@@ -304,6 +346,15 @@ export function SettingsDialog({
   const [closing, setClosing] = useState(false)
   const [syncTarget, setSyncTarget] = useState<FileSyncTarget | null>(null)
   const bodyRef = useRef<HTMLDivElement>(null)
+  const pageRef = useRef<HTMLDivElement>(null)
+  const mainRef = useRef<HTMLElement>(null)
+  const indexScrollRef = useRef<HTMLDivElement>(null)
+  const indexScrollTop = useRef(0)
+  const listScrollTop = useRef(0)
+  const previousEditor = useRef(false)
+  const layout = useSettingsLayout()
+  const compact = layout === 'compact'
+  const [compactDetail, setCompactDetail] = useState(Boolean(requestedKind))
   const closeTimer = useRef<number | null>(null)
   const mobile = isMobileShell()
 
@@ -342,15 +393,68 @@ export function SettingsDialog({
     [],
   )
 
+  // Soft keyboards can shrink only the visual viewport on mobile WebViews.
+  // Keep the actual settings shell (including save actions) inside that area.
   useEffect(() => {
-    bodyRef.current?.scrollTo({ top: 0 })
-  }, [open, tab, kind, editor?.mode, editor?.id])
+    if (!open || layout === 'desktop') return
+    const page = pageRef.current
+    if (!page) return
+    const viewport = window.visualViewport
+    let frame = 0
+    const measure = () => {
+      frame = 0
+      const scale = Number.parseFloat(getComputedStyle(document.documentElement).zoom || '1') || 1
+      const height = viewport?.height ?? window.innerHeight
+      const top = viewport?.offsetTop ?? 0
+      page.style.setProperty('--settings-viewport-height', Math.round(height / scale) + 'px')
+      page.style.setProperty('--settings-viewport-top', Math.round(top / scale) + 'px')
+    }
+    const schedule = () => { if (!frame) frame = window.requestAnimationFrame(measure) }
+    measure()
+    viewport?.addEventListener('resize', schedule)
+    viewport?.addEventListener('scroll', schedule)
+    window.addEventListener('resize', schedule)
+    return () => {
+      viewport?.removeEventListener('resize', schedule)
+      viewport?.removeEventListener('scroll', schedule)
+      window.removeEventListener('resize', schedule)
+      if (frame) window.cancelAnimationFrame(frame)
+      page.style.removeProperty('--settings-viewport-height')
+      page.style.removeProperty('--settings-viewport-top')
+    }
+  }, [open, layout])
+
+  useEffect(() => {
+    const el = bodyRef.current ?? mainRef.current?.querySelector<HTMLElement>(':scope > .modal-body')
+    if (el) {
+      const restore = compact && tab === 'models' && !editor && previousEditor.current
+      el.scrollTo({ top: restore ? listScrollTop.current : 0 })
+    }
+    previousEditor.current = Boolean(editor)
+  }, [open, tab, kind, editor?.mode, editor?.id, compact, compactDetail])
+
+  useEffect(() => {
+    if (!open || !compact) return
+    const frame = window.requestAnimationFrame(() => {
+      if (!compactDetail) {
+        if (indexScrollRef.current) indexScrollRef.current.scrollTop = indexScrollTop.current
+        pageRef.current?.querySelector<HTMLElement>('.settings-compact-index .settings-compact-back')?.focus({ preventScroll: true })
+      } else if (!syncTarget) {
+        pageRef.current?.querySelector<HTMLElement>('.settings-main .settings-compact-back')?.focus({ preventScroll: true })
+      }
+    })
+    return () => window.cancelAnimationFrame(frame)
+  }, [open, compact, compactDetail, tab, editor?.mode, editor?.id, syncTarget])
 
   useEffect(() => {
     if (!open) return
     setSettings(loadModelSettings())
     setKind(initialKind)
     setTab('models')
+    setCompactDetail(Boolean(requestedKind))
+    setSyncTarget(null)
+    indexScrollTop.current = 0
+    listScrollTop.current = 0
     setEditor(null)
     setTest({ kind: 'idle' })
     setSelections({})
@@ -359,7 +463,7 @@ export function SettingsDialog({
     setInstallError('')
     setInstallProgress(null)
 
-  }, [open, initialKind])
+  }, [open, initialKind, requestedKind])
 
   const runUpdateCheck = useCallback(async (force = false) => {
     setUpdateChecking(true)
@@ -460,20 +564,36 @@ export function SettingsDialog({
     }
   }
 
+  const openCategory = useCallback((next: SettingsTab) => {
+    indexScrollTop.current = indexScrollRef.current?.scrollTop ?? indexScrollTop.current
+    listScrollTop.current = 0
+    setTab(next)
+    setCompactDetail(true)
+    setEditor(null)
+    setTest({ kind: 'idle' })
+  }, [])
+
+  const navigateBack = useCallback(() => {
+    if (syncTarget) { setSyncTarget(null); return }
+    if (editor) { setEditor(null); setTest({ kind: 'idle' }); return }
+    if (compact && compactDetail && !requestedKind) { setCompactDetail(false); return }
+    requestClose()
+  }, [syncTarget, editor, compact, compactDetail, requestedKind, requestClose])
+
   useEffect(() => {
     if (!open) return
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return
-      if (editor) {
-        setEditor(null)
-        setTest({ kind: 'idle' })
-      } else {
-        requestClose()
-      }
+      if (e.key !== 'Escape' || e.defaultPrevented) return
+      // Nested detail views close before navigating the settings screen.
+      if (pageRef.current?.querySelector('.reward-sheet-scrim')) return // RewardPanel handles Escape.
+      const previewClose = pageRef.current?.querySelector<HTMLButtonElement>('.zotero-preview-actions button[title="关闭预览"]')
+      if (previewClose) { e.preventDefault(); previewClose.click(); return }
+      e.preventDefault()
+      navigateBack()
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [open, editor, requestClose])
+  }, [open, navigateBack])
 
   if (!open) return null
 
@@ -842,13 +962,50 @@ export function SettingsDialog({
 
   return (
     <div
+      ref={pageRef}
       className={`settings-page${closing ? ' is-closing' : ''}`}
+      data-layout={layout}
+      data-compact-detail={compactDetail}
+      data-mobile-shell={mobile}
       role="dialog"
       aria-modal
       aria-label="设置"
     >
-      <div className="settings-page-shell">
-        <aside className="settings-sidebar">
+      <div className="settings-page-shell" inert={Boolean(syncTarget)}>
+        {compact && !compactDetail ? (
+          <section className="settings-compact-index" aria-label="设置首页">
+            <header className="settings-compact-bar">
+              <button type="button" className="settings-compact-back" onClick={requestClose}
+                aria-label="返回主界面"><IconBack /><span>返回</span></button>
+              <h1>设置</h1>
+              <span className="settings-compact-bar-spacer" aria-hidden="true" />
+            </header>
+            <div className="settings-index-scroll" ref={indexScrollRef}>
+              <div className="settings-index-content">
+                {SETTINGS_SECTIONS.map(section => {
+                  const rows = section.entries.filter(entry => !mobile || !('desktopOnly' in entry && entry.desktopOnly))
+                  if (!rows.length) return null
+                  return <section className="settings-index-section" key={section.title}>
+                    <h2>{section.title}</h2>
+                    <div className="settings-index-group">
+                      {rows.map(entry => <button type="button" className="settings-index-row"
+                        key={entry.id} data-category={entry.id} onClick={() => openCategory(entry.id)}>
+                        <span className="settings-index-icon" data-tone={entry.tone}><entry.icon /></span>
+                        <span className="settings-index-copy">
+                          <b>{entry.label}</b>
+                          <small>{entry.id === 'general' && mobile ? '版本更新、服务器连接与离线库' : entry.subtitle}</small>
+                        </span>
+                        <span className="settings-index-chevron" aria-hidden="true"><IconChevron /></span>
+                      </button>)}
+                    </div>
+                  </section>
+                })}
+                <p className="settings-index-version">Paperead · v{currentVersion || updateInfo?.current || '—'}</p>
+              </div>
+            </div>
+          </section>
+        ) : <>
+        {!compact && <aside className="settings-sidebar">
           <div className="library-brand">
             <button
               className="icon-btn settings-mobile-back"
@@ -944,10 +1101,18 @@ export function SettingsDialog({
               v{currentVersion || updateInfo?.current || '—'}
             </span>
           </div>
-        </aside>
+        </aside>}
 
-        <main className="settings-main">
-          <header className="settings-main-head">
+        <main className="settings-main" ref={mainRef} data-settings-tab={tab} data-model-editor={Boolean(editor)}>
+          {compact ? <header className="settings-compact-bar">
+            <button type="button" className="settings-compact-back" onClick={navigateBack}
+              aria-label={editor ? '返回模型列表' : requestedKind ? '返回阅读' : '返回设置首页'}>
+              <IconBack /><span>{editor ? '模型' : requestedKind ? '阅读' : '设置'}</span>
+            </button>
+            <h1>{editor ? editor.mode === 'custom' ? `自定义${KIND_LABEL[editor.kind]}` :
+              editor.mode === 'preset' ? '添加模型' : '编辑模型' : pageTitle}</h1>
+            <span className="settings-compact-bar-spacer" aria-hidden="true" />
+          </header> : <header className="settings-main-head">
             <div>
               <h1>{pageTitle}</h1>
               <p>{pageHint}</p>
@@ -960,10 +1125,10 @@ export function SettingsDialog({
             >
               <IconBack />
             </button>
-          </header>
+          </header>}
             {tab === 'models' ? (
               <>
-                <div className="model-tabs" role="tablist" aria-label="模型类型">
+                {(!compact || !editor) && <div className="model-tabs" role="tablist" aria-label="模型类型">
           {(['answer', 'vision'] as const).map((k) => (
             <button
               key={k}
@@ -977,14 +1142,14 @@ export function SettingsDialog({
               <span>{k === 'answer' ? '问答 · 翻译 · 导读' : '图片 · 公式识别'}</span>
             </button>
           ))}
-        </div>
+        </div>}
 
-        <div className="modal-body" ref={bodyRef}>
+        <div className="modal-body" ref={bodyRef} onScroll={event => { if (!editor) listScrollTop.current = event.currentTarget.scrollTop }}>
           {editor ? (
             <div className="model-editor">
-              <button className="back-link" onClick={closeEditor}>
+              {!compact && <button className="back-link" onClick={closeEditor}>
                 <IconBack /> 返回模型列表
-              </button>
+              </button>}
 
               <div className="editor-head">
                 <div>
@@ -1164,7 +1329,7 @@ export function SettingsDialog({
                 {test.kind !== 'idle' && <TestBox test={test} />}
               </div>
 
-              <section className="model-section">
+              <section className="model-section" data-model-section="presets">
                 <div className="section-head">
                   <h3>推荐服务商</h3>
                   <span>先选服务商和模型，再点「使用」粘贴 API Key</span>
@@ -1247,7 +1412,7 @@ export function SettingsDialog({
                 </div>
               </section>
 
-              <section className="model-section">
+              <section className="model-section" data-model-section="saved">
                 <div className="section-head">
                   <h3>我的模型</h3>
                   <button className="btn small" onClick={openCustom}>
@@ -1531,6 +1696,7 @@ export function SettingsDialog({
       </div>
     )}
         </main>
+        </>}
       </div>
       <FileSyncDialog
         open={Boolean(syncTarget)}

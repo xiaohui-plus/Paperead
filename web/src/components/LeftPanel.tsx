@@ -160,6 +160,7 @@ export function PanelBody({
       {tab === 'guide' && !contentReady && <div className="guide"><div className="guide-loading"><div className="spinner" />正在准备导读…</div></div>}
       {tab === 'guide' && contentReady && (
         <GuidePanel
+          paper={paper}
           paperId={paperId}
           onOpenSettings={() => onOpenSettings('answer')}
           settingsVersion={settingsVersion}
@@ -167,6 +168,7 @@ export function PanelBody({
       )}
       {tab === 'lineage' && (
         <LineagePanel
+          paper={paper}
           paperId={paperId}
           onOpenSettings={() => onOpenSettings('answer')}
           settingsVersion={settingsVersion}

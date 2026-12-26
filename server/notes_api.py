@@ -11,9 +11,10 @@ import shutil
 import tempfile
 from pathlib import Path
 from typing import Any, Awaitable, Callable
-from urllib.parse import quote, urlparse
+from urllib.parse import parse_qs, quote, urlencode, urlparse
 
 from fastapi import APIRouter, HTTPException, Query
+from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, Field
 
 from paperead.notes_import import collect_notes, parse_note
@@ -23,7 +24,7 @@ from paperead.notes_import import _parse_front_matter, _blocks_from_body, _strip
 from server.notes_http import (
     MAX_PDF_BYTES,
     http_download,
-    http_get_bytes,
+    http_get_paper_pdf,
     http_get_prefix_any,
     http_get_prefix_many,
     http_get_text_any,
@@ -33,7 +34,9 @@ from server.notes_search import NoteSearch
 from server.notes_store import NoteStore
 
 _LINK_RE = re.compile(r"\[([^\]]*)\]\((https?://[^)\s]+)\)")
-_PDF_HOSTS = ("openaccess.thecvf.com", "arxiv.org", "proceedings.neurips.cc", "aclanthology.org")
+_BARE_URL_RE = re.compile(r"https?://[^\s<>\[\]()\x22\x27]+", re.I)
+_ARXIV_ID_RE = re.compile(r"(?:\b(?:arxiv(?:\s*id)?)\s*(?:\*\*)?\s*[:：]?\s*(?:\*\*)?\s*|\barxiv:)(?:\[)?(\d{4}\.\d{4,5}(?:v\d+)?|[a-z-]+(?:\.[A-Z]{2})?/\d{7}(?:v\d+)?)", re.I)
+_PDF_HOSTS = {"openaccess.thecvf.com", "arxiv.org", "export.arxiv.org", "openreview.net", "proceedings.neurips.cc", "papers.nips.cc", "aclanthology.org", "proceedings.mlr.press", "jmlr.org", "www.jmlr.org", "www.ecva.net", "ecva.net"}
 
 
 class ImportIn(BaseModel):
@@ -55,52 +58,81 @@ class DescriptionsIn(BaseModel):
     paths: list[str] = Field(default_factory=list, max_length=30)
 
 
-def _to_pdf_url(url: str) -> str:
-    """把论文摘要页换成 PDF 直链：arXiv abs、CVF html 都有稳定的对应规则。"""
-    if "arxiv.org/abs/" in url:
-        raw = url.split("arxiv.org/abs/", 1)[1]
-        raw = raw.split("?", 1)[0].split("#", 1)[0].strip("/")
-        return f"https://arxiv.org/pdf/{raw}"
-    if "openaccess.thecvf.com" in url and "/html/" in url:
-        base = url.split("?", 1)[0].split("#", 1)[0]
-        if base.endswith(".html"):
-            return base.replace("/html/", "/papers/")[: -len(".html")] + ".pdf"
-    return url
+def _to_pdf_url(url: str) -> str | None:
+    """Normalize known academic source links; never proxy arbitrary note URLs."""
+    try:
+        parsed = urlparse(url.rstrip(".,;，。；"))
+        host = (parsed.hostname or "").lower()
+        port = parsed.port
+    except ValueError:
+        return None
+    if parsed.scheme not in ("http", "https") or host not in _PDF_HOSTS or parsed.username or parsed.password:
+        return None
+    if port not in (None, 80, 443):
+        return None
+    path = parsed.path
+    if host in {"arxiv.org", "export.arxiv.org"}:
+        match = re.fullmatch(r"/(?:abs|pdf|html)/(\d{4}\.\d{4,5}(?:v\d+)?|[a-z-]+(?:\.[A-Z]{2})?/\d{7}(?:v\d+)?)(?:\.pdf)?/?", path, re.I)
+        if match:
+            return f"https://arxiv.org/pdf/{match.group(1)}"
+    if host == "openreview.net" and path in ("/forum", "/pdf"):
+        ident = parse_qs(parsed.query).get("id", [""])[0]
+        if re.fullmatch(r"[A-Za-z0-9_-]{1,80}", ident):
+            return "https://openreview.net/pdf?" + urlencode({"id": ident})
+    if host == "openaccess.thecvf.com" and "/html/" in path and path.endswith(".html"):
+        path = path.replace("/html/", "/papers/")[:-5] + ".pdf"
+    if host == "aclanthology.org" and re.fullmatch(r"/[A-Za-z0-9_.-]+/?", path) and not path.endswith(".pdf"):
+        path = path.rstrip("/") + ".pdf"
+    if path.lower().endswith(".pdf"):
+        return f"https://{host}{path}" + (f"?{parsed.query}" if parsed.query else "")
+    return None
 
 
 def _candidate_urls(blocks: list[dict[str, Any]]) -> list[str]:
-    """从笔记正文的 markdown 链接里挑最像论文 PDF 的地址。"""
+    """Prefer the note's own bibliographic header, not cited papers in its prose."""
     found: list[tuple[int, str]] = []
+    header = True
     for block in blocks:
-        for label, url in _LINK_RE.findall(str(block.get("text") or "")):
-            low = url.lower()
-            score = 0
-            if low.endswith(".pdf"):
-                score += 10
-            if "arxiv.org/abs/" in low:
-                score += 6
-            if "arxiv.org/pdf/" in low:
-                score += 8
-            if any(host in low for host in _PDF_HOSTS):
-                score += 4
-            if "论文" in label or "pdf" in label.lower():
-                score += 3
-            if score:
-                found.append((score, _to_pdf_url(url)))
+        text = str(block.get("text") or "")
+        if block.get("kind") == "heading":
+            # Some conferences put these fields under a dedicated metadata heading.
+            # Never reopen a generic methods/reference section to look for citations.
+            header = bool(re.fullmatch(r"(?:论文(?:基本)?信息|文献信息|文章信息|基本信息|论文链接|原文链接|paper information|paper details|metadata|bibliographic information)\s*[:：]?", text.strip(), re.I))
+            continue
+        if not header:
+            # A reference in the method/evaluation section is not this paper.
+            continue
+        for label, url in _LINK_RE.findall(text):
+            score = 10 + (5 if re.search(r"论文|原文|arxiv|pdf|paper", label, re.I) else 0)
+            normalized = _to_pdf_url(url)
+            if normalized:
+                found.append((score, normalized))
+        for url in _BARE_URL_RE.findall(text):
+            normalized = _to_pdf_url(url)
+            if normalized:
+                found.append((8, normalized))
+        for ident in _ARXIV_ID_RE.findall(text):
+            found.append((20, "https://arxiv.org/pdf/" + ident))
     found.sort(key=lambda item: item[0], reverse=True)
+    return list(dict.fromkeys(url for _, url in found))
 
-    seen: set[str] = set()
-    urls: list[str] = []
-    for _, url in found:
-        if url not in seen:
-            seen.add(url)
-            urls.append(url)
-    return urls
+
+async def _note_pdf(note: dict[str, Any]) -> tuple[str, bytes]:
+    urls = _candidate_urls(note.get("blocks") or [])
+    if not urls:
+        raise HTTPException(status_code=400, detail="笔记未包含可识别的论文 PDF 链接或 arXiv 编号；请从论文主页下载后手动导入")
+    errors: list[str] = []
+    for url in urls[:3]:
+        try:
+            return url, await _download_pdf(url)
+        except HTTPException as error:
+            errors.append(str(error.detail))
+    raise HTTPException(status_code=502, detail="下载论文 PDF 失败：" + "；".join(errors[:3]))
 
 
 async def _download_pdf(url: str) -> bytes:
     try:
-        data = await asyncio.to_thread(http_get_bytes, url, 60, MAX_PDF_BYTES)
+        data = await asyncio.to_thread(http_get_paper_pdf, url, _PDF_HOSTS, 60, MAX_PDF_BYTES)
     except ValueError as error:
         raise HTTPException(status_code=413, detail=str(error)) from error
     except Exception as error:
@@ -458,6 +490,12 @@ def build_router(
         catalog.refresh_async()
         return catalog.status()
 
+    def verified_note(note: dict[str, Any]) -> dict[str, Any]:
+        linked = str(note.get("paper_id") or "")
+        if linked and not paper_store.get(linked):
+            return {**note, "paper_id": None}
+        return note
+
     @router.get("/online")
     def online_note(path: str = Query(...)):
         if not path.startswith("docs/") or not path.endswith(".md") or ".." in path:
@@ -465,20 +503,20 @@ def build_router(
         rel = path[len("docs/") :]
         cached = store.get(store.note_id(rel))
         if cached and cached.get("blocks"):
-            return {"note": cached, "cached": True}
+            return {"note": verified_note(cached), "cached": True}
         note = _parse_online(path, mirror)
         if not note.blocks:
             raise HTTPException(status_code=502, detail="笔记内容为空")
         saved = store.upsert(note)
         payload = store.get(saved["id"]) or note.to_dict()
-        return {"note": payload, "cached": False}
+        return {"note": verified_note(payload), "cached": False}
 
     @router.get("/{note_id}")
     def get_note(note_id: str):
         note = store.get(note_id)
         if not note:
             raise HTTPException(status_code=404, detail="笔记不存在")
-        return note
+        return verified_note(note)
 
     @router.post("/{note_id}/import-paper")
     async def import_note_paper(note_id: str):
@@ -495,41 +533,38 @@ def build_router(
                 "cached": True,
             }
 
-        urls = _candidate_urls(note.get("blocks") or [])
-        if not urls:
-            raise HTTPException(
-                status_code=400, detail="笔记里没有可下载的论文 PDF 链接"
-            )
+        url, data = await _note_pdf(note)
+        existing = paper_store.find_by_pdf_hash(data)
+        if existing is not None:
+            row = existing
+            created = False
+        else:
+            filename = Path(urlparse(url).path).name or "paper"
+            if not filename.lower().endswith(".pdf"):
+                filename += ".pdf"
+            row = paper_store.add(filename, data)
+            created = True
+            asyncio.create_task(parse_task(row["id"]))
+        store.link_paper(note_id, row["id"])
+        return {"paper": public(row), "url": url, "created": created, "cached": False}
 
-        errors: list[str] = []
-        for url in urls[:3]:
-            try:
-                data = await _download_pdf(url)
-            except HTTPException as error:
-                errors.append(f"{error.detail}")
-                continue
-
-            existing = paper_store.find_by_pdf_hash(data)
-            if existing is not None:
-                row = existing
-                created = False
-            else:
-                filename = Path(urlparse(url).path).name or "paper.pdf"
-                row = paper_store.add(filename, data)
-                created = True
-                asyncio.create_task(parse_task(row["id"]))
-
-            store.link_paper(note_id, row["id"])
-            return {
-                "paper": public(row),
-                "url": url,
-                "created": created,
-                "cached": False,
-            }
-
-        raise HTTPException(
-            status_code=502,
-            detail="下载论文 PDF 失败：" + ("；".join(errors[:3]) or "没有可用链接"),
-        )
+    @router.get("/{note_id}/pdf")
+    async def get_note_pdf(note_id: str):
+        """Fetch the actual PDF for a mobile local import, without server-library writes."""
+        note = store.get(note_id)
+        if not note:
+            raise HTTPException(status_code=404, detail="笔记不存在")
+        linked = str(note.get("paper_id") or "")
+        if linked and paper_store.get(linked):
+            path = paper_store.pdf_path(linked)
+            if path is not None:
+                if path.stat().st_size > MAX_PDF_BYTES:
+                    raise HTTPException(status_code=413, detail="文件超过大小上限")
+                with path.open("rb") as source:
+                    if source.read(5) != b"%PDF-":
+                        raise HTTPException(status_code=415, detail="已关联文件不是有效 PDF")
+                return FileResponse(path, media_type="application/pdf", headers={"Cache-Control": "no-store"})
+        _, data = await _note_pdf(note)
+        return Response(data, media_type="application/pdf", headers={"Cache-Control": "no-store"})
 
     return router

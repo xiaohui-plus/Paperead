@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type CSSProperties } from 'react'
 import {
   PANEL_TABS,
   PanelBody,
@@ -6,16 +6,58 @@ import {
   type TabKey,
 } from './LeftPanel'
 import { IconClose } from './icons'
+import { isMobileShell } from '../lib/mobile'
+import { Ellipsis } from 'lucide-react'
 
 interface Props extends PanelProps {
   /** 打开面板时先把阅读区滚到对应段落，再收起面板。 */
   onJump: (id: string, page?: number) => void
+  localPdfOnly?: boolean
 }
 
 const NARROW_QUERY = '(max-width: 860px)'
+const ASSISTANT_TABS: TabKey[] = ['chat', 'guide', 'key', 'lineage']
+
+/** iOS/WebView soft keyboards often resize only visualViewport, not 100dvh. */
+function useReaderSheetViewport(visible: boolean, mobile: boolean) {
+  const [viewport, setViewport] = useState({ height: 0, bottom: 0, keyboard: false })
+  useEffect(() => {
+    if (!visible || !mobile) return
+    const vv = window.visualViewport
+    let raf = 0
+    let baseline = Math.max(window.innerHeight, vv?.height ?? 0)
+    const update = () => {
+      const height = Math.round(vv?.height ?? window.innerHeight)
+      const bottom = Math.max(0, Math.round(window.innerHeight - height - (vv?.offsetTop ?? 0)))
+      const el = document.activeElement as HTMLElement | null
+      const typing = !!el?.matches('textarea, input:not([type=button]):not([type=checkbox]), [contenteditable=true]')
+      if (!typing) baseline = Math.max(window.innerHeight, height)
+      const keyboard = typing && (bottom > 64 || baseline - height > 96)
+      setViewport(prev => prev.height === height && prev.bottom === bottom && prev.keyboard === keyboard
+        ? prev : { height, bottom, keyboard })
+    }
+    const schedule = () => { cancelAnimationFrame(raf); raf = requestAnimationFrame(update) }
+    vv?.addEventListener('resize', schedule)
+    vv?.addEventListener('scroll', schedule)
+    window.addEventListener('resize', schedule)
+    document.addEventListener('focusin', schedule)
+    document.addEventListener('focusout', schedule)
+    update()
+    return () => {
+      cancelAnimationFrame(raf)
+      vv?.removeEventListener('resize', schedule)
+      vv?.removeEventListener('scroll', schedule)
+      window.removeEventListener('resize', schedule)
+      document.removeEventListener('focusin', schedule)
+      document.removeEventListener('focusout', schedule)
+    }
+  }, [visible, mobile])
+  return viewport
+}
+
 
 function readNarrow(): boolean {
-  return typeof window !== 'undefined' && window.matchMedia(NARROW_QUERY).matches
+  return typeof window !== 'undefined' && (isMobileShell() || window.matchMedia(NARROW_QUERY).matches)
 }
 
 /**
@@ -26,14 +68,36 @@ function readNarrow(): boolean {
  * 叠一个抽屉出来（那会和左侧栏重复）。
  */
 export function MobileDock(props: Props) {
+  const [pageLimit,setPageLimit]=useState(120)
+  const [more, setMore] = useState(false)
   const [open, setOpen] = useState<TabKey | null>(null)
   const [narrow, setNarrow] = useState(readNarrow)
+  const mobile = isMobileShell()
+  // Closing the drawer or switching to guide must not cancel an in-flight
+  // reading answer, erase the draft, or refetch the whole chat on every tap.
+  const [chatMounted, setChatMounted] = useState(false)
+  const sheetRef = useRef<HTMLElement>(null)
+  const lastQuoteFocus = useRef<number | undefined>(undefined)
+  const viewport = useReaderSheetViewport(open !== null || more, mobile)
+  const assistantOpen = mobile && open !== null && ASSISTANT_TABS.includes(open)
+  const sheetStyle = mobile && viewport.height
+    ? { '--reader-sheet-vh': viewport.height + 'px', '--reader-sheet-bottom': viewport.bottom + 'px' } as CSSProperties
+    : undefined
+  useEffect(() => { if (mobile && open === 'chat') setChatMounted(true) }, [mobile, open])
+  useEffect(() => {
+    if (!mobile || open !== 'chat' || !props.focusChat || lastQuoteFocus.current === props.focusChat.at) return
+    lastQuoteFocus.current = props.focusChat.at
+    const frame = requestAnimationFrame(() => sheetRef.current?.querySelector<HTMLTextAreaElement>('.composer textarea')?.focus({preventScroll:true}))
+    return () => cancelAnimationFrame(frame)
+  }, [mobile, open, props.focusChat])
+
   const lastFocus = useRef(props.focusAnnotation)
   const active = PANEL_TABS.find((t) => t.key === open)
+  const activeLabel=props.localPdfOnly&&open==='outline'?'页面':active?.label
 
   useEffect(() => {
     const mq = window.matchMedia(NARROW_QUERY)
-    const onChange = () => setNarrow(mq.matches)
+    const onChange = () => setNarrow(isMobileShell() || mq.matches)
     onChange()
     mq.addEventListener('change', onChange)
     return () => mq.removeEventListener('change', onChange)
@@ -54,6 +118,7 @@ export function MobileDock(props: Props) {
     }
     if (!props.focusAnnotation || props.focusAnnotation === lastFocus.current) return
     lastFocus.current = props.focusAnnotation
+    setMore(false)
     setOpen('comments')
     // 抽屉有入场动画，等它落定后再滚一次，确保目标卡片真的进入可视区
     const id = props.focusAnnotation.id
@@ -68,25 +133,35 @@ export function MobileDock(props: Props) {
   // 双击自动阅读重点：同上，桌面端只切左侧「阅读重点」
   useEffect(() => {
     if (!narrow) return
-    if (props.focusHighlight) setOpen('key')
+    if (props.focusHighlight) { setMore(false); setOpen('key') }
   }, [props.focusHighlight, narrow])
 
   // 阅读页划词点「提问」：窄屏没有左侧栏，直接从下方展开「问答」
   useEffect(() => {
     if (!narrow) return
-    if (props.focusChat) setOpen('chat')
+    if (props.focusChat) { setMore(false); setOpen('chat') }
   }, [props.focusChat, narrow])
 
   useEffect(() => {
-    if (!open) return
+    if (!open && !more) return
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setOpen(null)
+      if (event.key === 'Escape' && !event.defaultPrevented
+        && !document.querySelector('.settings-page[role=dialog], .settings-modal[role=dialog], .settings-overlay[role=dialog], .settings-dialog[role=dialog]')) {
+        setOpen(null); setMore(false)
+      }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [open])
+  }, [open, more])
 
-  const close = () => setOpen(null)
+  const hideKeyboard = () => {
+    const el = document.activeElement as HTMLElement | null
+    if (el && sheetRef.current?.contains(el) && el.matches('textarea,input,[contenteditable=true]')) el.blur()
+  }
+  const close = () => { hideKeyboard(); setOpen(null); setMore(false) }
+  const selectTab = (key: TabKey) => { if (key !== 'chat') hideKeyboard(); setMore(false); setOpen(key) }
+  const openSettings: PanelProps['onOpenSettings'] = (kind) => { hideKeyboard(); props.onOpenSettings(kind) }
+
 
   const jump = (id: string, page?: number) => {
     props.onJump(id, page)
@@ -99,36 +174,47 @@ export function MobileDock(props: Props) {
   return (
     <>
       <nav className="mobile-dock" aria-label="阅读工具">
-        {PANEL_TABS.map((t) => (
+        {(isMobileShell() ? PANEL_TABS.filter(t => ['chat','outline','comments','key'].includes(t.key)) : PANEL_TABS).map((t) => (
           <button
             key={t.key}
             className="mobile-dock-item"
             data-active={open === t.key}
             aria-pressed={open === t.key}
-            onClick={() => setOpen((value) => (value === t.key ? null : t.key))}
+            onClick={() => open === t.key ? close() : selectTab(t.key)}
           >
             {t.icon}
-            <span>{t.label}</span>
+            <span>{props.localPdfOnly&&t.key==='outline'?'页面':t.label}</span>
           </button>
         ))}
+        {isMobileShell() && <button className="mobile-dock-item" aria-expanded={more} onClick={() => {setOpen(null);setMore(v=>!v)}}><Ellipsis/><span>更多</span></button>}
       </nav>
+      {more && <><button className="mobile-sheet-scrim" aria-label="关闭更多工具" onClick={close}/><section className="mobile-sheet mobile-tool-menu" role="dialog" aria-label="更多阅读工具"><header className="mobile-sheet-head"><h2>更多阅读工具</h2><button className="mobile-sheet-close" onClick={close} aria-label="关闭"><IconClose/></button></header><div className="mobile-extra-tools">{PANEL_TABS.filter(t => !['chat','outline','comments','key'].includes(t.key)).map(t=><button key={t.key} onClick={()=>selectTab(t.key)}>{t.icon}<span>{t.label}</span></button>)}</div></section></>}
 
-      {open !== null && (
+
+      {(open !== null || (mobile && chatMounted)) && (
         <>
-          <button
+          {open !== null && <button
             className="mobile-sheet-scrim"
             aria-label="关闭面板"
             onClick={close}
-          />
+          />}
           <section
+            ref={sheetRef}
             className="mobile-sheet"
-            role="dialog"
-            aria-modal="true"
-            aria-label={active?.label ?? '阅读工具'}
+            data-reader-assistant={assistantOpen || undefined}
+            data-panel={open ?? undefined}
+            data-keyboard-open={viewport.keyboard || undefined}
+            data-sheet-hidden={open === null || undefined}
+            style={sheetStyle}
+            role={open !== null ? 'dialog' : undefined}
+            aria-modal={open !== null ? true : undefined}
+            aria-hidden={open === null || undefined}
+            inert={open === null}
+            aria-label={activeLabel ?? '阅读工具'}
           >
             <header className="mobile-sheet-head">
               <span className="mobile-sheet-grip" aria-hidden />
-              <h2>{active?.label}</h2>
+              <h2>{assistantOpen ? '智能阅读' : activeLabel}</h2>
               <button
                 className="mobile-sheet-close"
                 aria-label="关闭"
@@ -137,8 +223,23 @@ export function MobileDock(props: Props) {
                 <IconClose />
               </button>
             </header>
+            {assistantOpen && <nav className="mobile-assistant-tabs" aria-label="智能阅读功能" role="tablist">
+              {ASSISTANT_TABS.map(key => {
+                const t = PANEL_TABS.find(tab => tab.key === key)!
+                return <button type="button" key={key} role="tab" aria-selected={open === key} onClick={() => selectTab(key)}>
+                  {t.icon}<span>{t.label}</span>
+                </button>
+              })}
+            </nav>}
             <div className="mobile-sheet-body">
-              <PanelBody {...props} onJump={jump} tab={open} />
+              {mobile && (chatMounted || open === 'chat') &&
+                <div className="mobile-chat-slot" hidden={open !== 'chat'} inert={open !== 'chat'}>
+                  <PanelBody {...props} active={props.active !== false && open === 'chat'} onOpenSettings={openSettings} onJump={jump} tab="chat" />
+                </div>}
+              {open !== null && (!mobile || open !== 'chat') && (props.localPdfOnly && open==='outline' ? <>
+                <div className="mobile-local-pages">{Array.from({length:Math.min(props.paper.page_count,pageLimit)},(_,i)=><button key={i} onClick={()=>jump('',i+1)}>{i+1}</button>)}</div>
+                {pageLimit<props.paper.page_count&&<button className="mobile-local-pages-more" onClick={()=>setPageLimit(n=>n+120)}>查看更多页面</button>}
+              </> : <PanelBody {...props} onOpenSettings={openSettings} onJump={jump} tab={open} />)}
             </div>
           </section>
         </>

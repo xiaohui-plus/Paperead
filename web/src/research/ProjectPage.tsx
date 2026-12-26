@@ -16,14 +16,9 @@ import {
   IconEdit,
   IconFileText,
   IconFolder,
-  IconLightbulb,
-  IconList,
   IconPlus,
-  IconSearch,
-  IconTarget,
   IconTrash,
 } from '../components/icons'
-import { open as openDialog } from '@tauri-apps/plugin-dialog'
 import { SettingsDialog } from '../components/SettingsDialog'
 import {
   relativeTime,
@@ -36,10 +31,9 @@ import {
   type SessionSummary,
 } from '../lib/researchApi'
 import type { OpenFileTarget } from '../lib/researchTypes'
-import { isDesktopApp } from '../lib/update'
+import { pickNativeFolder } from '../lib/nativeFolderPicker'
 import { Composer } from './Composer'
-import { REVIEW_EXAMPLES, RESEARCH_EXAMPLES } from './examples'
-import { LocalFolderBrowser } from './LocalFolderBrowser'
+import { WorkspaceWelcome } from './WorkspaceWelcome'
 import { WorkspaceFileTree } from './WorkspaceFileTree'
 import { ProjectFileTree } from './ProjectFileTree'
 import { LocalFilePreview } from './preview/FilePreview'
@@ -92,7 +86,7 @@ interface Props {
   onSelectSession: (sessionId: string | null) => void
   embedded?: boolean
   workspaceRevision?: number
-  onWorkspaceChanged?: () => void
+  onWorkspaceChanged?: (project?: ProjectSummary) => void
   onInitialRenameConsumed?: () => void
 }
 
@@ -157,19 +151,6 @@ function errorText(error: unknown): string {
 }
 
 /** 首屏空状态下的紧凑快捷入口，参考 TRAE 底部那排图标胶囊。 */
-const EMPTY_SHORTCUTS = {
-  research: [
-    { label: '找文献', icon: IconSearch, prompt: RESEARCH_EXAMPLES[0].text },
-    { label: '提问题', icon: IconLightbulb, prompt: RESEARCH_EXAMPLES[1].text },
-    { label: '设计研究', icon: IconTarget, prompt: RESEARCH_EXAMPLES[2].text },
-  ],
-  review: [
-    { label: '列大纲', icon: IconList, prompt: REVIEW_EXAMPLES[0].text },
-    { label: '找证据', icon: IconFileText, prompt: REVIEW_EXAMPLES[1].text },
-    { label: '写初稿', icon: IconEdit, prompt: REVIEW_EXAMPLES[2].text },
-  ],
-} as const
-
 /** 项目页：全局侧栏在此隐藏，左栏为文件 / 会话。 */
 export function ProjectPage({
   projectId,
@@ -233,10 +214,25 @@ export function ProjectPage({
   const [fileScope, setFileScope] = useState<'workspace' | 'library'>('workspace')
   const [workspaceSnapshot, setWorkspaceSnapshot] = useState<WorkspaceSessionSnapshot | null>(null)
   const workspaceChangedRef = useRef(onWorkspaceChanged)
-  const notifyWorkspace = useCallback(() => workspaceChangedRef.current?.(), [])
+  const notifyWorkspace = useCallback((updated?: ProjectSummary) => workspaceChangedRef.current?.(updated), [])
   const revisionRef = useRef(workspaceRevision)
   const renameRequested = useRef(false)
-  const [folderPicker, setFolderPicker] = useState(false)
+  const [pickingWorkspace, setPickingWorkspace] = useState(false)
+  const workspacePickerRequest = useRef(0)
+  const workspacePickerProject = useRef(projectId)
+  const workspacePickerMounted = useRef(true)
+  const autoWorkspacePrompted = useRef('')
+  useEffect(() => {
+    workspacePickerMounted.current = true
+    return () => { workspacePickerMounted.current = false }
+  }, [])
+  useEffect(() => {
+    if (workspacePickerProject.current !== projectId) {
+      workspacePickerProject.current = projectId
+      workspacePickerRequest.current += 1
+      setPickingWorkspace(false)
+    }
+  }, [projectId])
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [activeFolderId, setActiveFolderId] = useState<string | null>(null)
   const [selectedFiles, setSelectedFiles] = useState<string[]>([])
@@ -399,8 +395,9 @@ export function ProjectPage({
 
   // 刚创建的项目先让用户选择工作文件夹，取消则继续用项目默认文件夹。
   useEffect(() => {
-    if (!initialRename || !project || project.rootPath) return
-    setFolderPicker(true)
+    if (!initialRename || !project || project.rootPath || autoWorkspacePrompted.current === project.id) return
+    autoWorkspacePrompted.current = project.id
+    void pickWorkspaceFolder()
   }, [initialRename, project?.id, project?.rootPath])
 
   // agent 写产物不会触发前端刷新；切回「文件」时重新拉一次。
@@ -418,12 +415,18 @@ export function ProjectPage({
     }
   }, [projectId])
 
-  const showPane = useCallback((pane: WorkspaceTab) => {
+  const showPane = useCallback((pane: WorkspaceTab, refreshMetadata = true) => {
     setPaneTabs(prev => prev.includes(pane) ? prev : [...prev, pane])
     setActivePane(pane)
     setTab(pane === 'files' ? 'files' : 'sessions')
-    if (pane === 'files') void refreshArtifacts()
-  }, [refreshArtifacts])
+    if (refreshMetadata && ((pane === 'files' && fileScope === 'library') || pane === 'task' || pane === 'sources')) {
+      void refreshArtifacts()
+    }
+  }, [refreshArtifacts, fileScope])
+
+  useEffect(() => {
+    if (fileScope === 'library') void refreshArtifacts()
+  }, [fileScope, refreshArtifacts])
 
   const collapsePane = () => {
     setActivePane(null)
@@ -606,42 +609,42 @@ export function ProjectPage({
     setRailOpen(false)
   }
 
-  const applyRoot = async (path: string) => {
+  const applyRoot = async (path: string, request: number) => {
+    if (path === project?.rootPath) return
     const updated = await researchApi.setProjectRoot(projectId, path)
+    if (!workspacePickerMounted.current || request !== workspacePickerRequest.current) return
     setProject(updated)
     clearPreview()
     setActiveFolderId(null)
     setFileScope('workspace')
-    showPane('files')
-    notifyWorkspace()
+    showPane('files', false)
+    // The PATCH already returned the new project metadata. No full file or
+    // sidebar history re-fetch is required just to change a directory pointer.
+    notifyWorkspace(updated)
   }
 
-  /** 桌面端用系统文件夹选择器；网页/Android 回退到内置目录浏览器。 */
+  /** 本机浏览器与桌面端都使用操作系统的文件夹选择窗口。 */
   const pickWorkspaceFolder = async () => {
+    if (pickingWorkspace) return
+    const request = ++workspacePickerRequest.current
     setError(null)
-    if (!isDesktopApp()) {
-      setFolderPicker(true)
-      return
-    }
+    setPickingWorkspace(true)
     try {
-      const picked = await openDialog({
-        directory: true,
-        multiple: false,
-        title: '选择工作文件夹',
-      })
-      if (typeof picked === 'string' && picked) {
-        await applyRoot(picked)
+      const picked = await pickNativeFolder(project?.rootPath || '', '选择工作文件夹')
+      if (workspacePickerMounted.current && request === workspacePickerRequest.current && picked) {
+        await applyRoot(picked, request)
       }
     } catch (pickError) {
-      setError(errorText(pickError))
+      if (workspacePickerMounted.current && request === workspacePickerRequest.current) setError(errorText(pickError))
+    } finally {
+      if (workspacePickerMounted.current && request === workspacePickerRequest.current) setPickingWorkspace(false)
     }
   }
 
   const openLocalFile = (entry: FsEntry) => {
     setRailOpen(false)
     const path = normalizePreviewPath(entry.path)
-    const linked = files.find(item => item.kind !== 'folder' && normalizePreviewPath(item.path) === path)
-    openDocument({ id: linked ? 'file:' + linked.id : 'local:' + path, managedId: linked?.id,
+    openDocument({ id: 'local:' + path,
       localPath: path, name: entry.name, path, url: researchApi.projectExplorerFileUrl(projectId, path),
       mime: entry.mime, size: entry.size })
   }
@@ -1025,7 +1028,6 @@ export function ProjectPage({
   }, [paneWidth])
 
   const emptyKind: ProjectKind = project?.kind ?? 'research'
-  const emptyShortcuts = EMPTY_SHORTCUTS[emptyKind]
 
   const treeScopeActions = (event: ReactMouseEvent<HTMLButtonElement>, scope?: 'workspace' | 'library') => {
     event.currentTarget.closest('details')?.removeAttribute('open')
@@ -1034,7 +1036,7 @@ export function ProjectPage({
   }
   const scopeMenu = <>
     <button type="button" onClick={event => treeScopeActions(event, fileScope === 'workspace' ? 'library' : 'workspace')}><IconFolder />{fileScope === 'workspace' ? '项目资料' : '工作目录'}</button>
-    <button type="button" onClick={event => treeScopeActions(event)}><IconFolder />{project?.rootPath ? '更改工作目录' : '打开本地目录'}</button>
+    <button type="button" disabled={pickingWorkspace} onClick={event => treeScopeActions(event)}><IconFolder />{project?.rootPath ? '更改工作目录' : '打开本地目录'}</button>
   </>
   const renderFiles = (compact = false) => (
     <div className="project-file-panel workspace-file-panel">
@@ -1043,7 +1045,7 @@ export function ProjectPage({
           <button type="button" aria-pressed={fileScope === 'library'} onClick={() => setFileScope('library')}>项目资料</button>
           <button type="button" aria-pressed={fileScope === 'workspace'} onClick={() => setFileScope('workspace')}>工作目录</button>
         </div>
-        <button className="workspace-small-button" onClick={() => void pickWorkspaceFolder()} title={project?.rootPath ? '更改本地工作目录' : '打开本地工作目录'}>
+        <button className="workspace-small-button" disabled={pickingWorkspace} onClick={() => void pickWorkspaceFolder()} title={project?.rootPath ? '更改本地工作目录' : '打开本地工作目录'}>
           <IconFolder />{project?.rootPath ? '更改目录' : '打开目录'}
         </button>
       </div>}
@@ -1076,6 +1078,9 @@ export function ProjectPage({
   const renderPreview = () => activePreview ? (
     <div className="workspace-preview-shell">
       <WorkspacePreviewHeader name={activePreview.name} path={activePreview.path} url={activePreview.url} mime={activePreview.mime}
+        projectId={projectId} target={activePreview.artifactId ? { kind: 'artifact', value: activePreview.artifactId }
+          : activePreview.managedId ? { kind: 'item', value: activePreview.managedId }
+          : { kind: 'path', value: activePreview.localPath || activePreview.path }}
         treeOpen={previewTreeOpen} onToggleTree={() => setPreviewTreeOpen(value => !value)} />
       <div className="workspace-preview-with-tree" data-tree-open={previewTreeOpen}>
         <section className="workspace-preview-document">
@@ -1103,10 +1108,22 @@ export function ProjectPage({
     return <WorkspaceEmpty icon={<IconChat />} title="暂无子代理" description="先开始一段研究会话；实际派生出来的子代理会显示在这里。" />
   }
 
+  const projectActions = (
+    <div className={"project-head-actions" + (embedded ? " project-rail-actions" : "")}>
+          <button className="icon-btn" title="项目操作" aria-label="项目操作" aria-expanded={menuOpen} onClick={() => setMenuOpen(open => !open)}>···</button>
+          {menuOpen && <div className="project-menu">
+            <button onClick={() => { setMenuOpen(false); setDraftName(project?.name ?? ''); setRenaming(true) }}>重命名项目</button>
+            <button disabled={pickingWorkspace} onClick={() => { setMenuOpen(false); void pickWorkspaceFolder() }}>设置工作目录</button>
+            <button onClick={() => void archive()}>归档项目</button>
+            <button className="is-danger" onClick={() => void purge()}>删除项目</button>
+          </div>}
+        </div>
+  )
+
   return (
     <div className="project-page" data-embedded={embedded}
       style={{ '--project-rail-width': `${railWidth}px` } as CSSProperties}>
-      <header className="project-head">
+      {!embedded && <header className="project-head">
         {!embedded && <button className="project-back" onClick={back} title="返回"><IconBack />返回</button>}
         {renaming ? (
           <input ref={renameRef} className="project-title-input" value={draftName} maxLength={80}
@@ -1126,16 +1143,19 @@ export function ProjectPage({
           {selectedSession.running && <i className="project-running" />}
           <span className="project-head-title" title={sessionTitle}>{sessionTitle}</span>
         </div>}
-        <div className="project-head-actions">
-          <button className="icon-btn" title="项目操作" aria-label="项目操作" aria-expanded={menuOpen} onClick={() => setMenuOpen(open => !open)}>···</button>
-          {menuOpen && <div className="project-menu">
-            <button onClick={() => { setMenuOpen(false); setDraftName(project?.name ?? ''); setRenaming(true) }}>重命名项目</button>
-            <button onClick={() => { setMenuOpen(false); void pickWorkspaceFolder() }}>设置工作目录</button>
-            <button onClick={() => void archive()}>归档项目</button>
-            <button className="is-danger" onClick={() => void purge()}>删除项目</button>
-          </div>}
-        </div>
-      </header>
+        {projectActions}
+      </header>}
+      {embedded && renaming && <div className="project-rename-backdrop" onClick={() => setRenaming(false)}>
+        <form className="project-rename-dialog" role="dialog" aria-modal="true" aria-label="重命名项目"
+          onClick={event => event.stopPropagation()} onSubmit={event => { event.preventDefault(); void commitName() }}
+          onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); setRenaming(false) } }}>
+          <label htmlFor="embedded-project-name">重命名项目</label>
+          <input id="embedded-project-name" ref={renameRef} className="project-title-input" value={draftName} maxLength={80}
+            onChange={event => setDraftName(event.target.value)} />
+          <div><button type="button" className="btn" onClick={() => setRenaming(false)}>取消</button>
+            <button type="submit" className="btn primary">保存</button></div>
+        </form>
+      </div>}
       {error && <div className="project-error"><span>{error}</span><button aria-label="关闭错误提示" onClick={() => setError(null)}><IconClose /></button></div>}
       <input ref={uploadRef} type="file" multiple hidden onChange={event => { void upload(event.target.files); event.target.value = '' }} />
       <input ref={folderRef} type="file" multiple hidden onChange={event => { void uploadFolder(event.target.files); event.target.value = '' }} />
@@ -1306,7 +1326,7 @@ export function ProjectPage({
           <ProjectWorkspaceDock active={activePane} tabs={paneTabs} previewTabs={previewState.documents} activePreviewId={previewState.activeId} onSelectPreview={selectPreviewDocument} onClosePreview={closePreviewDocument} paneWidth={paneWidth} maximized={paneMaximized}
             onToggle={pane => activePane === pane ? collapsePane() : showPane(pane)}
             onSelect={showPane} onCloseTab={closePaneTab} onCollapse={collapsePane} onNewChat={() => setSideChatRequest(value => value + 1)}
-            onMaximize={() => setPaneMaximized(value => !value)} onWidth={setPaneWidth} renderPanel={renderPane}>
+            onMaximize={() => setPaneMaximized(value => !value)} onWidth={setPaneWidth} renderPanel={renderPane} projectActions={embedded ? projectActions : undefined}>
             {loading ? <div className="project-loading">正在加载项目…</div> : selectedSession ? (
               <SessionView key={selectedSession.id} session={selectedSession} initialText={pendingText}
                 onInitialTextConsumed={() => { setPendingText(null); onInitialTextConsumed?.() }}
@@ -1316,26 +1336,16 @@ export function ProjectPage({
                 onOpenFile={openFileTarget} onOpenSubagent={openSubagent}
                 hideSubagentToggle onWorkspaceSnapshot={setWorkspaceSnapshot} />
             ) : (
-              <div className="project-empty">
-                <header className="project-empty-hero">
-                  <span className="workspace-empty-kicker">{emptyKind === 'review' ? '文献综述工作区' : '研究工作区'}</span>
-                  <h1 className="project-empty-title">{emptyKind === 'review' ? 'Review' : 'Research'}<span className="project-empty-title-tail"> with </span><span className="project-empty-brand">Paperead</span></h1>
-                  <p className="project-empty-sub">{emptyKind === 'review' ? '从综述主题、文献或大纲开始。' : '描述研究问题，或从右侧文件面板添加一份文献。'}</p>
-                </header>
-                <Composer autoFocus variant="home" running={false} kind={emptyKind} projectId={projectId} seed={draftSeed ?? undefined}
+              <WorkspaceWelcome kind={emptyKind} onShortcut={example => setDraftSeed({ key: Date.now(), text: example.text })}>
+                <Composer autoFocus variant="home" running={false} submitting={sending} kind={emptyKind} projectId={projectId} seed={draftSeed ?? undefined}
                   placeholder="Enter 发送 · Shift+Enter 换行" hint={sending ? '正在创建会话…' : undefined}
                   onUploaded={file => appendFiles([file])} onSend={text => void send(text)} onStop={() => undefined}
                   onOpenSettings={() => setSettingsOpen(true)} workspaceName={workspaceLabel || undefined} onPickWorkspace={() => void pickWorkspaceFolder()} />
-                <div className="project-empty-chips">{emptyShortcuts.map(shortcut => {
-                  const Icon = shortcut.icon
-                  return <button key={shortcut.label} type="button" className="project-empty-chip" onClick={() => setDraftSeed({ key: Date.now(), text: shortcut.prompt })}><Icon /><span>{shortcut.label}</span></button>
-                })}</div>
-              </div>
+              </WorkspaceWelcome>
             )}
           </ProjectWorkspaceDock>
         </section>
       </div>
-      <LocalFolderBrowser open={folderPicker} initialPath={project?.rootPath || ''} onClose={() => setFolderPicker(false)} onSelect={applyRoot} />
       <SettingsDialog open={settingsOpen} onClose={() => setSettingsOpen(false)} />
     </div>
   )

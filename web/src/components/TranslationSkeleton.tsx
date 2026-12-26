@@ -8,6 +8,8 @@ interface Props {
   /** 外部引擎阶段文案（如「正在翻译段落 24/120」）；为空时回退到块数 */
   stageText?: string
   statusText?: string
+  detail?: string
+  estimate?: string
   actionLabel?: string
   onAction?: () => void
 }
@@ -31,6 +33,8 @@ export function TranslationSkeleton({
   total,
   stageText = '',
   statusText,
+  detail,
+  estimate,
   actionLabel,
   onAction,
 }: Props) {
@@ -73,6 +77,8 @@ export function TranslationSkeleton({
           {busy && <i className="dual-spinner" />}
           <b className="dual-skeleton-title">{TITLE[phase]}</b>
           <span className="dual-skeleton-meta">{meta}</span>
+          {estimate && <span className="dual-skeleton-estimate">{estimate}</span>}
+          {detail && <details className="translation-status-details"><summary>查看详情</summary><p>{detail}</p></details>}
           {phase === 'idle' && actionLabel && onAction && (
             <button type="button" className="btn" style={{ marginTop: 8, pointerEvents: 'auto' }} onClick={onAction}>{actionLabel}</button>
           )}

@@ -28,13 +28,42 @@ export function producedFiles(turn: ChatTurn): OpenFileTarget[] {
       target.kind === 'artifact'
         ? `artifact:${target.artifactId ?? target.path}`
         : `file:${target.path}`
-    if (seen.has(key)) return
+    if (seen.has(key)) {
+      // 同一文件可能先由 write 创建，随后又作为正式导出件返回。
+      if (target.kind === 'file' && target.deliverable) {
+        const earlier = out.find((file) => file.kind === 'file' && file.path === target.path)
+        if (earlier?.kind === 'file') earlier.deliverable = true
+      }
+      return
+    }
     seen.add(key)
     out.push(target)
   }
   for (const tool of turn.tools) {
     if (tool.status === 'error') continue
     const meta = metaOf(tool)
+    // 导出工具返回实际落盘的 files；旧事件的 meta 只有数量，
+    // 从该工具的结构化结果恢复路径，而不是猜测模型正文中的文件名。
+    if (tool.name === 'export_document' && tool.status === 'done') {
+      let exported: unknown = meta?.deliverables
+      if (!Array.isArray(exported) && tool.result) {
+        try {
+          const result = JSON.parse(tool.result)
+          if (result && !result.error) exported = result.files
+        } catch {
+          // 非 JSON 的旧结果不可安全推断文件路径。
+        }
+      }
+      if (Array.isArray(exported)) {
+        for (const entry of exported) {
+          const path = entry && typeof entry === 'object' ? entry.path : undefined
+          if (typeof path === 'string' && path.trim() && !/^(?:[\\/]|[A-Za-z]:)/.test(path) &&
+              !path.split(/[\\/]/).includes('..')) {
+            push({ kind: 'file', path, deliverable: true })
+          }
+        }
+      }
+    }
     if (!meta) continue
     if (Array.isArray(meta.diffs)) {
       for (const diff of meta.diffs) {

@@ -3,11 +3,15 @@ import { getGuide, makeGuide, waitForGenerated, type Guide } from '../lib/librar
 import { loadModelSettings, readyModel, toPayload } from '../lib/settings'
 import { tourBus } from '../tour/tourBus'
 import { IconCpu } from './icons'
+import type { Paper } from '../types'
+import { canUseBackendPaper, isLocalReadingDocument } from '../lib/localLlm'
+import { hasOffline } from '../lib/offlineStore'
+import { makeLocalGuide, readLocalGuide } from '../lib/localReadingAi'
 
 // Share the in-flight background guide with the guide tab; never start duplicate model calls.
 const guideRequests = new Map<string, Promise<Guide | null>>()
 export function prefetchGuide(paperId: string): Promise<Guide | null> {
-  if (paperId === 'demo') return Promise.resolve(null)
+  if (paperId === 'demo' || isLocalReadingDocument(paperId)) return Promise.resolve(null)
   const pending = guideRequests.get(paperId)
   if (pending) return pending
   const task = (async () => {
@@ -24,6 +28,7 @@ export function prefetchGuide(paperId: string): Promise<Guide | null> {
 
 interface Props {
   paperId: string
+  paper: Paper
   onOpenSettings: () => void
   settingsVersion?: number
 }
@@ -40,7 +45,7 @@ const KIND_LABEL: Record<string, string> = {
   abbr: '缩写',
 }
 
-export function GuidePanel({ paperId, onOpenSettings, settingsVersion = 0 }: Props) {
+export function GuidePanel({ paperId, paper, onOpenSettings, settingsVersion = 0 }: Props) {
   const [guide, setGuide] = useState<Guide | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
@@ -53,6 +58,8 @@ export function GuidePanel({ paperId, onOpenSettings, settingsVersion = 0 }: Pro
     }
   })
   const mountedRef = useRef(true)
+  const paperRef = useRef(paper)
+  paperRef.current = paper
 
   useEffect(() => {
     if (!guide) return
@@ -78,8 +85,25 @@ export function GuidePanel({ paperId, onOpenSettings, settingsVersion = 0 }: Pro
       setError('')
       setNeedsConfig(false)
       try {
-        const g = refresh ? await makeGuide(paperId, toPayload(cfg), true) : await prefetchGuide(paperId)
-        setGuide(g)
+        const remote = await canUseBackendPaper(paperId, await hasOffline(paperId))
+        if (remote) {
+          setGuide(refresh ? await makeGuide(paperId, toPayload(cfg), true) : await prefetchGuide(paperId))
+        } else {
+          const key = 'local:'+paperId
+          let task=guideRequests.get(key)
+          if(!task){
+            task=(async()=>{
+              if(!refresh){
+                const cached=await readLocalGuide(paperId).catch(()=>null)
+                if(cached)return cached
+              }
+              return makeLocalGuide(paperRef.current,{baseUrl:cfg.baseUrl,apiKey:cfg.apiKey,model:cfg.model})
+            })()
+            guideRequests.set(key,task)
+            void task.finally(()=>{if(guideRequests.get(key)===task)guideRequests.delete(key)}).catch(()=>undefined)
+          }
+          setGuide(await task)
+        }
       } catch (e) {
         const msg = e instanceof Error ? e.message : '导读生成失败'
         // 切走再切回来会重复请求，后端以「正在生成中」拒绝；继续等上一次的结果
@@ -109,7 +133,8 @@ export function GuidePanel({ paperId, onOpenSettings, settingsVersion = 0 }: Pro
         return
       }
       try {
-        const cached = await getGuide(paperId)
+        const remote = await canUseBackendPaper(paperId, await hasOffline(paperId))
+        const cached = remote ? await getGuide(paperId) : await readLocalGuide(paperId)
         if (!alive) return
         if (cached) {
           setGuide(cached)

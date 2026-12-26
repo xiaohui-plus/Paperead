@@ -19,6 +19,7 @@ interface Props {
   springOpenFolderId: string | null
   onSelect: (folderId: string | null) => void
   onCreate: (name: string) => Promise<boolean>
+  onCreateLocal?: (name:string)=>Promise<boolean>
   onRename: (folderId: string, name: string) => Promise<boolean>
   onDelete: (folder: Folder) => void
   onDragEnterFolder: (folderId: string) => void
@@ -44,6 +45,7 @@ export function LibraryFolders({
   springOpenFolderId,
   onSelect,
   onCreate,
+  onCreateLocal,
   onRename,
   onDelete,
   onDragEnterFolder,
@@ -53,6 +55,7 @@ export function LibraryFolders({
   onSpringOpen,
 }: Props) {
   const [creating, setCreating] = useState(false)
+  const [creatingLocal,setCreatingLocal] = useState(false)
   const [draft, setDraft] = useState('')
   const [renamingId, setRenamingId] = useState<string | null>(null)
   const [renameDraft, setRenameDraft] = useState('')
@@ -134,7 +137,8 @@ export function LibraryFolders({
     [activeFolderId, clearArm, onSpringOpen],
   )
 
-  const beginCreate = () => {
+  const beginCreate = (local=false) => {
+    setCreatingLocal(local)
     setMenuId(null)
     setMenuPos(null)
     setCreating(true)
@@ -147,7 +151,7 @@ export function LibraryFolders({
       setCreating(false)
       return
     }
-    const ok = await onCreate(name)
+    const ok = await (creatingLocal&&onCreateLocal?onCreateLocal(name):onCreate(name))
     if (ok) {
       setCreating(false)
       setDraft('')
@@ -232,11 +236,12 @@ export function LibraryFolders({
           className="icon-btn"
           title="新建文件夹"
           aria-label="新建文件夹"
-          onClick={beginCreate}
+          onClick={()=>beginCreate()}
           disabled={creating}
         >
           <IconPlus />
         </button>
+        {onCreateLocal&&<button className="icon-btn" style={{width:'auto',padding:'0 3px',fontSize:'10px'}} title="新建本机文件夹（Markdown）" aria-label="新建本机文件夹" onClick={()=>beginCreate(true)} disabled={creating}>本机+</button>}
       </div>
 
       {creating && (
@@ -347,7 +352,7 @@ export function LibraryFolders({
                       }}
                     />
                   ) : (
-                    <span className="folder-name">{folder.name}</span>
+                    <span className="folder-name">{folder.name}{folder.id.startsWith('localfolder-')&&<small title="仅保存在本机"> · 本机</small>}</span>
                   )}
 
                   {renamingId !== folder.id &&

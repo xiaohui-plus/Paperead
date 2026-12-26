@@ -7,6 +7,23 @@ import shutil
 from pathlib import Path
 
 
+def bundled_dependency_root() -> Path | None:
+    """Full installer resources. Explicit override also supports isolated tests.
+
+    The launcher supplies this path itself; a thin install has no such bundle.
+    Do not scan arbitrary user paths or treat a directory as an installed tool.
+    Each tool still checks for its actual executable.
+    """
+    configured = os.environ.get("PAPEREAD_BUNDLED_DEPS", "").strip()
+    if not configured:
+        return None
+    root = Path(configured).expanduser()
+    try:
+        return root.resolve() if (root / "bundle-manifest.json").is_file() else None
+    except OSError:
+        return None
+
+
 def dependency_data_roots() -> list[Path]:
     """The active data directory, then known existing desktop dependency stores.
 
@@ -21,6 +38,9 @@ def dependency_data_roots() -> list[Path]:
     from server.runtime import default_data_dir, DATA_DIR_NAME, LEGACY_DATA_DIR_NAME, is_frozen, load_data_location
 
     roots = [default_data_dir()]
+    bundled = bundled_dependency_root()
+    if bundled is not None:
+        roots.append(bundled)
     configured = env("PAPEREAD_DEPENDENCY_ROOTS", "") or ""
     roots.extend(Path(raw.strip().strip('"')).expanduser() for raw in configured.split(os.pathsep) if raw.strip())
     # Packaged shells pass PAPEREAD_DATA even for their normal library. A real

@@ -27,7 +27,7 @@ interface Props {
     start: StartHandler,
     createProject: CreateProjectHandler,
     openSettings: () => void,
-    workspace: { revision: number; onWorkspaceChanged: () => void },
+    workspace: { revision: number; onWorkspaceChanged: (project?: ProjectSummary) => void },
   ) => ReactNode
 }
 
@@ -141,7 +141,11 @@ export function ResearchShell({
     if (kind === 'research') tourBus.emit('research:opened')
   }, [kind])
 
-  const treeChanged = useCallback(() => {
+  const treeChanged = useCallback((updated?: ProjectSummary) => {
+    if (updated) {
+      setProjects(prev => prev.map(project => project.id === updated.id ? updated : project))
+      return
+    }
     setRefreshVersion(value => value + 1)
     void load({ silent: true })
   }, [load])
@@ -209,7 +213,7 @@ export function ResearchShell({
         const created = await createProject(sessionTitle, rootPath)
         if (!created.project) return
         target = created.project.id
-      } else if (rootPath) {
+      } else if (rootPath && rootPath !== projects.find(item => item.id === target)?.rootPath) {
         // 已有项目换了目录：先落盘根目录，后续会话与 agent 都在这里工作。
         const updated = await researchApi.setProjectRoot(target, rootPath)
         setProjects((prev) =>
@@ -253,7 +257,7 @@ export function ResearchShell({
           />
         }
       />
-      <main className={'library-main research-main' + (activeProjectId ? ' research-project-main' : '')}
+      <main className={'library-main research-main' + (activeProjectId ? ' research-project-main' : ' research-home-main')}
         tabIndex={activeProjectId ? undefined : 0} aria-label={kind === 'research' ? '研究工作区' : '综述工作区'}>
         {children(projects, start, async (name, rootPath) => {
           const result = await createProject(name, rootPath)

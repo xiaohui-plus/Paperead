@@ -1,6 +1,9 @@
 import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react'
 import { createPortal } from 'react-dom'
 import type { Folder, PaperRow } from '../lib/library'
+import { isMobileShell } from '../lib/mobile'
+import { readLocalMarkdown } from '../lib/offlineStore'
+import { isLocalLibraryDocument, isLocalMarkdown } from '../lib/localPdfState'
 import { IconBack, IconChevron, IconFolder, IconMore } from './icons'
 
 interface Props {
@@ -48,7 +51,7 @@ function buildDragGhost(paper: PaperRow): HTMLElement {
   cover.className = 'paper-drag-ghost-cover'
   // 缩略图可能尚未解码，先垫一层「PDF」字样，图片加载完成后自然盖住
   const fallback = document.createElement('span')
-  fallback.textContent = 'PDF'
+  fallback.textContent = isLocalMarkdown(paper.id) ? 'MD' : 'PDF'
   cover.appendChild(fallback)
   if (paper.thumb_url) {
     const img = document.createElement('img')
@@ -213,7 +216,7 @@ export function PaperCard({
         {paper.thumb_url ? (
           <img src={paper.thumb_url} alt="" loading="lazy" />
         ) : (
-          <div className="cover-fallback">PDF</div>
+          <div className="cover-fallback">{isLocalMarkdown(paper.id) ? 'MD' : 'PDF'}</div>
         )}
         {paper.status !== 'ready' && (failed || !hasPdf) && (
           <span className="paper-status" data-status={paper.status}>
@@ -222,16 +225,16 @@ export function PaperCard({
         )}
         {paper.offline && (
           <span className="paper-local-badge">
-            {paper.local_source === 'storyreader' ? '导入' : '已下载'}
+            {isLocalLibraryDocument(paper.id) ? '本机' : paper.local_source === 'storyreader' ? '导入' : '已下载'}
           </span>
         )}
       </div>
 
       <div className="paper-body">
         <h3>{paper.title || paper.filename}</h3>
-        <p className="paper-authors">{paper.authors || '作者未知'}</p>
+        <p className="paper-authors">{isLocalMarkdown(paper.id)?(paper.filename||'本机 Markdown'):paper.authors || '作者未知'}</p>
         <div className="paper-meta">
-          {paper.pages ? `${paper.pages} 页` : '—'}
+          {isLocalMarkdown(paper.id) ? 'Markdown 文档' : paper.pages ? `${paper.pages} 页` : '—'}
           {paper.size ? ` · ${sizeLabel(paper.size)}` : ''}
           {hasTranslation ? ` · ${paper.translated} 段已译` : ''}
           {readPct > 0 && (
@@ -289,6 +292,10 @@ export function PaperCard({
                     {failed ? '重新解析（上次失败）' : '重新解析'}
                   </button>
                 )}
+                {isLocalMarkdown(paper.id)&&<button role="menuitem" onClick={()=>{closeMenu();void readLocalMarkdown(paper.id).then(doc=>{
+              if(!doc){window.alert('本机文件不存在');return}
+              const url=URL.createObjectURL(doc.original),a=document.createElement('a');a.href=url;a.download=doc.filename;a.click();setTimeout(()=>URL.revokeObjectURL(url),1500)
+            }).catch(()=>window.alert('Markdown 下载失败'))}}>下载原始 Markdown</button>}
                 {!paper.offline && onDownloadPdf && (
                   <button
                     role="menuitem"
@@ -299,10 +306,10 @@ export function PaperCard({
                       onDownloadPdf(paper)
                     }}
                   >
-                    {downloading ? '正在下载 PDF…' : '下载 PDF 到本地'}
+                    {downloading ? '正在下载 PDF…' : isMobileShell() ? '保存离线副本' : '下载 PDF 到本地'}
                   </button>
                 )}
-                {!paper.offline && onMoveToFolder && (
+                {onMoveToFolder && (
                   <button
                     role="menuitem"
                     className="paper-menu-next"
@@ -332,8 +339,9 @@ export function PaperCard({
                   </button>
                 </div>
                 <div className="paper-menu-list">
+                  {(isMobileShell()||isLocalMarkdown(paper.id)) && paper.folder_id && <button role="menuitem" className="paper-menu-folder" onClick={()=>{closeMenu();onMoveToFolder?.(paper,null)}}><IconFolder /><span>未归档</span></button>}
                   {folders.length === 0 && (
-                    <p className="paper-menu-empty">还没有文件夹，先在左侧新建</p>
+                    <p className="paper-menu-empty">还没有文件夹，先新建一个</p>
                   )}
                   {folders.map((folder) => {
                     const current = paper.folder_id === folder.id

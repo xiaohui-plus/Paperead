@@ -1,0 +1,31 @@
+/* Local Markdown reading keeps the document primary and never presents PDF-only controls. */
+.markdown-reader { height:100%;min-height:0;display:flex;flex-direction:column;background:#f2f6fb;color:var(--ink,#19283d); }
+.markdown-reader-header {display:flex;align-items:center;gap:7px;padding:8px 12px;background:#fbfdff;border-bottom:1px solid #dbe5ef;flex:0 0 auto;}
+.markdown-reader-header button {border:1px solid #d9e4ee;background:#f4f8fc;border-radius:9px;min-height:34px;padding:5px 10px;white-space:nowrap;cursor:pointer;color:#214b76;}
+.markdown-reader-header button[aria-pressed=true]{background:#dbeaff;border-color:#b3d5fa;}
+.markdown-reader-header button:disabled{opacity:.4;cursor:default;}
+.markdown-reader-heading{min-width:0;flex:1;display:flex;flex-direction:column;gap:2px;}
+.markdown-reader-heading strong{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:14px;}
+.markdown-reader-heading small{font-size:11px;color:#607891;}
+.markdown-reader-meter{height:3px;background:#eaf0f6;flex:none;}
+.markdown-reader-meter i{display:block;height:100%;background:#4d86c8;transition:width .15s;}
+.markdown-reader-body{position:relative;display:flex;min-height:0;flex:1;}
+.markdown-reader-scroll{flex:1;min-width:0;overflow:auto;overscroll-behavior:contain;scroll-behavior:auto;overflow-anchor:none;padding:20px 14px 60px;}
+.markdown-reader-document{max-width:900px;box-sizing:border-box;margin:0 auto;background:white;padding:36px clamp(16px,5vw,60px);border:1px solid #e2eaf2;border-radius:14px;line-height:1.75;overflow-wrap:anywhere;min-height:75vh;}
+.markdown-reader-document .md{font-size:inherit;line-height:inherit;}
+.markdown-reader-document .md :is(h1,h2,h3,h4,h5,h6){scroll-margin-top:15px;line-height:1.35;}
+.markdown-reader-document .md pre,.markdown-reader-document .md-table,.markdown-reader-document .katex-display{max-width:100%;overflow-x:auto;}
+.markdown-reader-source{white-space:pre-wrap;overflow-wrap:anywhere;tab-size:4;margin:0;font:inherit;font-family:monospace;}
+.markdown-reader-outline{width:min(260px,35%);overflow:auto;flex:none;background:#f9fcff;border-right:1px solid #dae5ef;padding:12px;}
+.markdown-reader-outline button{display:block;width:100%;padding:6px;border:0;background:transparent;text-align:left;color:#34577b;overflow-wrap:anywhere;cursor:pointer;}
+.markdown-reader-outline strong{font-size:13px;}
+.markdown-reader-empty{padding:30px;color:#65768c;text-align:center;}
+.markdown-local-image{color:#657389;background:#edf3fa;border-radius:4px;padding:3px 6px;}
+@media(max-width:760px){
+ .markdown-reader-header{flex-wrap:wrap;gap:4px;padding:6px 8px;}
+ .markdown-reader-heading{flex:1 1 calc(100% - 55px);}
+ .markdown-reader-header button{min-height:36px;padding:5px 9px;}
+ .markdown-reader-scroll{padding:12px 8px 30px;}
+ .markdown-reader-document{padding:18px 14px;border-radius:10px;}
+ .markdown-reader-outline{position:absolute;z-index:5;left:0;top:0;bottom:0;width:min(280px,82%);box-shadow:5px 0 20px #233a5730;}
+}

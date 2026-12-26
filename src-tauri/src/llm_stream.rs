@@ -105,6 +105,16 @@ pub async fn llm_stream(
     if request.model.trim().is_empty() {
         return Err("模型名不能为空".into());
     }
+    let key = request.api_key.trim();
+    if key.starts_with("stored:model:") || key.starts_with("env:") {
+        return Err("电脑端密钥引用不能直接用于手机模型。请连接电脑或填写本机 API Key。".into());
+    }
+    let parsed = reqwest::Url::parse(&request.base_url)
+        .map_err(|_| "模型接口地址无效".to_string())?;
+    if !matches!(parsed.scheme(), "http" | "https") || !parsed.username().is_empty()
+        || parsed.password().is_some() {
+        return Err("模型接口地址必须是有效的 HTTP(S) 地址".into());
+    }
     let _guard = CancelGuard {
         cancels: &cancels,
         id: request.id.clone(),
@@ -129,6 +139,8 @@ pub async fn llm_stream(
 
     let client = reqwest::Client::builder()
         .connect_timeout(std::time::Duration::from_secs(20))
+        .read_timeout(std::time::Duration::from_secs(45))
+        .timeout(std::time::Duration::from_secs(180))
         .build()
         .map_err(|error| format!("初始化网络失败：{error}"))?;
 
@@ -157,8 +169,12 @@ pub async fn llm_stream(
 
     if !response.status().is_success() {
         let status = response.status().as_u16();
-        let detail = response.text().await.unwrap_or_default();
-        let message = format!("模型返回 HTTP {status}：{}", detail.trim().chars().take(300).collect::<String>());
+        let message = match status {
+            401 | 403 => "模型认证失败，请检查 API Key、接口地址及权限。".to_string(),
+            402 => "模型账户额度不足，请检查余额。".to_string(),
+            429 => "模型服务限流，请稍后重试。".to_string(),
+            _ => format!("模型请求失败（HTTP {status}），请检查模型配置与网络。"),
+        };
         let _ = on_event.send(LlmEvent::Error {
             message: message.clone(),
         });

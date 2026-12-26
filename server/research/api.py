@@ -13,14 +13,15 @@ import mimetypes
 import re
 import time
 from pathlib import Path
+from urllib.parse import urlsplit
 from typing import Any
 
 from fastapi import APIRouter, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
-from server.research import agent_client, explorer, ppt_templates, templates as review_templates
-from server.research.files import safe_name, save_bytes_in
+from server.research import agent_client, explorer, open_with, ppt_templates, templates as review_templates
+from server.research.files import safe_name, save_bytes_in, resolve_in_root
 from server.research.file_preview import preview_response
 from server.research.store import ResearchStore
 
@@ -87,6 +88,12 @@ class SessionCreateIn(BaseModel):
 
 class SessionPatchIn(BaseModel):
     title: str
+
+
+class OpenWithIn(BaseModel):
+    kind: str = Field(pattern="^(path|item|artifact)$")
+    value: str = Field(min_length=1, max_length=4096)
+    app_id: str = Field(alias="appId", min_length=1, max_length=80)
 
 
 class ExplorerRenameIn(BaseModel):
@@ -242,13 +249,23 @@ def _project(row: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _item(row: dict[str, Any], store: Any = None) -> dict[str, Any]:
+def _display_path(root: Path, relative: str) -> str:
+    """Cheap lexical metadata path; actual operations always resolve physically."""
+    value = Path(relative)
+    if value.is_absolute() or value.drive or ".." in value.parts or ":" in str(value):
+        return ""
+    return str(root / value)
+
+
+def _item(row: dict[str, Any], store: Any = None, *, root: Path | None = None) -> dict[str, Any]:
     try:
         meta = json.loads(row.get("meta") or "{}")
     except Exception:
         meta = {}
     absolute = ""
-    if store is not None:
+    if root is not None:
+        absolute = _display_path(root, str(row.get("path") or ""))
+    elif store is not None:
         try:
             absolute = str(store.item_path(str(row.get("project_id")), row))
         except (LookupError, ValueError, OSError):
@@ -268,13 +285,20 @@ def _item(row: dict[str, Any], store: Any = None) -> dict[str, Any]:
     }
 
 
-def _artifact(row: dict[str, Any], store: Any = None) -> dict[str, Any]:
+def _artifact(row: dict[str, Any], store: Any = None, *, root: Path | None = None, legacy: Path | None = None) -> dict[str, Any]:
     try:
         meta = json.loads(row.get("meta") or "{}")
     except Exception:
         meta = {}
     absolute = ""
-    if store is not None:
+    if root is not None:
+        relative = str(row.get("path") or "")
+        absolute = _display_path(root, relative)
+        if absolute and legacy is not None and legacy != root and not Path(absolute).is_file():
+            old = _display_path(legacy, relative)
+            if old and Path(old).is_file():
+                absolute = old
+    elif store is not None:
         try:
             absolute = str(store.artifact_path(str(row.get("project_id")), row))
         except (LookupError, ValueError, OSError):
@@ -580,6 +604,19 @@ def build_router(
         _local_only(request)
         return {"items": explorer.quick_roots()}
 
+    @router.get("/fs/check")
+    def fs_check(request: Request, path: str = Query(..., max_length=4096)) -> dict[str, Any]:
+        """Validate a recent directory without scanning any children."""
+        _local_only(request)
+        try:
+            from server.research.store import normalize_root
+            normalized = normalize_root(path)
+            if not normalized:
+                raise ValueError("请选择工作文件夹")
+            return {"path": normalized}
+        except ValueError as error:
+            raise HTTPException(status_code=400, detail=str(error)) from error
+
     @router.get("/fs/list")
     def fs_list(
         request: Request, path: str = Query(default="")
@@ -622,24 +659,32 @@ def build_router(
 
     @router.get("/projects/{project_id}/files")
     def list_files(project_id: str) -> dict[str, Any]:
-        if store.get_project(project_id) is None:
-            raise HTTPException(status_code=404, detail="project not found")
-        return {"items": [_item(row, store) for row in store.list_items(project_id)]}
+        try:
+            root = store.workspace_root(project_id)
+        except LookupError as error:
+            raise HTTPException(status_code=404, detail="project not found") from error
+        return {"items": [_item(row, root=root) for row in store.list_items(project_id)]}
 
     @router.get("/projects/{project_id}/explorer")
     def project_explorer(
         request: Request,
         project_id: str,
         path: str = Query(default=""),
+        offset: int = Query(0, ge=0),
+        limit: int = Query(explorer.MAX_ENTRIES, ge=1, le=explorer.MAX_ENTRIES),
+        q: str = Query("", max_length=180),
+        revision: str = Query("", max_length=80),
     ) -> dict[str, Any]:
-        """按真实目录浏览项目工作文件夹，供 Jupyter 式文件面板使用。"""
+        """按需分页读取一层文件元数据，不复制或上传文件内容。"""
         _local_only(request)
         try:
             root = store.workspace_root(project_id)
         except LookupError as error:
             raise HTTPException(status_code=404, detail="project not found") from error
         try:
-            return explorer.list_project(root, path)
+            return explorer.list_project(root, path, offset=offset, limit=limit, q=q, revision=revision)
+        except FileExistsError as error:
+            raise HTTPException(status_code=409, detail=str(error)) from error
         except FileNotFoundError as error:
             raise HTTPException(status_code=404, detail=str(error)) from error
         except NotADirectoryError as error:
@@ -672,6 +717,111 @@ def build_router(
             return converted
         media = mimetypes.guess_type(file_path.name)[0] or "application/octet-stream"
         return FileResponse(str(file_path), media_type=media)
+
+    def _open_with_path(project_id: str, kind: str, value: str) -> Path:
+        # All file references are resolved server-side from the current project,
+        # including historical artifacts and library-backed paper items.
+        try:
+            if kind == "path":
+                if Path(value).is_absolute() or Path(value).drive:
+                    raise ValueError("only relative paths")
+                path = explorer.project_file(store.workspace_root(project_id), value)
+            elif kind == "item":
+                item = store.get_item(value)
+                if item is None or item["project_id"] != project_id:
+                    raise LookupError("file not found")
+                path = store.item_path(project_id, item)
+                if not path.is_file() and item.get("kind") == "paper" and library is not None:
+                    path = library.pdf_path(str(item.get("ref_id") or ""))
+            elif kind == "artifact":
+                row = store.get_artifact(value)
+                if row is None or row["project_id"] != project_id:
+                    raise LookupError("artifact not found")
+                path = resolve_in_root(store.artifacts_root(project_id), str(row.get("path") or ""))
+                if not path.is_file():
+                    path = resolve_in_root(store.legacy_artifacts_root(project_id), str(row.get("path") or ""))
+            else:
+                raise ValueError("unknown file reference")
+            if path is None or not Path(path).is_file():
+                raise FileNotFoundError("file not found")
+            path = Path(path).resolve(strict=True)
+            # Never open a network UNC/device path or alternate data stream.
+            if str(path).startswith(("\\", "//")) or ":" in str(path)[2:]:
+                raise ValueError("not a local file")
+            return path
+        except (LookupError, FileNotFoundError, ValueError, OSError) as error:
+            raise HTTPException(status_code=404, detail="找不到项目内可打开的本地文件") from error
+
+    def _local_open_only(request: Request) -> None:
+        _local_only(request)
+        # Check Host as well as client IP (DNS rebinding protection in source preview).
+        test_request = request.url.hostname == "testserver" and request.client is not None and request.client.host == "testclient"
+        if request.url.hostname not in ("127.0.0.1", "::1", "localhost") and not test_request:
+            raise HTTPException(status_code=403, detail="只能从本机 Paperead 窗口打开文件")
+        origin = request.headers.get("origin")
+        if origin and origin != f"{request.url.scheme}://{request.url.netloc}":
+            # Vite's local dev proxy may rewrite Host, but the browser request was
+            # still same-origin. Only allow loopback origins in that narrow case.
+            try:
+                parsed_origin = urlsplit(origin)
+                local_proxy = (request.headers.get("sec-fetch-site") == "same-origin"
+                    and parsed_origin.scheme in ("http", "https")
+                    and parsed_origin.hostname in ("127.0.0.1", "::1", "localhost")
+                    and not parsed_origin.username and not parsed_origin.password)
+            except ValueError:
+                local_proxy = False
+            if not local_proxy:
+                raise HTTPException(status_code=403, detail="不允许从外部网页启动本地应用")
+
+    @router.post("/fs/pick-folder")
+    def pick_project_folder(request: Request, body: ProjectRootIn) -> dict[str, Any]:
+        """Open a native dialog only from the same-origin local Paperead UI."""
+        from server.research import folder_picker
+
+        _local_open_only(request)
+        # A foreign site cannot set this application-specific action header
+        # without CORS, and Origin/Fetch Metadata also reject cross-origin calls.
+        fetch_site = request.headers.get("sec-fetch-site")
+        if (request.headers.get("x-paperead-local-action") != "pick-folder"
+                or fetch_site not in (None, "same-origin")
+                or (not request.headers.get("origin") and fetch_site != "same-origin")):
+            raise HTTPException(status_code=403, detail="只能从本机 Paperead 窗口选择工作文件夹")
+        if len(body.path) > 4096:
+            raise HTTPException(status_code=400, detail="工作文件夹路径过长")
+        try:
+            picked = folder_picker.pick_folder(body.path)
+        except folder_picker.FolderPickerUnavailable as error:
+            raise HTTPException(status_code=409, detail=str(error)) from error
+        except folder_picker.FolderPickerBusy as error:
+            raise HTTPException(status_code=409, detail=str(error)) from error
+        except folder_picker.FolderPickerError as error:
+            raise HTTPException(status_code=409, detail=str(error)) from error
+        return {"path": picked, "cancelled": picked is None}
+
+    @router.get("/projects/{project_id}/open-with")
+    def list_open_with(
+        request: Request, project_id: str,
+        kind: str = Query(..., pattern="^(path|item|artifact)$"),
+        value: str = Query(..., min_length=1, max_length=4096),
+    ) -> dict[str, Any]:
+        _local_open_only(request)
+        path = _open_with_path(project_id, kind, value)
+        return open_with.list_apps(path)
+
+    @router.post("/projects/{project_id}/open-with")
+    def launch_open_with(request: Request, project_id: str, body: OpenWithIn) -> dict[str, Any]:
+        _local_open_only(request)
+        # Local application launch must come from a same-origin deliberate UI POST.
+        # A cross-origin HTML form or other website cannot trigger this action.
+        if (request.headers.get("x-paperead-local-action") != "open-with"
+                or request.headers.get("sec-fetch-site") == "cross-site"):
+            raise HTTPException(status_code=403, detail="不允许从外部网页启动本地应用")
+        path = _open_with_path(project_id, body.kind, body.value)
+        try:
+            opened = open_with.open_file(path, body.app_id)
+        except (open_with.OpenWithError, OSError) as error:
+            raise HTTPException(status_code=409, detail=str(error)) from error
+        return {"ok": opened, "cancelled": not opened}
 
     @router.patch("/projects/{project_id}/explorer")
     def rename_explorer_item(
@@ -1041,14 +1191,17 @@ def build_router(
 
     @router.get("/projects/{project_id}/artifacts")
     def list_artifacts(project_id: str) -> dict[str, Any]:
-        if store.get_project(project_id) is None:
-            raise HTTPException(status_code=404, detail="project not found")
+        try:
+            root = store.artifacts_root(project_id)
+            legacy = store.legacy_artifacts_root(project_id)
+        except LookupError as error:
+            raise HTTPException(status_code=404, detail="project not found") from error
         return {
             "items": [
-                _artifact(row, store)
+                _artifact(row, root=root, legacy=legacy)
                 for row in store.list_artifacts(project_id)
             ],
-            "root": str(store.artifacts_root(project_id)),
+            "root": str(root),
         }
 
     @router.post("/projects/{project_id}/artifacts/{artifact_id}/copy", status_code=201)

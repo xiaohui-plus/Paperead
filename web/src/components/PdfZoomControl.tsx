@@ -9,6 +9,8 @@ interface Props {
   onChange: (value: number) => void
   /** 无障碍标签：原文 / 译文 / 页面 */
   label: string
+  /** Mobile PDF pane uses one small percentage selector instead of +/- buttons. */
+  compact?: boolean
 }
 
 /** 可选的快速缩放档位（100% 即适配宽度） */
@@ -24,7 +26,7 @@ const clamp = (value: number) =>
  *
  * 每个 PDF 栏各渲染一个实例，左右/原文译文各自独立调整，互不影响。
  */
-export function PdfZoomControl({ value, onChange, label }: Props) {
+export function PdfZoomControl({ value, onChange, label, compact = false }: Props) {
   const [open, setOpen] = useState(false)
   const rootRef = useRef<HTMLDivElement>(null)
   const valueRef = useRef<HTMLButtonElement>(null)
@@ -55,11 +57,12 @@ export function PdfZoomControl({ value, onChange, label }: Props) {
   return (
     <div
       className="pdf-zoom-control"
+      data-compact={compact || undefined}
       ref={rootRef}
       role="group"
       aria-label={`${label}缩放`}
     >
-      <button
+      {!compact && <button
         type="button"
         className="pdf-zoom-step"
         title={`缩小${label}`}
@@ -68,7 +71,7 @@ export function PdfZoomControl({ value, onChange, label }: Props) {
         onClick={() => onChange(clamp(value - 0.1))}
       >
         <IconMinus />
-      </button>
+      </button>}
 
       <button
         type="button"
@@ -87,7 +90,7 @@ export function PdfZoomControl({ value, onChange, label }: Props) {
       </button>
 
       {open && (
-        <ReaderPopover anchor={valueRef} className="pdf-zoom-menu" id={menuId} align="end" role="menu" label={`${label}缩放档位`}>
+        <ReaderPopover anchor={valueRef} className={compact ? "pdf-zoom-menu pdf-zoom-menu-mobile" : "pdf-zoom-menu"} id={menuId} align="end" role="menu" label={`${label}缩放档位`}>
           {PRESETS.map((preset) => {
             const active = Math.abs(value - preset) < 0.001
             return (
@@ -109,7 +112,7 @@ export function PdfZoomControl({ value, onChange, label }: Props) {
         </ReaderPopover>
       )}
 
-      <button
+      {!compact && <button
         type="button"
         className="pdf-zoom-step"
         title={`放大${label}`}
@@ -118,7 +121,7 @@ export function PdfZoomControl({ value, onChange, label }: Props) {
         onClick={() => onChange(clamp(value + 0.1))}
       >
         <IconPlus />
-      </button>
+      </button>}
     </div>
   )
 }

@@ -43,6 +43,18 @@ export interface ProjectListing {
   path: string
   parent: string
   items: FsEntry[]
+  offset?: number
+  total?: number
+  nextOffset?: number | null
+  revision?: string
+}
+
+export interface ProjectExplorerOptions {
+  offset?: number
+  limit?: number
+  q?: string
+  revision?: string
+  signal?: AbortSignal
 }
 
 export interface ProjectFile {
@@ -269,7 +281,29 @@ function json(method: string, body: unknown): RequestInit {
   }
 }
 
+export type LocalOpenTarget = { kind: 'path' | 'item' | 'artifact'; value: string }
+export interface LocalOpenApp { id: string; name: string; recommended: boolean; iconDataUrl?: string }
+export interface LocalOpenOptions {
+  apps: LocalOpenApp[]
+  defaultAvailable: boolean
+  defaultApp?: { name: string; iconDataUrl?: string }
+  pickerAvailable: boolean
+  platform: string
+}
+
 export const researchApi = {
+  listOpenWith(projectId: string, target: LocalOpenTarget): Promise<LocalOpenOptions> {
+    const query = new URLSearchParams(target)
+    return jsonFetch(`/api/research/projects/${encodeURIComponent(projectId)}/open-with?${query}`)
+  },
+  openWith(projectId: string, target: LocalOpenTarget, appId: string): Promise<{ ok: boolean; cancelled: boolean }> {
+    return jsonFetch(`/api/research/projects/${encodeURIComponent(projectId)}/open-with`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Paperead-Local-Action': 'open-with' },
+      body: JSON.stringify({ ...target, appId }),
+    })
+  },
+
   async listProjects(kind: ProjectKind): Promise<ProjectSummary[]> {
     const data = await jsonFetch<{ items: ProjectSummary[] }>(
       `/api/research/projects?kind=${kind}`,
@@ -295,6 +329,17 @@ export const researchApi = {
     )
   },
 
+  pickNativeFolder(path = ''): Promise<{ path: string | null; cancelled: boolean }> {
+    return jsonFetch('/api/research/fs/pick-folder', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Paperead-Local-Action': 'pick-folder',
+      },
+      body: JSON.stringify({ path }),
+    })
+  },
+
   browseFs(path = ''): Promise<FsListing> {
     return jsonFetch<FsListing>(
       `/api/research/fs/list?path=${encodeURIComponent(path)}`,
@@ -306,9 +351,19 @@ export const researchApi = {
     return data.items
   },
 
-  projectExplorer(projectId: string, path = ''): Promise<ProjectListing> {
+  checkFsFolder(path: string): Promise<{ path: string }> {
+    return jsonFetch(`/api/research/fs/check?path=${encodeURIComponent(path)}`)
+  },
+
+  projectExplorer(projectId: string, path = '', options: ProjectExplorerOptions = {}): Promise<ProjectListing> {
+    const query = new URLSearchParams({ path })
+    if (options.offset !== undefined) query.set('offset', String(options.offset))
+    if (options.limit !== undefined) query.set('limit', String(options.limit))
+    if (options.q) query.set('q', options.q)
+    if (options.revision) query.set('revision', options.revision)
     return jsonFetch<ProjectListing>(
-      `/api/research/projects/${projectId}/explorer?path=${encodeURIComponent(path)}`,
+      `/api/research/projects/${projectId}/explorer?${query}`,
+      { signal: options.signal },
     )
   },
 

@@ -136,8 +136,13 @@ def find_pandoc() -> str | None:
         downloaded = None
     if downloaded is not None:
         return str(downloaded)
-    from server.dependency_paths import find_system_executable, reused_dependency_file
+    from server.dependency_paths import bundled_dependency_root, find_system_executable, reused_dependency_file
 
+    bundled = bundled_dependency_root()
+    if bundled is not None:
+        candidate = bundled / "tools" / "pandoc" / "pandoc.exe"
+        if candidate.is_file():
+            return str(candidate)
     found = find_system_executable("pandoc") or find_system_executable("pandoc.exe")
     if found:
         return found
@@ -368,7 +373,13 @@ def _wrap_document(
     nocite: bool = False,
 ) -> str:
     if style == "ctexart":
-        document_class = r"\documentclass[UTF8,a4paper,12pt]{ctexart}"
+        # The full installer includes Fandol fonts so Chinese report export
+        # remains usable even on a fresh Western-language Windows system.
+        from server.dependency_paths import bundled_dependency_root
+        if bundled_dependency_root() is not None:
+            document_class = r"\documentclass[UTF8,a4paper,12pt,fontset=fandol]{ctexart}"
+        else:
+            document_class = r"\documentclass[UTF8,a4paper,12pt]{ctexart}"
         layout = CTEX_LAYOUT
     else:
         document_class = r"\documentclass[a4paper,11pt]{article}"

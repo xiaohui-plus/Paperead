@@ -1,9 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
-import { open as openDialog } from '@tauri-apps/plugin-dialog'
 import { IconCheck, IconChevron, IconFolder } from '../components/icons'
 import { researchApi } from '../lib/researchApi'
-import { isDesktopApp } from '../lib/update'
-import { LocalFolderBrowser } from './LocalFolderBrowser'
+import { pickNativeFolder } from '../lib/nativeFolderPicker'
 
 /** 最近打开过的工作文件夹；会被设置备份一起同步到数据目录。 */
 const RECENT_KEY = 'paperead.workspace.recent'
@@ -69,7 +67,9 @@ export function WorkspacePicker({
 }: Props) {
   const [open, setOpen] = useState(false)
   const [recent, setRecent] = useState<string[]>(loadRecent)
-  const [browserOpen, setBrowserOpen] = useState(false)
+  const [pickingFolder, setPickingFolder] = useState(false)
+  const pickerRequest = useRef(0)
+  useEffect(() => () => { pickerRequest.current += 1 }, [])
   const [error, setError] = useState<string | null>(null)
   const rootRef = useRef<HTMLDivElement | null>(null)
 
@@ -99,33 +99,30 @@ export function WorkspacePicker({
   }
 
   const pickNewFolder = async () => {
+    if (pickingFolder) return
+    const request = ++pickerRequest.current
     setError(null)
-    if (!isDesktopApp()) {
-      setOpen(false)
-      setBrowserOpen(true)
-      return
-    }
+    setPickingFolder(true)
     try {
-      const picked = await openDialog({
-        directory: true,
-        multiple: false,
-        title: '选择工作文件夹',
-      })
-      if (typeof picked === 'string' && picked) {
-        choose(picked)
-      } else {
-        setOpen(false)
-      }
+      const picked = await pickNativeFolder(effective, '选择工作文件夹')
+      if (request !== pickerRequest.current) return
+      if (picked) choose(picked)
+      else setOpen(false)
     } catch (pickError) {
-      setError(errorText(pickError))
+      if (request === pickerRequest.current) {
+        setError(errorText(pickError))
+        setOpen(true)
+      }
+    } finally {
+      if (request === pickerRequest.current) setPickingFolder(false)
     }
   }
 
   const pickRecent = async (path: string) => {
     try {
       // 目录可能已被移动或删除，先确认还能读再选。
-      await researchApi.browseFs(path)
-      choose(path)
+      const verified = await researchApi.checkFsFolder(path)
+      choose(verified.path)
     } catch (pickError) {
       setError(errorText(pickError))
       setRecent((prev) => {
@@ -145,7 +142,7 @@ export function WorkspacePicker({
       <button
         type="button"
         className="workspace-picker-button"
-        disabled={disabled}
+        disabled={disabled || pickingFolder}
         aria-haspopup="menu"
         aria-expanded={open}
         title={effective || projectName || '使用项目自己的文件夹'}
@@ -172,6 +169,7 @@ export function WorkspacePicker({
                     type="button"
                     role="menuitem"
                     className="workspace-item"
+                    disabled={pickingFolder}
                     onClick={() => void pickRecent(path)}
                   >
                     <IconFolder />
@@ -189,13 +187,14 @@ export function WorkspacePicker({
           {error && <p className="workspace-menu-error">{error}</p>}
 
           <div className="workspace-menu-foot">
-            <button type="button" onClick={() => void pickNewFolder()}>
-              打开新文件夹…
+            <button type="button" disabled={pickingFolder} onClick={() => void pickNewFolder()}>
+              {pickingFolder ? '正在打开系统窗口…' : '打开新文件夹…'}
             </button>
             {value && (
               <button
                 type="button"
                 className="workspace-menu-reset"
+                disabled={pickingFolder}
                 onClick={() => {
                   setError(null)
                   setOpen(false)
@@ -209,16 +208,7 @@ export function WorkspacePicker({
         </div>
       )}
 
-      <LocalFolderBrowser
-        open={browserOpen}
-        title="选择工作文件夹"
-        initialPath={effective}
-        onClose={() => setBrowserOpen(false)}
-        onSelect={(path) => {
-          setBrowserOpen(false)
-          choose(path)
-        }}
-      />
+
     </div>
   )
 }

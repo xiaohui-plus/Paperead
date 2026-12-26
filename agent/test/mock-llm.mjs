@@ -272,6 +272,10 @@ const server = createServer(async (req, res) => {
 
   if (info.kind === 'title') return streamText(res, 'DSH 接入回归')
   if (info.kind === 'compaction') return streamText(res, '压缩摘要：早期对话已折叠。')
+  if (info.kind === 'main' && allText(body).includes('ZOTERO_TOOL_REGRESSION')) {
+    return streamToolCall(res, 'call_zotero', 'zotero_search',
+      { query: 'immune HCC', collection: 'COLL0001', limit: 5 }, 'Zotero 工具回归')
+  }
   if (info.kind === 'main-followup') return streamText(res, '完成：计划已更新，echo=pong。')
   if (info.kind === 'main' && TEXT_ONLY) return streamText(res, '代理收尾验证：这是一段普通回答。')
   return streamMain(res, info)

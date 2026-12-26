@@ -100,6 +100,23 @@ export function Sidebar({
     }
   }
 
+  if (mobile) return (
+    <>
+      <aside className="mobile-library-nav" aria-label="移动端导航">
+        <div className="mobile-nav-brand"><BrandMark /><b>Paperead</b></div>
+        <nav>
+          {NAV.filter(item => item.key !== 'research' && item.key !== 'review').map(item => {
+            const Icon = item.icon
+            return <button key={item.key} type="button" aria-current={active === item.key ? 'page' : undefined}
+              data-active={active === item.key} onClick={() => onNav(item.key)}><Icon /><span>{item.key === 'library' ? '文献' : item.key === 'notes' ? '笔记' : '检索'}</span></button>
+          })}
+          <button type="button" onClick={onSettings}><IconSettings /><span>设置</span></button>
+          {updateVisible && <button type="button" disabled={updateBusy} onClick={installPrepared}><IconUpdate /><span>更新</span></button>}
+        </nav>
+      </aside>
+    </>
+  )
+
   return (
     <aside className="library-side" data-collapsed={collapsed}>
       <div className="library-brand">

@@ -102,12 +102,22 @@ impl AgentSidecar {
             .unwrap_or_else(|| agent_dir.display().to_string());
         let path_sep = if cfg!(windows) { ";" } else { ":" };
         let inherited_path = std::env::var("PATH").unwrap_or_default();
-        let shell_path = if inherited_path.is_empty() {
+        let mut shell_path = if inherited_path.is_empty() {
             node_dir
         } else {
             format!("{}{}{}", node_dir, path_sep, inherited_path)
         };
-        let python = detect_python();
+        let mut python = detect_python();
+        // Research agents can use the shipped interpreter if the user has no
+        // system Python. Scope PATH to this child process, never the host.
+        if python.is_none() {
+            if let Some(executable) = bundled_python(&agent_dir) {
+                if let Some(directory) = executable.parent() {
+                    shell_path = format!("{}{}{}", directory.display(), path_sep, shell_path);
+                }
+                python = Some(executable.display().to_string());
+            }
+        }
 
         let mut command = Command::new(&node);
         command
@@ -285,6 +295,21 @@ fn detect_python() -> Option<String> {
 ///
 /// 安装包不再内置约 86 MB 的 node.exe（会顶破 Gitee 100 MB 附件上限），
 /// agent 与公式引擎共用首启后台下载的同一份运行时。
+fn bundled_python(agent_dir: &Path) -> Option<PathBuf> {
+    let deps = agent_dir.parent()?.join("offline-dependencies");
+    if !deps.join("bundle-manifest.json").is_file() {
+        return None;
+    }
+    let entries = fs::read_dir(deps.join("engines").join("babeldoc")).ok()?;
+    for entry in entries.flatten() {
+        let candidate = entry.path().join("python").join("python.exe");
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
 fn find_node(agent_dir: &Path, data_dir: &Path) -> Option<PathBuf> {
     if let Some(value) = paths::var("PAPEREAD_NODE") {
         let path = PathBuf::from(value);
@@ -295,6 +320,21 @@ fn find_node(agent_dir: &Path, data_dir: &Path) -> Option<PathBuf> {
     let bundled = agent_dir.join("node.exe");
     if bundled.is_file() {
         return Some(bundled);
+    }
+    // Full installer ships Node with the other independent tool resources.
+    if let Some(resource_dir) = agent_dir.parent() {
+        let deps = resource_dir.join("offline-dependencies");
+        if deps.join("bundle-manifest.json").is_file() {
+            let root = deps.join("engines").join("node");
+            if let Ok(entries) = fs::read_dir(root) {
+                for entry in entries.flatten() {
+                    let candidate = entry.path().join("node.exe");
+                    if candidate.is_file() {
+                        return Some(candidate);
+                    }
+                }
+            }
+        }
     }
     let root = data_dir.join("engines").join("node");
     if let Ok(entries) = fs::read_dir(&root) {

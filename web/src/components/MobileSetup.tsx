@@ -57,9 +57,9 @@ export function MobileSetupScreen() {
         </div>
 
         <div className="mobile-setup-intro">
-          <h1>把电脑上的文献放到手机</h1>
+          <h1>你的随身文献库</h1>
           <p>
-            电脑导出一个同步包，手机选文件导入即可。不需要同一 Wi-Fi，也不用配置服务器。
+            可以直接导入本机 PDF，离线阅读和手写标注。也可以从电脑同步已有文献。
           </p>
         </div>
 
@@ -94,7 +94,7 @@ export function MobileSetupScreen() {
             window.location.reload()
           }}
         >
-          先跳过，直接使用离线文献库
+          进入本机文献库
         </button>
 
         <details className="mobile-setup-manual">

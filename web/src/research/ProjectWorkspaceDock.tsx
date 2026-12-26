@@ -38,11 +38,12 @@ interface Props {
   onWidth: (width: number) => void
   renderPanel: (tab: WorkspaceTab) => ReactNode
   children: ReactNode
+  projectActions?: ReactNode
 }
 
 export function ProjectWorkspaceDock({
   active, tabs, previewTitle, previewTabs, activePreviewId, onSelectPreview, onClosePreview, onNewChat, sideChatTitle, paneWidth, maximized, onToggle, onSelect, onCloseTab,
-  onCollapse, onMaximize, onWidth, renderPanel, children,
+  onCollapse, onMaximize, onWidth, renderPanel, children, projectActions,
 }: Props) {
   const paneId = useId()
   // The split pair excludes the project navigation and the slim tool rail.
@@ -236,6 +237,7 @@ export function ProjectWorkspaceDock({
             aria-expanded={active === tab} aria-controls={paneId} data-active={active === tab}
             onClick={() => onToggle(tab)}><Icon /></button>
         })}
+        {projectActions}
       </nav>
     </div>
   )

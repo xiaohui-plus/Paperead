@@ -1,5 +1,8 @@
 import { useEffect, useMemo, useRef, useState, type ComponentType, type ReactNode } from 'react'
 import { Markdown } from './Markdown'
+import './notes-import.css'
+import { isMobileShell } from '../lib/mobile'
+import { hasOffline, importLocalPdf, importLocalMarkdown } from '../lib/offlineStore'
 import { SettingsDialog } from './SettingsDialog'
 import { Sidebar, type NavKey } from './Sidebar'
 import {
@@ -40,6 +43,8 @@ import {
   fetchDescriptions,
   fetchFieldNotes,
   fetchOnlineNote,
+  fetchNotePdf,
+  noteDocumentFilename,
   fetchOverview,
   getNote,
   importNotePaper,
@@ -323,7 +328,36 @@ export function NotesPage({ onNav, onOpenPaper }: Props) {
   const [loading, setLoading] = useState(false)
   const [detail, setDetail] = useState<NoteDetail | null>(null)
   const [detailLoading, setDetailLoading] = useState(false)
-  const [paperBusy, setPaperBusy] = useState(false)
+  const mobile = isMobileShell()
+  const [documentBusy, setDocumentBusy] = useState<'pdf' | 'md' | null>(null)
+  const importLock = useRef(false)
+  const [localLinks, setLocalLinks] = useState<{ noteId: string; pdf?: string; md?: string } | null>(null)
+  const [importStatus, setImportStatus] = useState<{ noteId: string; text: string; kind: 'busy' | 'ok' | 'err' } | null>(null)
+  const noteId = detail?.id || ''
+  useEffect(() => {
+    if (!noteId) return
+    let disposed = false
+    void (async () => {
+      const result: { noteId: string; pdf?: string; md?: string } = { noteId }
+      for (const type of ['pdf', 'md'] as const) {
+        let id = ''
+        try { id = localStorage.getItem('paperead.note-document.' + type + '.' + noteId) || '' } catch { /* access may be restricted */ }
+        if (id && await hasOffline(id)) result[type] = id
+      }
+      if (!disposed) setLocalLinks(result)
+    })()
+    return () => { disposed = true }
+  }, [noteId])
+
+  const rememberLocal = (id: string, type: 'pdf' | 'md', documentId: string) => {
+    try { localStorage.setItem('paperead.note-document.' + type + '.' + id, documentId) } catch { /* the document is still in IndexedDB */ }
+    setLocalLinks(prev => ({ ...(prev?.noteId === id ? prev : { noteId: id }), [type]: documentId }))
+  }
+  const localPdfId = localLinks?.noteId === noteId ? localLinks.pdf : undefined
+  const localMarkdownId = localLinks?.noteId === noteId ? localLinks.md : undefined
+  const paperId = mobile ? localPdfId : detail?.paper_id
+  const localLinksChecking = Boolean(noteId && localLinks?.noteId !== noteId)
+  const visibleImportStatus = importStatus?.noteId === noteId ? importStatus : null
   const [settingsOpen, setSettingsOpen] = useState(false)
   // 窄屏下左右两栏折叠为抽屉，仍可展开切换领域/会议。
   const [navOpen, setNavOpen] = useState(false)
@@ -618,19 +652,64 @@ export function NotesPage({ onNav, onOpenPaper }: Props) {
   }
 
   const doImportPaper = async () => {
-    if (!detail) return
-    setPaperBusy(true)
+    if (!detail?.id || detailLoading || importLock.current) return
+    const id = detail.id
+    importLock.current = true
+    setDocumentBusy('pdf')
+    setImportStatus({ noteId: id, kind: 'busy', text: '正在获取论文 PDF，可能需要一些时间…' })
     try {
-      const result = await importNotePaper(detail.id)
-      setDetail({ ...detail, paper_id: result.paper.id })
-      notify(
-        result.created ? '论文已下载并加入文献库，正在后台解析' : '这篇论文已在文献库中，已直接关联',
-      )
+      if (mobile) {
+        const pdf = await fetchNotePdf(id)
+        setImportStatus({ noteId: id, kind: 'busy', text: '正在验证 PDF 并保存到本机文献库…' })
+        const item = await importLocalPdf(new File([pdf], noteDocumentFilename(detail.title, 'pdf'), { type: 'application/pdf' }))
+        rememberLocal(id, 'pdf', item.id)
+        setImportStatus({ noteId: id, kind: 'ok', text: 'PDF 已保存到本机文献库，可离线阅读。' })
+      } else {
+        const result = await importNotePaper(id)
+        if (!result.paper?.id) throw new Error('服务器未返回入库后的论文编号，请重试')
+        setDetail(prev => prev?.id === id ? { ...prev, paper_id: result.paper.id } : prev)
+        setImportStatus({ noteId: id, kind: 'ok', text: result.created
+          ? 'PDF 已加入文献库，正在后台解析，可立即打开原文。'
+          : '这篇论文已在文献库中，已直接关联。' })
+      }
     } catch (error) {
-      notify(errorText(error), 'err')
+      setImportStatus({ noteId: id, kind: 'err', text: 'PDF 导入失败：' + errorText(error) })
     } finally {
-      setPaperBusy(false)
+      importLock.current = false
+      setDocumentBusy(null)
     }
+  }
+
+  const doImportMarkdown = async () => {
+    if (!detail?.id || detailLoading || importLock.current) return
+    const id = detail.id
+    importLock.current = true
+    setDocumentBusy('md')
+    setImportStatus({ noteId: id, kind: 'busy', text: '正在保存当前笔记 Markdown…' })
+    try {
+      const body = blocksToMarkdown(detail.blocks)
+      if (!body.trim()) throw new Error('笔记正文为空')
+      const raw = /^#\s/.test(body.trimStart()) ? body : `# ${detail.title}\n\n${body}`
+      const item = await importLocalMarkdown(new File([raw], noteDocumentFilename(detail.title, 'md'), { type: 'text/markdown' }))
+      rememberLocal(id, 'md', item.id)
+      setImportStatus({ noteId: id, kind: 'ok', text: 'Markdown 笔记已保存到本机文献库，可直接阅读。' })
+    } catch (error) {
+      setImportStatus({ noteId: id, kind: 'err', text: 'Markdown 导入失败：' + errorText(error) })
+    } finally {
+      importLock.current = false
+      setDocumentBusy(null)
+    }
+  }
+
+  const openImported = async (id: string, type: 'pdf' | 'md') => {
+    if (!detail?.id) return
+    if ((mobile || type === 'md') && !await hasOffline(id)) {
+      setLocalLinks(prev => prev?.noteId === detail.id ? { ...prev, [type]: undefined } : prev)
+      setImportStatus({ noteId: detail.id, kind: 'err', text: '文献已从本机删除，请重新导入。' })
+      return
+    }
+    if (onOpenPaper) onOpenPaper(id)
+    else onNav('library')
   }
 
   const activeCard = useMemo(
@@ -738,7 +817,6 @@ export function NotesPage({ onNav, onOpenPaper }: Props) {
         active="notes"
         onNav={onNav}
         onSettings={() => setSettingsOpen(true)}
-        folderSection={<></>}
       />
 
       <main className="library-main">
@@ -755,26 +833,29 @@ export function NotesPage({ onNav, onOpenPaper }: Props) {
                 <span className="notes-source">
                   {detail.conference || '未标注会议'} · {detail.field}
                 </span>
-                {detail.paper_id ? (
-                  <button
-                    className="notes-icon-btn"
-                    title="打开论文"
-                    onClick={() => onOpenPaper?.(detail.paper_id as string)}
-                  >
-                    <IconBook />
-                  </button>
-                ) : (
-                  <button
-                    className="notes-icon-btn"
-                    title="导入 PDF 到文献库"
-                    disabled={paperBusy}
-                    onClick={() => void doImportPaper()}
-                  >
-                    <IconPdf />
-                  </button>
-                )}
               </div>
             </header>
+            <div className="note-import-panel" aria-label="导入当前论文或笔记">
+              <div className="note-import-actions">
+                <button type="button" className="note-import-button" data-note-import="pdf"
+                  disabled={!noteId || detailLoading || Boolean(documentBusy) || (mobile && localLinksChecking)}
+                  onClick={() => paperId ? void openImported(paperId, 'pdf') : void doImportPaper()}>
+                  {documentBusy === 'pdf' ? <IconLoader className="notes-spin" /> : paperId ? <IconBook /> : <IconPdf />}
+                  <span>{documentBusy === 'pdf' ? '正在导入 PDF…' : paperId ? '打开 PDF' : '导入 PDF 到文献库'}</span>
+                </button>
+                <button type="button" className="note-import-button secondary" data-note-import="md"
+                  disabled={!noteId || detailLoading || Boolean(documentBusy) || localLinksChecking || !detail.blocks.length}
+                  onClick={() => localMarkdownId ? void openImported(localMarkdownId, 'md') : void doImportMarkdown()}>
+                  {documentBusy === 'md' ? <IconLoader className="notes-spin" /> : <IconFileText />}
+                  <span>{documentBusy === 'md' ? '正在导入 Markdown…' : localMarkdownId ? '打开 Markdown' : '导入 Markdown'}</span>
+                </button>
+              </div>
+              {visibleImportStatus && <div className="note-import-status" data-kind={visibleImportStatus.kind}
+                role={visibleImportStatus.kind === 'err' ? 'alert' : 'status'} aria-live="polite">
+                <span>{visibleImportStatus.text}</span>
+                {visibleImportStatus.kind === 'ok' && <button type="button" className="note-import-library" onClick={() => onNav('library')}>查看文献库</button>}
+              </div>}
+            </div>
             <p className="notes-license">
               内容来源 {detail.origin || 'paper-notes'}，许可 {detail.license || 'CC BY-NC-SA 4.0'}
             </p>

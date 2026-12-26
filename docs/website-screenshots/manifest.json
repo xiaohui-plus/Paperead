@@ -1,0 +1,93 @@
+[
+  {
+    "file": "research-workspace.webp",
+    "alt": "Research workspace: conversation, document preview and file tree",
+    "width": 1800,
+    "height": 923,
+    "bytes": 181080,
+    "role": "hero",
+    "source": "../preview-research-workspace.png"
+  },
+  {
+    "file": "research-home.webp",
+    "alt": "Research home with project navigation and prompts",
+    "width": 1800,
+    "height": 906,
+    "bytes": 157340,
+    "role": "feature",
+    "source": "../preview-research.png"
+  },
+  {
+    "file": "smart-reader.webp",
+    "alt": "PDF reading with AI questions and floating pen tools",
+    "width": 1800,
+    "height": 915,
+    "bytes": 332248,
+    "role": "hero",
+    "source": "../preview-pdf.png"
+  },
+  {
+    "file": "bilingual-reading.webp",
+    "alt": "Reflowed bilingual reading with AI summary",
+    "width": 1800,
+    "height": 913,
+    "bytes": 258434,
+    "role": "feature",
+    "source": "../preview-reading.png"
+  },
+  {
+    "file": "reading-highlights.webp",
+    "alt": "Bilingual highlights and linked reading key points",
+    "width": 1800,
+    "height": 878,
+    "bytes": 269490,
+    "role": "feature",
+    "source": "../preview-reading-highlights.png"
+  },
+  {
+    "file": "selection-translation.webp",
+    "alt": "Selected text and floating translation panel",
+    "width": 936,
+    "height": 701,
+    "bytes": 207100,
+    "role": "detail",
+    "source": "../preview-translation-selection.png"
+  },
+  {
+    "file": "annotations.webp",
+    "alt": "PDF annotations with leader line and floating translation",
+    "width": 1226,
+    "height": 700,
+    "bytes": 215304,
+    "role": "detail",
+    "source": "../preview-annotations.png"
+  },
+  {
+    "file": "library.webp",
+    "alt": "Library with PDF covers and reading progress",
+    "width": 1800,
+    "height": 910,
+    "bytes": 80080,
+    "role": "feature",
+    "source": "../preview-library.png"
+  },
+  {
+    "file": "notes-square.webp",
+    "alt": "Notes square with conference topics and bilingual previews",
+    "width": 1800,
+    "height": 925,
+    "bytes": 236952,
+    "role": "feature",
+    "source": "../preview-notes-square.png"
+  },
+  {
+    "file": "note-detail.webp",
+    "alt": "Bilingual note detail with source and license attribution",
+    "width": 1800,
+    "height": 924,
+    "bytes": 158122,
+    "role": "detail",
+    "source": "../preview-note-detail.png",
+    "rights_note": "The screenshot retains the original paper-notes attribution and CC BY-NC-SA 4.0 notice; confirm permitted use before commercial publication."
+  }
+]

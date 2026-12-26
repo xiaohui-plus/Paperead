@@ -140,10 +140,12 @@ export function Markdown({
   text,
   breaks = true,
   fileMention,
+  localDocument = false,
 }: {
   text: string
   breaks?: boolean
   fileMention?: FileMentionController
+  localDocument?: boolean
 }) {
   const remarkPlugins = breaks
     ? [remarkGfm, remarkMath, remarkBreaks]
@@ -185,6 +187,10 @@ export function Markdown({
             void node
             return <a {...props} target="_blank" rel="noreferrer" />
           },
+          ...(localDocument ? { img: ({node,src,alt}:any) => {
+            void node
+            return <span className="markdown-local-image">[图片：{alt || src || '未命名'}] {typeof src === 'string' && /^https?:\/\//i.test(src) ? <a href={src} target="_blank" rel="noreferrer">打开图片</a> : <small>未导入原始附件</small>}</span>
+          } } : {}),
           table: ({ node, ...props }) => {
             void node
             return (

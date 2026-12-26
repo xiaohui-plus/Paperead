@@ -9,13 +9,14 @@ import './styles.css'
 import './research/research.css'
 import './reader-toolbar.css'
 import './reader-control-dock.css'
+import './mobile-edition.css'
 import { migrateLegacyStorage } from './lib/storage'
 import { syncVisionConfig } from './lib/settings'
 import { syncResearchModel } from './lib/researchModel'
 import { syncScholarConfig } from './lib/scholarConfig'
 import { autoCheckUpdate, isAndroidApp, isDesktopApp } from './lib/update'
 import { startUpdateCenter } from './lib/updateCenter'
-import { hasMobileServer, installMobileFetch, isMobileShell } from './lib/mobile'
+import { hasMobileServer, installMobileFetch, isMobileShell, isNativeMobileShell } from './lib/mobile'
 import {
   pullModelSettings,
   restoreAppSettings,
@@ -43,7 +44,7 @@ if (mobile) {
 // 安卓壳把相对 /api 请求转到用户配置的服务器，并附带访问口令
 installMobileFetch()
 
-if (mobile && hasMobileServer()) {
+if (isNativeMobileShell() && hasMobileServer()) {
   // 连上电脑后自动同步模型配置；有变化就刷新一次，让组件读到新的服务商/密钥
   void pullModelSettings().then((changed) => {
     if (changed) window.location.reload()
@@ -58,10 +59,12 @@ async function boot() {
   if (!mobile) {
     // 端口变化会让 localStorage 换命名空间；先补回数据目录里的整份设置
     await restoreAppSettings()
-    await restoreModelSettings()
     startAppSettingsBackup()
   }
-  if (!mobile || hasMobileServer()) {
+  // A phone/tablet browser is still backed by same-origin Paperead, not the
+  // native Rust socket. Restore its server model references just like desktop.
+  if (!isNativeMobileShell()) await restoreModelSettings()
+  if (!isNativeMobileShell() || hasMobileServer()) {
     // 解析阶段识别公式需要识图模型配置；启动时先同步一次，避免要先打开设置页
     void syncVisionConfig()
     // 文献检索（Semantic Scholar / CORE）的 API Key 存在浏览器里，启动时同步给服务
@@ -84,13 +87,13 @@ async function boot() {
         {/* 首次启动先补齐运行依赖，四项就绪后才挂载主界面；之后有安装记录直接进入。 */}
         <DependencyGate enabled={!mobile}>
           <App />
-          <StorageRelocationWatcher />
-          {isDesktopApp() && (
+          {!mobile && <StorageRelocationWatcher />}
+          {!mobile && isDesktopApp() && (
             <Suspense fallback={null}>
               <TourRoot />
             </Suspense>
           )}
-          {isDesktopApp() && (
+          {!mobile && isDesktopApp() && (
             <Suspense fallback={null}>
               <ExtensionOnboarding />
             </Suspense>

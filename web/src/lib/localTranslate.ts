@@ -44,7 +44,9 @@ async function pool<T>(
       await worker(items[index])
     }
   })
-  await Promise.all(runners)
+  const results = await Promise.allSettled(runners)
+  const rejected = results.find(r => r.status === 'rejected')
+  if (rejected?.status === 'rejected') throw rejected.reason
 }
 
 export interface LocalTranslateOptions {
@@ -84,7 +86,7 @@ export async function translatePagesLocal(options: LocalTranslateOptions): Promi
     if (!blocks.length) continue
 
     const translations = new Map<string, string>()
-    await pool(
+    try { await pool(
       blocks,
       2,
       async (block) => {
@@ -108,6 +110,7 @@ export async function translatePagesLocal(options: LocalTranslateOptions): Promi
           })
           text = full
         } catch (error) {
+          options.onPartial(block.id, '')
           if (options.signal?.aborted) throw error
           // 清掉流到一半的内容，否则失败段落会永久显示残缺译文
           options.onPartial(block.id, '')
@@ -125,6 +128,6 @@ export async function translatePagesLocal(options: LocalTranslateOptions): Promi
       options.signal,
     )
 
-    if (translations.size) await options.onPageDone?.(page, translations)
+    } finally { if (translations.size) await options.onPageDone?.(page, translations) }
   }
 }

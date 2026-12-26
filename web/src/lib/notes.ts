@@ -102,7 +102,27 @@ export async function pickNotesFolder(): Promise<string | null> {
 export async function importNotePaper(
   noteId: string,
 ): Promise<{ paper: ImportedPaper; created: boolean; cached: boolean; url?: string }> {
-  return jsonFetch(`/api/notes/${noteId}/import-paper`, { method: 'POST' })
+  return jsonFetch(`/api/notes/${encodeURIComponent(noteId)}/import-paper`, { method: 'POST' })
+}
+
+/** Fetch the selected paper's PDF only; mobile import never creates a remote library row. */
+export async function fetchNotePdf(noteId: string): Promise<Blob> {
+  const res = await fetch(`/api/notes/${encodeURIComponent(noteId)}/pdf`, {
+    cache: 'no-store', signal: AbortSignal.timeout(240_000),
+  })
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({})) as { detail?: string }
+    throw new Error(data.detail || `下载 PDF 失败（HTTP ${res.status}）`)
+  }
+  const pdf = await res.blob()
+  if (pdf.size > 100 * 1024 * 1024) throw new Error('论文 PDF 超过 100 MB 下载上限')
+  if ((await pdf.slice(0, 5).text()) !== '%PDF-') throw new Error('服务器返回的不是 PDF，请稍后重试')
+  return pdf
+}
+
+export function noteDocumentFilename(title: string, extension: 'pdf' | 'md'): string {
+  const clean = title.replace(/[<>:"/\\|?*\x00-\x1F]/g, ' ').replace(/\s+/g, ' ').trim().replace(/[. ]+$/, '').slice(0, 120)
+  return `${clean || '论文笔记'}.${extension}`
 }
 
 /** 把笔记块拼回 markdown：正文本身就是 markdown 原文，只补标题层级。 */

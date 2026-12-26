@@ -1,8 +1,8 @@
 import {
+  memo,
   useCallback,
   useEffect,
   useLayoutEffect,
-  useMemo,
   useRef,
   useState,
   type MouseEvent as ReactMouseEvent,
@@ -41,6 +41,7 @@ import { mapRangeToOther } from '../lib/align'
 import { mapInlineMathToTranslation } from '../lib/math'
 import { stripDotLeaders, stripUnrenderable } from '../lib/text'
 import { penPrefs } from '../lib/annotationPrefs'
+import { FormulaQueue } from '../lib/formulaQueue'
 
 interface Props {
   rb: RenderBlock
@@ -56,7 +57,11 @@ interface Props {
   annotationActions?: AnnotationActions
   highlights?: ReadingHighlight[]
   /** 已加入左侧问答附录的 block id */
-  attachedIds?: Set<string>
+  attached?: boolean
+  formulaActive?: boolean
+  formulaConfigured?: boolean
+  formulaRevision?: number
+  onOpenVisionSettings?: () => void
   onAttachContext?: (item: ReaderContextItem) => void
   /** 划词工具条点「提问」：把选中的这段文字作为引用带到左侧问答面板 */
   onAskQuote?: (quote: ReaderQuoteDraft) => void
@@ -74,7 +79,7 @@ interface SelectionState {
   rect: DOMRect
 }
 
-export function BlockView({
+function BlockViewImpl({
   rb,
   tool = null,
   mode,
@@ -88,7 +93,11 @@ export function BlockView({
   onOpenAnnotation,
   onOpenHighlight,
   highlights = [],
-  attachedIds,
+  attached = false,
+  formulaActive = true,
+  formulaConfigured = false,
+  formulaRevision = 0,
+  onOpenVisionSettings,
   onAttachContext,
   onAskQuote,
 }: Props) {
@@ -124,14 +133,8 @@ export function BlockView({
       citeHits.length === 0 &&
       citeItems.unresolved.some((m) => markerMatches(m, citePopup.marker)),
   )
-  const blockAnnotations = useMemo(
-    () => annotations.filter((a) => a.block_id === b.id),
-    [annotations, b.id],
-  )
-  const blockHighlights = useMemo(
-    () => highlights.filter((h) => h.block_id === b.id),
-    [highlights, b.id],
-  )
+  const blockAnnotations = annotations
+  const blockHighlights = highlights
 
   const openProvenance = useCallback(async () => {
     setProvOpen(true)
@@ -323,7 +326,11 @@ export function BlockView({
         <EquationBody
           block={b}
           paperId={paperId}
-          attached={Boolean(attachedIds?.has(b.id))}
+          active={formulaActive}
+          configured={formulaConfigured}
+          revision={formulaRevision}
+          onOpenSettings={onOpenVisionSettings}
+          attached={attached}
           onAttach={onAttachContext}
         />
       </div>
@@ -336,7 +343,7 @@ export function BlockView({
         <div className="float-body">
           {onAttachContext && (
             <AttachButton
-              attached={Boolean(attachedIds?.has(b.id))}
+              attached={attached}
               onClick={() =>
                 onAttachContext({
                   id: b.id,
@@ -366,7 +373,7 @@ export function BlockView({
         <div className="float-body">
           {onAttachContext && (
             <AttachButton
-              attached={Boolean(attachedIds?.has(b.id))}
+              attached={attached}
               onClick={() =>
                 onAttachContext({
                   id: b.id,
@@ -888,102 +895,132 @@ function AttachButton({ attached, onClick }: { attached: boolean; onClick: () =>
 }
 
 /** 一次会话内缓存识别结果：滚动来回不重复请求视觉模型。 */
-const formulaCache = new Map<string, string>()
-const formulaTried = new Set<string>()
+const formulaQueue = new FormulaQueue(2)
 
-/** 公式：优先 KaTeX 矢量渲染并保留编号，识别失败/不支持时回落到裁图。 */
+const sameItems = <T,>(a: readonly T[] = [], b: readonly T[] = []) =>
+  a === b || (a.length === b.length && a.every((item, index) => item === b[index]))
+
+export const BlockView = memo(BlockViewImpl, (before, after) => {
+  if (before.rb.block !== after.rb.block || before.rb.captionEn !== after.rb.captionEn ||
+      before.rb.captionZh !== after.rb.captionZh ||
+      !sameItems(before.annotations, after.annotations) || !sameItems(before.highlights, after.highlights)) return false
+  const keys = new Set([...Object.keys(before), ...Object.keys(after)]) as Set<keyof Props>
+  for (const key of keys) {
+    if (key !== 'rb' && key !== 'annotations' && key !== 'highlights' && !Object.is(before[key], after[key])) return false
+  }
+  return true
+})
+
+/** 公式的原始截图始终可读；只有进入当前重排阅读视野后才尝试识别。 */
 function EquationBody({
   block,
   paperId,
+  active,
+  configured,
+  revision,
+  onOpenSettings,
   attached,
   onAttach,
 }: {
   block: Block
   paperId?: string
+  active: boolean
+  configured: boolean
+  revision: number
+  onOpenSettings?: () => void
   attached: boolean
   onAttach?: (item: ReaderContextItem) => void
 }) {
+  const cacheKey = JSON.stringify([paperId, block.id, block.image_path])
   const [tex, setTex] = useState(block.latex ?? '')
   const [imgMode, setImgMode] = useState(!block.latex)
+  const [failed, setFailed] = useState(false)
+  const [manualBusy, setManualBusy] = useState(false)
   const hostRef = useRef<HTMLDivElement>(null)
-  const fallback = useCallback(() => setImgMode(true), [])
+  const liveRef = useRef(true)
+  const activeRef = useRef(active)
+  activeRef.current = active
+  const fallback = useCallback(() => { setImgMode(true); setFailed(true) }, [])
 
+  useEffect(() => {
+    liveRef.current = true
+    return () => { liveRef.current = false }
+  }, [])
   useEffect(() => {
     if (block.latex && block.latex !== tex) {
       setTex(block.latex)
       setImgMode(false)
+      setFailed(false)
     }
-    // tex 由识别流程写入，不应因为 tex 变化反复触发
+    // tex is populated asynchronously; do not restart recognition for it.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [block.latex])
 
-  // 旧论文解析时没有配识图模型：公式进入视野后按需识别一次，
-  // 成功后仍然用 KaTeX 渲染，而不是把截图直接交给用户。
-  useEffect(() => {
-    if (tex || !block.image_path) return
-    const cached = formulaCache.get(block.id)
-    if (cached) {
-      setTex(cached)
-      setImgMode(false)
-      return
-    }
+  const recognize = useCallback(async (manual: boolean, live: () => boolean) => {
     const cfg = visionModel()
-    if (!cfg || formulaTried.has(block.id)) return
+    if (!cfg || !block.image_path || !live()) return
+    const generation = JSON.stringify([cfg.id, cfg.updatedAt, revision])
+    if (manual) setManualBusy(true)
+    const result = await formulaQueue.request(cacheKey, generation, async () => {
+      const res = await fetch(block.image_path as string, { signal: AbortSignal.timeout(12000) })
+      if (!res.ok) throw new Error('formula image unavailable')
+      const blob = await res.blob()
+      const b64 = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader()
+        reader.onload = () => resolve(String(reader.result ?? '').split(',')[1] ?? '')
+        reader.onerror = () => reject(reader.error)
+        reader.onabort = () => reject(new Error('image read interrupted'))
+        reader.readAsDataURL(blob)
+      })
+      if (!b64) throw new Error('empty image')
+      const response = await fetch('/api/formula', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal: AbortSignal.timeout(60000),
+        body: JSON.stringify({
+          image_base64: b64,
+          config: configBody(cfg),
+          paper_id: paperId ?? '',
+          block_id: block.id,
+        }),
+      })
+      if (!response.ok) throw new Error('formula recognition unavailable')
+      const data = (await response.json()) as { latex?: string }
+      return data.latex ?? ''
+    }, live, manual)
+    if (manual && liveRef.current) setManualBusy(false)
+    if (!live()) return
+    if (!result) { setFailed(true); return }
+    setFailed(false)
+    setTex(result)
+    setImgMode(false)
+  }, [cacheKey, block.id, block.image_path, paperId, revision])
+
+  useEffect(() => {
+    if (tex || !block.image_path || !active || !configured) return
+    const cached = formulaQueue.get(cacheKey)
+    if (cached) { setTex(cached); setImgMode(false); return }
     const el = hostRef.current
     if (!el) return
-
     let alive = true
-    const recognize = async () => {
-      if (formulaTried.has(block.id)) return
-      formulaTried.add(block.id)
-      try {
-        const res = await fetch(block.image_path as string)
-        const blob = await res.blob()
-        const b64 = await new Promise<string>((resolve) => {
-          const reader = new FileReader()
-          reader.onload = () => {
-            const data = String(reader.result ?? '')
-            resolve(data.includes(',') ? data.split(',')[1] : '')
-          }
-          reader.readAsDataURL(blob)
-        })
-        if (!b64) return
-        const resp = await fetch('/api/formula', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            image_base64: b64,
-            config: configBody(cfg),
-            paper_id: paperId ?? '',
-            block_id: block.id,
-          }),
-        })
-        if (!resp.ok) return
-        const data = (await resp.json()) as { latex?: string }
-        if (!alive || !data.latex) return
-        formulaCache.set(block.id, data.latex)
-        setTex(data.latex)
-        setImgMode(false)
-      } catch {
-        formulaTried.delete(block.id) // 网络失败：下次进入视野还能再试
-      }
-    }
-
-    const io = new IntersectionObserver(
-      (entries) => {
-        if (entries.some((entry) => entry.isIntersecting)) {
-          void recognize()
-          io.disconnect()
-        }
-      },
-      { rootMargin: '240px' },
-    )
+    let visible = false
+    let timer = 0
+    const isLive = () => alive && visible && liveRef.current && activeRef.current
+    const io = new IntersectionObserver(entries => {
+      visible = entries.some(entry => entry.isIntersecting)
+      if (timer) window.clearTimeout(timer)
+      // Fast scrolling over a long paper should not launch formula calls.
+      if (visible) timer = window.setTimeout(() => {
+        if (isLive()) void recognize(false, isLive)
+      }, 250)
+    }, { rootMargin: '80px' })
     io.observe(el)
     return () => {
       alive = false
+      if (timer) window.clearTimeout(timer)
       io.disconnect()
     }
-  }, [block.id, block.image_path, paperId, tex])
+  }, [active, configured, cacheKey, block.image_path, tex, recognize])
 
   const label = block.eq_number ? `公式 (${block.eq_number})` : '公式'
   const attach = onAttach ? (
@@ -1042,6 +1079,16 @@ function EquationBody({
         </div>
       ) : (
         <pre>{stripUnrenderable(block.text)}</pre>
+      )}
+      {block.image_path && (
+        <button type="button" className="eq-copy eq-retry"
+          title={!configured ? '配置识图模型' : failed ? '识别未成功，保留原截图。点击重试 LaTeX 识别' : '尝试转换为 LaTeX'}
+          aria-label={!configured ? '配置识图模型' : failed ? '重试公式识别' : '识别公式'}
+          disabled={manualBusy}
+          onClick={() => {
+            if (!configured) { onOpenSettings?.(); return }
+            void recognize(true, () => liveRef.current && activeRef.current)
+          }}>{manualBusy ? '…' : failed ? '重试' : 'TeX'}</button>
       )}
       {attach}
     </div>

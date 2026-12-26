@@ -5,7 +5,7 @@
  * （旧版随机端口、或固定端口被占用顺延）所有设置都会像「升级后丢了」。数据目录
  * 与端口无关，所以这里把设置整份备份过去，启动时只补本地缺失的键。
  */
-import { apiFetch, apiUrl, hasMobileServer, isMobileShell } from './mobile';
+import { apiFetch, apiUrl, hasMobileServer, isMobileShell, isNativeMobileShell } from './mobile';
 
 const STORAGE_KEY = 'paperead.models';
 const PULLED_KEY = 'paperead.models.pulled';
@@ -73,7 +73,7 @@ function readRemote(payload: unknown): Record<string, unknown> | null {
 
 /** 桌面端等服务确认保存后才缓存返回的引用，输入的新密钥不写入浏览器。 */
 export async function pushModelSettings(settings: unknown): Promise<unknown> {
-  if (isMobileShell()) return settings;
+  if (isNativeMobileShell()) return settings;
   const res = await fetch('/api/settings/models', {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
@@ -94,7 +94,7 @@ export async function pushModelSettings(settings: unknown): Promise<unknown> {
  * 命名空间。优先读取数据目录里的配置，只有服务端没有配置时才迁移旧浏览器数据。
  */
 export async function restoreModelSettings(): Promise<boolean> {
-  if (isMobileShell()) return false;
+  if (isNativeMobileShell()) return false;
   if (typeof window === 'undefined') return false;
   try {
     const response = await fetch('/api/settings/models', { cache: 'no-store' });
@@ -174,7 +174,7 @@ export function startAppSettingsBackup(): void {
  * 返回 true 表示本地有变化，调用方需要刷新一次让组件读到新配置。
  */
 export async function pullModelSettings(): Promise<boolean> {
-  if (!isMobileShell() || !hasMobileServer()) return false;
+  if (!isNativeMobileShell() || !hasMobileServer()) return false;
   if (typeof sessionStorage !== 'undefined' && sessionStorage.getItem(PULLED_KEY) === '1') {
     return false;
   }
@@ -184,9 +184,9 @@ export async function pullModelSettings(): Promise<boolean> {
     const remote = readRemote(await response.json());
     if (!remote) return false;
     const next = JSON.stringify(remote);
+    sessionStorage.setItem(PULLED_KEY, '1');
     if (localStorage.getItem(STORAGE_KEY) === next) return false;
     localStorage.setItem(STORAGE_KEY, next);
-    sessionStorage.setItem(PULLED_KEY, '1');
     return true;
   } catch {
     return false;

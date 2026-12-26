@@ -165,7 +165,7 @@ export function ZoteroSyncDialog({ open, onClose, onSynced }: Props) {
             <h2>文献同步</h2>
             <p>
               {source === 'zotero'
-                ? '通过 Zotero 官方 Web API 双向同步：本地新增的论文、分类和归属会推送到 Zotero，Zotero 里的改动也会同步回来。'
+                ? '登录后，研究与综述 Agent 可直接检索 Zotero 文献、分组和已同步 PDF，无需导入；需要同步实体文献时仍可手动双向同步。'
                 : '从本机学术阅读（Scholaread）拉取论文与阅读进度；学术阅读退出后可把进度写回。同步需手动触发。'}
             </p>
           </div>

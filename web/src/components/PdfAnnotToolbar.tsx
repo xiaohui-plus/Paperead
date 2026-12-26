@@ -60,7 +60,7 @@ function RangeSetting({ label, min, max, step = 1, value, format = v => String(v
   </div>
 }
 
-function EraserSettings() {
+export function EraserSettings() {
   const [eraser, setEraser] = useState(eraserPrefs)
   const update = (patch: Partial<EraserPrefs>) => {
     const next = { ...eraser, ...patch }
@@ -79,7 +79,7 @@ function EraserSettings() {
   </>
 }
 
-function PenSettings({ tool }: { tool: PenToolKey }) {
+export function PenSettings({ tool }: { tool: PenToolKey }) {
   useSyncExternalStore(subscribePenPrefs, penPrefsRevision)
   const prefs = penPrefs(tool)
   const draw = tool === 'pen' || tool === 'marker' || tool === 'rect' || tool === 'laser'

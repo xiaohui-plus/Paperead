@@ -19,10 +19,9 @@ import {
   type ModelSettings,
 } from '../lib/settings'
 import { buildAnswer, type AskKind } from '../lib/assistant'
-import { canRunLocally, serverReachable } from '../lib/connectivity'
-import { streamLocalChat } from '../lib/localLlm'
+import { canUseBackendPaper, isLocalReadingDocument, streamLocalChat } from '../lib/localLlm'
 import { buildLocalDossier, historyCurve } from '../lib/localSearch'
-import { appendLocalChat, loadLocalChat } from '../lib/offlineStore'
+import { appendLocalChat, hasOffline, loadLocalChat } from '../lib/offlineStore'
 import { tourBus } from '../tour/tourBus'
 import { Markdown, balanceMarkdown } from './Markdown'
 import { Katex } from './Katex'
@@ -223,7 +222,7 @@ export function ChatPanel({
   const pickerRef = useRef<HTMLDivElement>(null)
   const fileInput = useRef<HTMLInputElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
-  const canUpload = paperId !== 'demo'
+  const canUpload = paperId !== 'demo' && !isLocalReadingDocument(paperId)
   const seq = useRef(0)
   const busyRef = useRef(false)
   const stickRef = useRef(true)
@@ -322,7 +321,7 @@ export function ChatPanel({
       }
 
       // 离开电脑后没有服务端历史，改读本机保存的对话
-      if (!(await serverReachable())) {
+      if (!(await canUseBackendPaper(paperId, await hasOffline(paperId)))) {
         const rows = await loadLocalChat(paperId).catch(() => [])
         restoreRows(
           rows.map((row) => ({
@@ -430,7 +429,7 @@ export function ChatPanel({
 
     // 没配置回答模型时退回本地演示答案
     if (!cfg) {
-      const text = kind
+      const text = kind && paperId === 'demo'
         ? buildAnswer(kind, paper)
         : '还没有配置回答模型，暂时无法检索论文回答。\n点下面的「配置回答模型」填入模型与密钥即可开始问答。'
       window.setTimeout(() => {
@@ -485,24 +484,29 @@ export function ChatPanel({
 
     try {
       // 服务器不可达时改走本机检索 + 本机直连模型，仍然是流式输出
-      if (!(await serverReachable())) {
-        if (!canRunLocally()) {
-          throw new Error('电脑端服务不可达，本机也没有可用的模型通道')
+      if (!(await canUseBackendPaper(paperId, await hasOffline(paperId)))) {
+        if (sentFiles.length) {
+          throw new Error('本机阅读 AI 不上传附件；请引用所需文字，或连接原文所在电脑后使用附件。')
+        }
+        if (!paper.blocks.some(b=>b.text.trim()) && !sentQuotes.length) {
+          throw new Error('本机 PDF 没有可读取的文字层；请选择可复制文字的 PDF，或在电脑上完成 OCR/解析后同步。')
         }
         // 本机链路同样走「整篇档案直供」：不用每次提问重新检索命中段落
         const dossier = buildLocalDossier(paper, question)
         const hits = dossier.hits
-        const context = dossier.text
+        const context = dossier.text.slice(0,24000)
         // 划词引用没有块检索结果兜底：直接放进材料最前面，保证模型一定看得到
         const quoteBlock =
           sentQuotes.length > 0
             ? `【用户引用】本次问题优先针对下面的片段：\n${sentQuotes
-                .map(
+                .slice(0,6).map(
                   (q) =>
-                    `- ${q.page ? `第 ${q.page} 页：` : ''}${q.text.replace(/\s+/g, ' ')}`,
+                    `- ${q.page ? `第 ${q.page} 页：` : ''}${q.text.replace(/\s+/g, ' ').slice(0,1000)}`,
                 )
                 .join('\n')}\n\n`
             : ''
+        const contextText = sentContexts.slice(0,5).map(item =>
+          `第 ${item.page} 页 ${item.label}：${[item.caption,item.latex].filter(Boolean).join(' ').slice(0,600)}`).join('\n')
         const sources: AskSource[] = hits.map((hit) => ({
           type: 'paper',
           label: `[P${hit.doc.page}]`,
@@ -520,7 +524,7 @@ export function ChatPanel({
         const history = await loadLocalChat(paperId).catch(() => [])
         const recent = historyCurve(
           history.map((row) => ({ question: row.question, answer: row.answer })),
-        )
+        ).slice(-3000)
         const started = performance.now()
         const answer = await streamLocalChat({
           config: { baseUrl: cfg.baseUrl, apiKey: cfg.apiKey, model: cfg.model },
@@ -528,7 +532,7 @@ export function ChatPanel({
             { role: 'system', content: LOCAL_ANSWER_SYS },
             {
               role: 'user',
-              content: `${recent ? `${recent}\n\n` : ''}【关于读者】\n读者是正在精读这篇论文的研究者；未提供更多个人背景，不要臆测其领域与目标。\n\n${quoteBlock}【材料】\n${
+              content: `${recent ? `${recent}\n\n` : ''}【关于读者】\n读者是正在精读这篇论文的研究者；未提供更多个人背景，不要臆测其领域与目标。\n\n${quoteBlock}${contextText ? '【引用图表/公式文字】\n'+contextText+'\n' : ''}【材料】\n${
                 context || '（论文材料为空）'
               }\n\n【本次问题】${question}`,
             },

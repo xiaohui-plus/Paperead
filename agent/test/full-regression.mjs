@@ -18,6 +18,7 @@
 import { spawn } from 'node:child_process'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { createServer } from 'node:net'
+import { createServer as createHttpServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -174,6 +175,8 @@ const sessionId = `regress-${Date.now()}`
 let mock
 let agent
 let base
+let zoteroBridge
+const zoteroRequests = []
 const env = {}
 
 try {
@@ -187,8 +190,24 @@ try {
     return res.ok
   }, 15_000)
 
+  const bridgePort = await freePort()
+  zoteroBridge = createHttpServer((req, res) => {
+    const url = new URL(req.url, 'http://localhost')
+    if (url.pathname === '/internal/research/zotero/search' && req.headers['x-internal-token'] === 'fake-internal') {
+      zoteroRequests.push(Object.fromEntries(url.searchParams))
+      return res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
+        results: [{ itemId: 'zotero:user:123:ITEM0001', title: 'Synthetic paper', evidence: 'metadata_only' }],
+        total: 1,
+      }))
+    }
+    return res.writeHead(404).end()
+  })
+  await new Promise(resolve => zoteroBridge.listen(bridgePort, '127.0.0.1', resolve))
+
   Object.assign(env, {
     DSH_HOME: dataHome,
+    PAPEREAD_API_BASE: `http://127.0.0.1:${bridgePort}`,
+    PAPEREAD_INTERNAL_TOKEN: 'fake-internal',
     PAPEREAD_AGENT_COMPOSE: 'full',
     PAPEREAD_AGENT_TOKEN: token,
     PAPEREAD_LLM_BASE: `http://127.0.0.1:${mockPort}/v1`,
@@ -283,6 +302,9 @@ try {
     'artifact_write',
     'library_search',
     'paper_read',
+    'zotero_collections',
+    'zotero_search',
+    'zotero_read',
     'export_document',
     'notes_search',
     'notes_read',
@@ -308,6 +330,14 @@ try {
   const shells = ['pwsh', 'bash'].filter((name) => inventory.includes(name))
   check(shells.length >= 1, 'platform shell tool is visible', inventory.join(','))
   check(records.some((entry) => entry.kind === 'title'), 'title request reached the provider', String(records.length))
+
+  const zoteroTurn = await collectTurn(base, 'zotero-regression-' + Date.now(), token,
+    'ZOTERO_TOOL_REGRESSION')
+  check(zoteroRequests.length === 1 && zoteroRequests[0].q === 'immune HCC' &&
+    zoteroRequests[0].collection === 'COLL0001' && zoteroRequests[0].limit === '5',
+    'Zotero tool actually invokes the authenticated Python bridge', JSON.stringify(zoteroRequests))
+  check(zoteroTurn.some(e => e.type === 'tool.end' && e.name === 'zotero_search' && !e.isError) &&
+    zoteroTurn.some(e => e.type === 'turn.end'), 'Zotero tool turn completed')
 
   // ---- restart + resume ------------------------------------------------
   console.log('\n[2] restart and resume\n')
@@ -339,6 +369,7 @@ try {
   if (agent) console.error(`--- agent log tail ---\n${agent.log.join('').slice(-4000)}`)
   if (mock) console.error(`--- mock log tail ---\n${mock.log.join('').slice(-2000)}`)
 } finally {
+  zoteroBridge?.close()
   agent?.child.kill()
   mock?.child.kill()
   await sleep(500)

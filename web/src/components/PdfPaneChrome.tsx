@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef, type ReactNode } from 'react'
+import { isMobileShell } from '../lib/mobile'
 import { PdfZoomControl } from './PdfZoomControl'
 import './pdf-pane-chrome.css'
 
@@ -77,10 +78,12 @@ export function PdfPaneChrome({ side, page, pageCount, zoom, onZoom, ready = tru
       {children}
       {ready && (
         <div className="pdf-pane-zoom" ref={lens} aria-label={label+'页面控制'}>
+          {!isMobileShell() && (
           <span className="pdf-pane-page" title={label+'当前页码'} aria-label={label+'第'+page+'页'+(pageCount ? '，共'+pageCount+'页' : '')}>
             <b>{page || 1}</b>{pageCount > 0 && <span>/{pageCount}</span>}
           </span>
-          <PdfZoomControl label={label} value={zoom} onChange={onZoom}/>
+          )}
+          <PdfZoomControl label={label} value={zoom} onChange={onZoom} compact={isMobileShell()}/>
         </div>
       )}
     </div>

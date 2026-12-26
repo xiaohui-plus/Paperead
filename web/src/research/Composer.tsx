@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
+import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { ModelPicker } from '../components/ModelPicker'
 import {
   IconArrowUp,
@@ -60,6 +60,7 @@ interface Props {
   /** 当前项目工作文件夹名；传入后显示在「/」右侧，点击可更换。 */
   workspaceName?: string
   onPickWorkspace?: () => void
+  workspaceControl?: ReactNode
 }
 
 interface Mention {
@@ -134,6 +135,7 @@ export function Composer({
   empty = false,
   workspaceName,
   onPickWorkspace,
+  workspaceControl,
 }: Props) {
   const prefs = useRef(sideChat ? { mode: 'standard' as ResearchMode, permission: 'read-only' as PermissionPreset } : loadPrefs())
   const [mode, setMode] = useState<ResearchMode>(prefs.current.mode)
@@ -825,7 +827,7 @@ export function Composer({
             >
               <IconSlash />
             </button>
-            {folderLabel && (
+            {workspaceControl ?? (folderLabel && (
               <button
                 type="button"
                 className="rc-folder"
@@ -835,7 +837,7 @@ export function Composer({
                 <IconFolder />
                 <span className="rc-folder-name">{folderLabel}</span>
               </button>
-            )}
+            ))}
             </>}
           </div>
           <div className="rc-right">

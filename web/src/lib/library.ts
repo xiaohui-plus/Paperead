@@ -1,6 +1,7 @@
 /** 文献库 API 客户端。后端没启动时自动回落到内置示例。 */
 
-import { mediaUrl } from './mobile'
+import { mediaUrl, isMobileShell } from './mobile'
+import { isLocalPdf, readLocalPdfState, addLocalAnnotation, updateLocalAnnotation, deleteLocalAnnotation, saveLocalPdfProgress } from './localPdfState'
 
 export type PaperStatus = 'uploaded' | 'parsing' | 'ready' | 'failed'
 
@@ -27,7 +28,7 @@ export interface PaperRow {
   annotation_count?: number
   /** 本机离线副本：下载到手机的论文，或从 StoryReader 导入的书 */
   offline?: boolean
-  local_source?: 'paper' | 'storyreader'
+  local_source?: 'paper' | 'storyreader' | 'markdown'
 }
 
 export interface Folder {
@@ -69,8 +70,8 @@ async function jsonFetch<T>(url: string, init?: RequestInit): Promise<T> {
   return data as T
 }
 
-export async function listPapers(): Promise<PaperRow[]> {
-  const data = await jsonFetch<{ papers: PaperRow[] }>('/api/papers')
+export async function listPapers(signal?:AbortSignal): Promise<PaperRow[]> {
+  const data = await jsonFetch<{ papers: PaperRow[] }>('/api/papers',{signal})
   return data.papers.map((paper) => ({
     ...paper,
     thumb_url: paper.thumb_url ? mediaUrl(paper.thumb_url) : null,
@@ -78,8 +79,8 @@ export async function listPapers(): Promise<PaperRow[]> {
   }))
 }
 
-export async function listFolders(): Promise<Folder[]> {
-  const data = await jsonFetch<{ folders: Folder[] }>('/api/folders')
+export async function listFolders(signal?:AbortSignal): Promise<Folder[]> {
+  const data = await jsonFetch<{ folders: Folder[] }>('/api/folders',{signal})
   return data.folders
 }
 
@@ -395,9 +396,11 @@ export async function getTranslationJob(
   id: string,
   jobId: string,
   since = 0,
+  signal?: AbortSignal,
 ): Promise<TranslationJob> {
   return jsonFetch(
     `/api/papers/${encodeURIComponent(id)}/translation/jobs/${encodeURIComponent(jobId)}?since=${since}`,
+    { signal, cache: 'no-store' },
   )
 }
 
@@ -1340,7 +1343,12 @@ export interface Annotation {
   updated_at: number
 }
 
+// Offline copies use a local annotation snapshot; never silently merge or overwrite computer marks.
+async function useLocalAnnotations(paperId:string):Promise<boolean>{
+  return isLocalPdf(paperId) || (isMobileShell() && await (await import('./offlineStore')).hasOffline(paperId))
+}
 export async function listAnnotations(paperId: string): Promise<Annotation[]> {
+  if(await useLocalAnnotations(paperId))return (await readLocalPdfState(paperId)).annotations
   const data = await jsonFetch<{ annotations: Annotation[] }>(
     `/api/papers/${paperId}/annotations`,
   )
@@ -1369,6 +1377,7 @@ export async function addAnnotation(
     link_page?: number | null
   },
 ): Promise<Annotation> {
+  if(await useLocalAnnotations(paperId))return addLocalAnnotation(paperId,input)
   return jsonFetch(`/api/papers/${paperId}/annotations`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -1393,6 +1402,7 @@ export async function updateAnnotation(
     link_page?: number | null
   },
 ): Promise<Annotation> {
+  if(await useLocalAnnotations(paperId))return updateLocalAnnotation(paperId,annotationId,patch)
   return jsonFetch(`/api/papers/${paperId}/annotations/${annotationId}`, {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
@@ -1404,6 +1414,7 @@ export async function deleteAnnotation(
   paperId: string,
   annotationId: string,
 ): Promise<void> {
+  if(await useLocalAnnotations(paperId))return deleteLocalAnnotation(paperId,annotationId)
   await jsonFetch(`/api/papers/${paperId}/annotations/${annotationId}`, {
     method: 'DELETE',
   })
@@ -1420,6 +1431,7 @@ export async function saveProgress(
   paperId: string,
   progress: ReadingProgress,
 ): Promise<void> {
+  if(await useLocalAnnotations(paperId))return saveLocalPdfProgress(paperId,progress)
   await jsonFetch(`/api/papers/${paperId}/progress`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },

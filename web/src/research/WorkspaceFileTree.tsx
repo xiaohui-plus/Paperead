@@ -69,6 +69,10 @@ export function WorkspaceFileTree({
   const [failures, setFailures] = useState<Record<string, string>>({})
   const [path, setPath] = useState('')
   const requested = useRef(new Set<string>())
+  const inFlight = useRef(new Map<string, AbortController>())
+  const queryRef = useRef('')
+  const expandedRef = useRef(expanded)
+  expandedRef.current = expanded
   const epoch = useRef(0)
   const mounted = useRef(false)
   const [rootLabel, setRootLabel] = useState(rootPath)
@@ -90,41 +94,78 @@ export function WorkspaceFileTree({
   const [busy, setBusy] = useState(false)
   const inputRef = useRef<HTMLInputElement>(null)
 
-  const load = useCallback(async (target: string, force = false) => {
-    if (requested.current.has(target) && !force) return
+  const cancelDirectoryRequests = useCallback(() => {
+    epoch.current++
+    for (const controller of inFlight.current.values()) controller.abort()
+    inFlight.current.clear()
+    requested.current.clear()
+  }, [])
+
+  const load = useCallback(async (target: string, force = false, next?: ProjectListing) => {
+    if (inFlight.current.has(target) || (requested.current.has(target) && !force && !next)) return
+    const offset = next?.nextOffset ?? 0
+    if (next && next.nextOffset == null) return
     requested.current.add(target)
     const generation = epoch.current
+    const controller = new AbortController()
+    inFlight.current.set(target, controller)
     setPending(prev => new Set(prev).add(target))
-    setFailures(prev => { const next = { ...prev }; delete next[target]; return next })
+    setFailures(prev => { const updated = { ...prev }; delete updated[target]; return updated })
     try {
-      const listing = await researchApi.projectExplorer(projectId, target)
+      const listing = await researchApi.projectExplorer(projectId, target, {
+        offset, limit: 160, q: queryRef.current, revision: next?.revision, signal: controller.signal,
+      })
       if (!mounted.current || generation !== epoch.current) return
-      setDirectories(prev => ({ ...prev, [target]: listing }))
+      setDirectories(prev => {
+        const previous = prev[target]
+        if (!next || !previous) return { ...prev, [target]: listing }
+        const seen = new Set(previous.items.map(entry => entry.path))
+        return { ...prev, [target]: { ...listing, items: [...previous.items,
+          ...listing.items.filter(entry => !seen.has(entry.path))] } }
+      })
       if (listing.root) setRootLabel(listing.root)
     } catch (loadError) {
-      if (!mounted.current || generation !== epoch.current) return
-      const message = errorText(loadError)
+      if (!mounted.current || generation !== epoch.current || controller.signal.aborted) return
       requested.current.delete(target)
-      setFailures(prev => ({ ...prev, [target]: message }))
+      setFailures(prev => ({ ...prev, [target]: errorText(loadError) }))
     } finally {
       if (mounted.current && generation === epoch.current) {
-        setPending(prev => { const next = new Set(prev); next.delete(target); return next })
+        inFlight.current.delete(target)
+        setPending(prev => { const updated = new Set(prev); updated.delete(target); return updated })
       }
     }
   }, [projectId])
 
   useEffect(() => {
     mounted.current = true
-    requested.current.clear()
-    epoch.current++
+    cancelDirectoryRequests()
+    queryRef.current = ''
     setDirectories({})
     setFailures({})
     setPending(new Set())
+    setRootLabel(rootPath)
     setPath('')
     setExpanded(new Set(['']))
     void load('')
-    return () => { mounted.current = false; epoch.current++ }
-  }, [projectId, rootPath, load])
+    return () => { mounted.current = false; cancelDirectoryRequests() }
+  }, [projectId, rootPath, load, cancelDirectoryRequests])
+
+  // Filter each expanded directory on the server, including entries beyond the
+  // first page. Never recursively scan unexpanded folders while typing.
+  useEffect(() => {
+    const query = search.trim()
+    if (query === queryRef.current) return
+    const timer = window.setTimeout(() => {
+      if (!mounted.current || query === queryRef.current) return
+      queryRef.current = query
+      cancelDirectoryRequests()
+      setDirectories({})
+      setFailures({})
+      setPending(new Set())
+      for (const directory of expandedRef.current) void load(directory)
+    }, 180)
+    return () => window.clearTimeout(timer)
+  }, [search, load, cancelDirectoryRequests])
 
   // Reveal the selected file's ancestors without scanning the rest of the workspace.
   useEffect(() => {
@@ -171,8 +212,7 @@ export function WorkspaceFileTree({
     }
   }
   const refresh = () => {
-    epoch.current++
-    requested.current.clear()
+    cancelDirectoryRequests()
     setPending(new Set())
     setDirectories({})
     setFailures({})
@@ -285,7 +325,7 @@ export function WorkspaceFileTree({
     return <>
       {pending.has(directory) && !listing && <p className="workspace-tree-message" style={{ paddingLeft: 12 + depth * 13 }}>正在读取…</p>}
       {issue && <div className="workspace-tree-message workspace-tree-error" style={{ paddingLeft: 12 + depth * 13 }}><span>{issue}</span><button className="project-retry" onClick={() => void load(directory, true)}>重试</button></div>}
-      {listing && listing.items.length === 0 && <p className="workspace-tree-message" style={{ paddingLeft: 12 + depth * 13 }}>文件夹为空</p>}
+      {listing && listing.items.length === 0 && <p className="workspace-tree-message" style={{ paddingLeft: 12 + depth * 13 }}>{search ? '没有匹配的文件' : '文件夹为空'}</p>}
       {listing?.items.filter(entry => entry.isDir || !search || entry.name.toLocaleLowerCase().includes(search.toLocaleLowerCase())).map(entry => <div key={entry.path} className="workspace-tree-node">
         <div className="project-explorer-row workspace-tree-row" data-file-path={entry.path}
           role="treeitem" tabIndex={0} aria-selected={selectedPath ? selectedPath === entry.path : selected === entry.path} aria-expanded={entry.isDir ? expanded.has(entry.path) : undefined}
@@ -308,6 +348,12 @@ export function WorkspaceFileTree({
         </div>
         {entry.isDir && expanded.has(entry.path) && renderBranch(entry.path, depth + 1)}
       </div>)}
+      {listing?.nextOffset != null && !issue && <div className="workspace-tree-message" style={{ paddingLeft: 12 + depth * 13 }}>
+        <button type="button" className="project-retry workspace-tree-load-more" disabled={pending.has(directory)}
+          onClick={() => void load(directory, false, listing)}>
+          {pending.has(directory) ? '正在读取…' : `显示更多（${listing.items.length}/${listing.total ?? listing.items.length}）`}
+        </button>
+      </div>}
     </>
   }
 

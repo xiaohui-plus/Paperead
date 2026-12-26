@@ -96,7 +96,7 @@ export type ProcessBlock =
 
 /** 会话里可点击预览的目标：工作区文件按路径取，产物按 artifactId 取。 */
 export type OpenFileTarget =
-  | { kind: 'file'; path: string }
+  | { kind: 'file'; path: string; deliverable?: boolean }
   | { kind: 'artifact'; artifactId: string; path: string; title?: string }
 
 export interface ToolCall {
@@ -236,6 +236,9 @@ export function formatDuration(ms: number): string {
 const TOOL_TITLES: Record<string, string> = {
   academic_search: '学术搜索',
   library_search: '文献库',
+  zotero_collections: 'Zotero 分组',
+  zotero_search: 'Zotero 文献检索',
+  zotero_read: 'Zotero 全文阅读',
   paper_read: '精读论文',
   paper_get: '论文详情',
   paper_import: '导入文献',

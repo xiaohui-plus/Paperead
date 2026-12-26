@@ -10,13 +10,15 @@ import {
   type CSSProperties,
 } from 'react'
 import { Document, Page, pdfjs } from 'react-pdf'
+import type { PDFPageProxy } from 'pdfjs-dist'
 import { createPortal } from 'react-dom'
 import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
 import 'react-pdf/dist/Page/TextLayer.css'
 import '../pdf-ink-input.css'
 import { mergeWaveLineRects, waveRoomRatio } from '../lib/pdfWaveUnderline'
 import { InkBounds, InkTrace, pointInRect, pointerSamples, rectangleOutline, type InkPoint } from '../lib/pdfInkInput'
-import { mediaUrl } from '../lib/mobile'
+import { mediaUrl, isMobileShell } from '../lib/mobile'
+import { mobilePdfPixelRatio, mobilePdfRasterUrl } from '../lib/mobilePdfResolution'
 import type { Block, ReaderQuoteDraft } from '../types'
 import type {
   Annotation,
@@ -790,6 +792,7 @@ export const PdfPages = memo(function PdfPages({
   const jumped = useRef(false)
   const total = Math.max(1, pageCount)
   const fitComparison = compact && !reviewMode
+  const mobileResolution = isMobileShell()
   const [pdfFailed, setPdfFailed] = useState(false)
   // 原文本机副本 / blob URL 失效（离线缓存被回收、本机副本损坏）时，退回到后端 API
   // 直链再试一次：原文栏必须由 pdf.js 正常渲染，不能只剩一个空白页框。
@@ -804,6 +807,12 @@ export const PdfPages = memo(function PdfPages({
   // react-pdf 在 PDF 加载完成前不会渲染 children；观察器必须等页面节点真正出现后再注册，
   // 否则一次空查询后就再也不会重跑，表现为只能看到前两页。
   const [pdfReady, setPdfReady] = useState(false)
+  const [learnedSizes,setLearnedSizes]=useState<Record<number,[number,number]>>({})
+  const learnPageSize=useCallback((page:PDFPageProxy)=>{
+    if(!paperId.startsWith('localpdf-'))return
+    const v=page.getViewport({scale:1})
+    setLearnedSizes(prev=>prev[page.pageNumber]?.[0]===v.width&&prev[page.pageNumber]?.[1]===v.height?prev:{...prev,[page.pageNumber]:[v.width,v.height]})
+  },[paperId])
   const [available, setAvailable] = useState(0)
   const [visible, setVisible] = useState<Set<number>>(
     // 译文页的视觉由预渲染 PNG 承担，Page 只建透明文本层；逐字符文本层每页
@@ -1120,7 +1129,7 @@ export const PdfPages = memo(function PdfPages({
   // 下限必须低于双栏分栏后的实际可用宽度：若这里强制 320 而容器只有 260，
   // .pdf-page 会被 max-width 压到 260，但 canvas/文本层仍按 320 渲染，
   // 页面右侧会被裁掉，文本层与页框宽度也不再一致（选择框与文字对不上）。
-  const fitWidth = Math.max(160, Math.min(width, available || width))
+  const fitWidth = Math.max(160, Math.min(width, available || (mobileResolution ? Math.max(160, window.innerWidth - 16) : width)))
   // 显示宽度：随容器/缩放实时变化，只用于外层盒子与 CSS 缩放，不触发布局重绘
   const pageWidth = zoom > 1 ? Math.max(320, Math.round(fitWidth * zoom)) : fitWidth
   // 渲染宽度：真正用于 pdf.js 画布的像素宽度。主流阅读器的做法是「渲染尺度」与「显示尺度」解耦：
@@ -1129,14 +1138,15 @@ export const PdfPages = memo(function PdfPages({
   // 对照栏的纸张显示尺寸跟随侧栏变化，画布按窗口可提供的半屏宽度栅格化。
   // 展开或收起任一侧栏只改变 CSS 缩放，复用画布和文字层。
   const [renderWidth, setRenderWidth] = useState(
-    () => fitComparison ? comparisonRasterWidth(width, zoom) : pageWidth,
+    () => fitComparison && !mobileResolution ? comparisonRasterWidth(width, zoom) : pageWidth,
   )
+  const [settledZoom, setSettledZoom] = useState(zoom)
   useEffect(() => {
     let timer = 0
     const schedule = () => {
       window.clearTimeout(timer)
-      const next = fitComparison ? comparisonRasterWidth(width, zoom) : pageWidth
-      timer = window.setTimeout(() => setRenderWidth(next), 200)
+      const next = fitComparison && !mobileResolution ? comparisonRasterWidth(width, zoom) : pageWidth
+      timer = window.setTimeout(() => { setRenderWidth(next); setSettledZoom(zoom) }, mobileResolution ? 180 : 200)
     }
     schedule()
     if (fitComparison) window.addEventListener('resize', schedule)
@@ -1144,7 +1154,8 @@ export const PdfPages = memo(function PdfPages({
       window.clearTimeout(timer)
       if (fitComparison) window.removeEventListener('resize', schedule)
     }
-  }, [fitComparison, pageWidth, width, zoom])
+  }, [fitComparison, pageWidth, width, zoom, mobileResolution])
+  const tabletZoomBudget = mobileResolution && settledZoom > 1.08 && window.innerWidth >= 760 && renderWidth >= 720
   const pageScale = renderWidth > 0 ? pageWidth / renderWidth : 1
   const displayedWidth = fitComparison ? undefined : `${pageWidth}px`
   const setComparisonCanvas = useCallback((canvas: HTMLDivElement | null) => {
@@ -1175,9 +1186,30 @@ export const PdfPages = memo(function PdfPages({
     return () => el.removeEventListener('wheel', onWheel)
   }, [])
 
+  // Mobile pinch zoom changes the PDF pane, not the surrounding application.
+  useEffect(() => {
+    const el = scrollRef.current
+    if (!el || !isMobileShell() || !active || isPdfDrawTool(activeTool)) return
+    let distance = 0
+    const span = (touches: TouchList) => Math.hypot(touches[0].clientX-touches[1].clientX,touches[0].clientY-touches[1].clientY)
+    const start = (e:TouchEvent) => {
+      if(e.touches.length === 2){distance=span(e.touches);window.getSelection()?.removeAllRanges();if(e.cancelable)e.preventDefault()}
+    }
+    const move = (e:TouchEvent) => {
+      if(e.touches.length !== 2 || !distance) return
+      if(e.cancelable)e.preventDefault()
+      const next=span(e.touches), ratio=next/distance
+      if(ratio>1.08 || ratio<.92){zoomWheel.current?.(ratio>1?1:-1);distance=next}
+    }
+    const end = () => {distance=0}
+    el.addEventListener('touchstart',start,{passive:false});el.addEventListener('touchmove',move,{passive:false})
+    el.addEventListener('touchend',end);el.addEventListener('touchcancel',end)
+    return ()=>{el.removeEventListener('touchstart',start);el.removeEventListener('touchmove',move);el.removeEventListener('touchend',end);el.removeEventListener('touchcancel',end)}
+  }, [active,activeTool])
+
   // 手型工具：pointer capture 保证指针移出容器后仍然跟手，拖到哪儿滚到哪儿
   const onPanPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
-    if (!pan || event.button !== 0) return
+    if (!pan || event.button !== 0 || (isMobileShell() && event.pointerType === 'touch')) return
     const el = scrollRef.current
     if (!el) return
     // 点在竖向滚动条上仍然交给浏览器拖滚动条
@@ -1542,6 +1574,7 @@ export const PdfPages = memo(function PdfPages({
       return zoom > 1 ? Math.max(320, Math.round(fitWidth * zoom)) : fitWidth
     }
     const applyWidth = (displayWidth: number) => {
+      if (mobileResolution) setAvailable(Math.max(160, availableWidth - 16))
       list.style.width = `${displayWidth}px`
       displayScaleRef.current = displayWidth / renderWidth
       list.querySelectorAll<HTMLDivElement>('.pdf-page-canvas').forEach(setComparisonCanvas)
@@ -1579,14 +1612,14 @@ export const PdfPages = memo(function PdfPages({
       observer.disconnect()
       list.style.removeProperty('width')
     }
-  }, [fitComparison, width, zoom, renderWidth, useTextLayer, pdfReady, setComparisonCanvas])
+  }, [fitComparison, width, zoom, renderWidth, useTextLayer, pdfReady, setComparisonCanvas, mobileResolution])
 
   // 只渲染视口附近的页：整本几百页也不会一次性建 DOM。
   // 双栏对照下滚动中冻结可见页更新：否则左右两栏的观察器在滚动时不断切换页，
   // pdf.js 会同时栅格化新页（CJK 译文一页 20–50ms），产生长任务导致掉帧；
   // 停滚后再一次性补齐（与 pdf.js 官方 viewer 的滚动渲染队列同一思路）。
   useEffect(() => {
-    if (!useTextLayer) return
+    if (!useTextLayer && !mobileResolution) return
     const root = scrollRef.current
     if (!root) return
     const targets = root.querySelectorAll<HTMLElement>('[data-page]')
@@ -1670,7 +1703,7 @@ export const PdfPages = memo(function PdfPages({
       if (fitComparison) root.removeEventListener('scroll', onScroll)
       if (scrollTimer) window.clearTimeout(scrollTimer)
     }
-  }, [useTextLayer, total, pdfReady, pdfSide, fitComparison, prefetchAround])
+  }, [useTextLayer, total, pdfReady, pdfSide, fitComparison, prefetchAround, mobileResolution])
 
   /**
    * 读取当前 window.getSelection()：选中文字 + 页码 + 每行归一化矩形。
@@ -1758,7 +1791,7 @@ export const PdfPages = memo(function PdfPages({
   }
 
   function commitPdfSelection(next: PdfSelection) {
-    if (isPdfTextTool(activeTool)) {
+    if (isPdfTextTool(activeTool) && !(isMobileShell() && navigator.maxTouchPoints > 0)) {
       const key = `${next.page}:${next.quote}:${(next.pages?.flatMap((part) => part.rects) ?? next.rects)
         .map((rect) => `${rect.x.toFixed(3)},${rect.y.toFixed(3)},${rect.w.toFixed(3)},${rect.h.toFixed(3)}`)
         .join(';')}`
@@ -1794,6 +1827,27 @@ export const PdfPages = memo(function PdfPages({
     const frame = event.currentTarget
     window.setTimeout(() => commitSelection(frame), 0)
   }
+
+  const mobileSelectionRef = useRef(readSelection)
+  mobileSelectionRef.current=readSelection
+  useEffect(()=>{
+    if(!active || !isMobileShell() || !useTextLayer || pan || isPdfDrawTool(activeTool))return
+    let timer=0
+    const changed=()=>{
+      window.clearTimeout(timer)
+      timer=window.setTimeout(()=>{
+        const sel=window.getSelection(),node=sel?.anchorNode
+        const host=node?.nodeType===Node.ELEMENT_NODE?node as Element:node?.parentElement
+        const frame=host?.closest<HTMLElement>('.pdf-page-frame')
+        if(frame && scrollRef.current?.contains(frame)){
+          const selected=mobileSelectionRef.current(frame)
+          if(selected)setSelection(selected)
+        }
+      },360)
+    }
+    document.addEventListener('selectionchange',changed)
+    return ()=>{window.clearTimeout(timer);document.removeEventListener('selectionchange',changed)}
+  },[active,useTextLayer,pan,activeTool])
 
   /**
    * 按页面归一化坐标找鼠标下面的标注；rect 用于把编辑框锚在点击的那一行旁边。
@@ -2340,6 +2394,7 @@ export const PdfPages = memo(function PdfPages({
       ref={scrollRef}
       tabIndex={pdfSide === 'zh' ? -1 : undefined}
       onContextMenu={(event) => {
+        if (isMobileShell() && navigator.maxTouchPoints > 0) return
         // 右键：点在已有笔记上弹「颜色/批注/删除/翻译/手型」专用菜单；
         // 点空白处才弹标注工具条（两者互斥，不叠加）。
         event.preventDefault()
@@ -2426,7 +2481,7 @@ export const PdfPages = memo(function PdfPages({
           onLoadSuccess={() => setPdfReady(true)}
           onLoadError={() => {
             // 原文侧先退到后端直链（本机副本/blob 失效时常见），再不行才改用页图
-            if (pdfSide === 'source' && !apiPdfFallback && pdfUrl !== apiPdfUrl) {
+            if (pdfSide === 'source' && !paperId.startsWith('localpdf-') && !apiPdfFallback && pdfUrl !== apiPdfUrl) {
               setApiPdfFallback(true)
               return
             }
@@ -2435,7 +2490,7 @@ export const PdfPages = memo(function PdfPages({
         >
           <div className={pagesClass} ref={pagesRef}>
             {pages.map((page) => {
-              const size = pageSizes?.[page - 1]
+              const size = learnedSizes[page] ?? pageSizes?.[page - 1]
               // 拿不到页尺寸时退回 A4 比例，至少保证跳页时占位高度稳定
               const ratio = size && size[0] > 0 ? `${size[0]} / ${size[1]}` : '0.707'
               const aspect = size && size[0] > 0 ? size[0] / size[1] : 0.707
@@ -2471,6 +2526,11 @@ export const PdfPages = memo(function PdfPages({
                         const rasterSrc = pdfSide === 'zh' ? pageUrls?.[page] : undefined
                         const raster =
                           rasterSrc && !rasterFailed.has(rasterSrc) && rasterPages.has(page)
+                        // At fit the server PNG remains a quick preview. After the
+                        // mobile pinch settles, render the real PDF at the pane's
+                        // actual zoom and device density instead of scaling PNG.
+                        const vectorZoom = mobileResolution && settledZoom > 1.08
+                        const rasterOnly = raster && !vectorZoom
                         return (
                           <>
                             {raster && rasterSrc && (
@@ -2497,10 +2557,11 @@ export const PdfPages = memo(function PdfPages({
                                 <MemoPage
                                   className={raster ? 'pdf-page-raster-host' : undefined}
                                   pageNumber={page}
+                                  onLoadSuccess={learnPageSize}
                                   width={renderWidth}
-                                  devicePixelRatio={pdfPixelRatio()}
-                                  renderMode={raster ? 'none' : 'canvas'}
-                                  canvasBackground={raster ? 'transparent' : undefined}
+                                  devicePixelRatio={mobileResolution ? mobilePdfPixelRatio(renderWidth, aspect, window.devicePixelRatio || 1, uiZoom(), tabletZoomBudget) : pdfPixelRatio()}
+                                  renderMode={rasterOnly ? 'none' : 'canvas'}
+                                  canvasBackground={rasterOnly ? 'transparent' : undefined}
                                   renderTextLayer
                                   renderAnnotationLayer={false}
                                   onRenderTextLayerSuccess={getTextLayerCallback(page)}
@@ -2570,9 +2631,13 @@ export const PdfPages = memo(function PdfPages({
       ) : (
         <div className={pagesClass} ref={pagesRef}>
           {pages.map((page) => {
-            const size = pageSizes?.[page - 1]
+            const size = learnedSizes[page] ?? pageSizes?.[page - 1]
             const ratio = size && size[0] > 0 ? `${size[0]} / ${size[1]}` : '0.707'
             const aspect = size && size[0] > 0 ? size[0] / size[1] : 0.707
+            const baseImage = pageSrcFix[page] ?? pageUrls?.[page] ?? apiPageUrl(page)
+            const sharper = mobileResolution && visible.has(page)
+              ? mobilePdfRasterUrl(baseImage, renderWidth, aspect, window.devicePixelRatio || 1, uiZoom(), tabletZoomBudget) : baseImage
+            const image = rasterFailed.has(sharper) ? baseImage : sharper
             return (
               <div
                 key={page}
@@ -2592,14 +2657,16 @@ export const PdfPages = memo(function PdfPages({
                     onClick={onFrameClick}
                   >
                     <img
-                      src={pageSrcFix[page] ?? pageUrls?.[page] ?? apiPageUrl(page)}
+                      src={image}
                       alt={`第 ${page} 页`}
                       loading={Math.abs(page - initialPage) <= 1 ? 'eager' : 'lazy'}
-                      onError={() =>
+                      onError={() => {
+                        if (mobileResolution && image !== baseImage) { markRasterFailed(image); return }
+                        if (mobileResolution && pdfSide === 'zh') return // do not swap translated page for source
                         setPageSrcFix((prev) =>
                           prev[page] ? prev : { ...prev, [page]: apiPageUrl(page) },
                         )
-                      }
+                      }}
                       onLoad={() => {
                         if (page === initialPage && !jumped.current) {
                           jumped.current = true

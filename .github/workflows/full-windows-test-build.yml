@@ -1,0 +1,90 @@
+name: full-windows-test-build
+
+# Manual build only. Never publishes/releases/uploads source data.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: full-windows-build-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  windows-full:
+    runs-on: windows-latest
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+      - name: Confirm reviewed redistribution materials are present
+        shell: pwsh
+        run: |
+          if (-not (Test-Path -LiteralPath "packaging/full-notices/REDISTRIBUTION.md")) {
+            throw "Review the third-party license/source notices under packaging/full-notices before full installer build."
+          }
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            web/package-lock.json
+            extensions/browser/package-lock.json
+      - uses: astral-sh/setup-uv@v6
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.29.0
+      - name: Install build requirements
+        shell: pwsh
+        run: |
+          npm ci
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm ci --prefix web
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm ci --prefix extensions/browser
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          pnpm --dir agent install --frozen-lockfile
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          uv venv .venv-build --python 3.12
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          uv pip install --python .venv-build\Scripts\python.exe -e ".[server]" pytest "pyinstaller>=6.10"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Prepare clean full distribution inputs
+        shell: pwsh
+        run: |
+          $python = (Resolve-Path ".venv-build\Scripts\python.exe").Path
+          & powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/prepare-full-deps.ps1 -NoticesDir packaging/full-notices -Python $python -BuildId ci
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Seed NSIS cache
+        shell: pwsh
+        run: |
+          $cache = Join-Path $env:LOCALAPPDATA "tauri\NSIS"
+          New-Item -ItemType Directory -Force $cache | Out-Null
+          Expand-Archive tools\nsis-cache.zip -DestinationPath $cache -Force
+      - name: Verify full inputs and build local test installer
+        shell: pwsh
+        run: |
+          $python = (Resolve-Path ".venv-build\Scripts\python.exe").Path
+          & powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/build-full-installer.ps1 -DependencySource .tmp/full-deps-input-ci -Python $python
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Record artifact size and SHA256
+        shell: pwsh
+        run: |
+          $exe = @(Get-ChildItem -LiteralPath release -Filter "*_x64-full-setup.exe")
+          if ($exe.Count -ne 1) { throw "No unique new full installer found" }
+          $sha = (Get-FileHash -LiteralPath $exe[0].FullName -Algorithm SHA256).Hash.ToLower()
+          "$sha  $($exe[0].Name)" | Set-Content -LiteralPath "$($exe[0].FullName).sha256" -Encoding ascii
+      - name: Retain only test installer and checksum
+        uses: actions/upload-artifact@v4
+        with:
+          name: paperead-full-windows-test
+          path: |
+            release/*_x64-full-setup.exe
+            release/*_x64-full-setup.exe.sha256
+          if-no-files-found: error
+          retention-days: 7
+

@@ -1,3 +1,4 @@
+import { isNativeMobileShell } from './mobile'
 /** 版本更新检查：一天最多自动检查一次，手动检查不受限制。 */
 
 import webPackage from '../../package.json'
@@ -271,7 +272,7 @@ export function isDesktopApp(): boolean {
     return true
   }
   // 安卓壳也是 Tauri，但更新走原生 APK 安装器，不能弹桌面更新器
-  if (isAndroidApp()) return false
+  if (isNativeMobileShell()) return false
   return Boolean((window as any).__TAURI_INTERNALS__?.invoke)
 }
 

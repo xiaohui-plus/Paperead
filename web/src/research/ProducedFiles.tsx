@@ -1,39 +1,74 @@
+import { useId, useState } from 'react'
+import { FileTypeIcon } from '../components/fileTypeIcons'
+import { IconChevronDown } from '../components/icons'
 import type { OpenFileTarget } from '../lib/researchTypes'
 import { basename } from './turnDeliverables'
 
-/** 一行最多展示的 chip 数，其余折成「+N」。 */
-const SHOWN_LIMIT = 6
+/** 首屏只突出三个交付产物；中间文件也可随时展开查看。 */
+const SHOWN_LIMIT = 3
 
 interface Props {
   files: OpenFileTarget[]
   onOpen: (target: OpenFileTarget) => void
 }
 
-/**
- * 一轮收尾的产物行：安静标签 + 文件 chip，点击在右侧预览栏打开。
- * 对齐 DSH 的 turnTail 产物行，但不做精确宽度测量，超出的走「+N 个文件」。
- */
+function filenameParts(path: string): { stem: string; extension: string } {
+  const name = basename(path)
+  const dot = name.lastIndexOf('.')
+  // 隐藏文件、无扩展名及异常长的后缀按普通文件名展示。
+  return dot > 0 && name.length - dot <= 13
+    ? { stem: name.slice(0, dot), extension: name.slice(dot) }
+    : { stem: name, extension: '' }
+}
+
 export function ProducedFiles({ files, onOpen }: Props) {
+  const [expanded, setExpanded] = useState(false)
+  const listId = useId()
   if (files.length === 0) return null
-  const shown = files.slice(0, SHOWN_LIMIT)
-  const hidden = files.length - shown.length
+  // 正式 artifact 和导出件优先，其次普通工作区文件；组内保留原始产出顺序。
+  const primary = (file: OpenFileTarget) => file.kind === 'artifact' || file.deliverable === true
+  const ordered = [...files.filter(primary), ...files.filter((file) => !primary(file))]
+  const hidden = Math.max(0, ordered.length - SHOWN_LIMIT)
+  const shown = expanded ? ordered : ordered.slice(0, SHOWN_LIMIT)
+
   return (
     <div className="turn-produced">
       <span className="turn-produced-label">产物</span>
       <div className="turn-produced-row">
-        {shown.map((file, index) => (
-          <button
-            key={`${file.kind}-${file.path}-${index}`}
-            type="button"
-            className="turn-produced-chip"
-            title={file.path}
-            onClick={() => onOpen(file)}
-          >
-            {basename(file.path)}
-          </button>
-        ))}
+        <div className="turn-produced-files" id={listId}>
+          {shown.map((file) => {
+            const { stem, extension } = filenameParts(file.path)
+            return (
+              <button
+                key={file.kind === 'artifact' ? `artifact:${file.artifactId}` : `file:${file.path}`}
+                type="button"
+                className="turn-produced-chip"
+                title={file.path}
+                aria-label={`打开产物 ${basename(file.path)}`}
+                onClick={() => onOpen(file)}
+              >
+                <FileTypeIcon name={file.path} />
+                <span className="turn-produced-filename">
+                  <span className="turn-produced-stem">{stem}</span>
+                  {extension && <span className="turn-produced-extension">{extension}</span>}
+                </span>
+              </button>
+            )
+          })}
+        </div>
         {hidden > 0 && (
-          <span className="turn-produced-more">+ {hidden} 个文件</span>
+          <button
+            type="button"
+            className="turn-produced-more"
+            aria-expanded={expanded}
+            aria-controls={listId}
+            onClick={() => setExpanded((value) => !value)}
+          >
+            {expanded ? '收起' : `显示更多（${hidden}）`}
+            <span className="turn-produced-chevron" data-open={expanded} aria-hidden="true">
+              <IconChevronDown />
+            </span>
+          </button>
         )}
       </div>
     </div>

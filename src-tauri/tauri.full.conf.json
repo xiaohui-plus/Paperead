@@ -1,0 +1,18 @@
+{
+  "bundle": {
+    "resources": [
+      "resources/paperead-server",
+      "resources/agent",
+      "resources/browser-extension",
+      "resources/offline-dependencies"
+    ],
+    "createUpdaterArtifacts": false,
+    "windows": {
+      "webviewInstallMode": {
+        "type": "offlineInstaller",
+        "silent": true
+      }
+    }
+  }
+}
+

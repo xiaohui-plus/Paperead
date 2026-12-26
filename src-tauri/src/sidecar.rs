@@ -74,6 +74,14 @@ impl Sidecar {
             .stdout(Stdio::from(stdout))
             .stderr(Stdio::from(stderr));
         // 反馈令牌在壳内解密后只经环境变量交给 sidecar，Python 侧不落明文。
+        // Full package resources are independent of the user's library.
+        // Use the same parent as the resolved sidecar executable.
+        if let Some(resource_dir) = executable.parent().and_then(|dir| dir.parent()) {
+            let bundled = resource_dir.join("offline-dependencies");
+            if bundled.join("bundle-manifest.json").is_file() {
+                command.env("PAPEREAD_BUNDLED_DEPS", bundled);
+            }
+        }
         if let Some(feedback_token) = super::feedback::builtin_token() {
             command.env("PAPEREAD_FEEDBACK_TOKEN", feedback_token);
         }

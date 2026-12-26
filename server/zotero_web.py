@@ -861,6 +861,12 @@ def _remote_cache_key(config: dict[str, Any]) -> str:
     return f"{library}:{owner}"
 
 
+def _credential_cache_key(config: dict[str, Any]) -> str:
+    # A newly authorized or restricted key must never reuse an older key's cache.
+    digest = hashlib.sha256(str(config.get("api_key") or "").encode()).hexdigest()
+    return f"{_remote_cache_key(config)}:{digest}"
+
+
 async def _remote_snapshot(
     client: ZoteroWebClient, cache_key: str, refresh: bool = False
 ) -> tuple[list[dict[str, Any]], dict[str, list[dict[str, Any]]]]:
@@ -942,7 +948,7 @@ async def list_remote_items(
     config = _require_config(data_dir)
     async with ZoteroWebClient(config) as client:
         tops, children = await _remote_snapshot(
-            client, _remote_cache_key(config), refresh
+            client, _credential_cache_key(config), refresh
         )
     imported = _imported_keys(store)
     needle = (q or "").strip().casefold()
@@ -991,7 +997,7 @@ async def pull_remote_items(
     errors: list[str] = report["errors"]
     async with ZoteroWebClient(config) as client:
         tops, children = await _remote_snapshot(
-            client, _remote_cache_key(config), False
+            client, _credential_cache_key(config), False
         )
         imported = _imported_keys(store)
         folders_by_key = _folder_map(store)
@@ -1053,7 +1059,7 @@ async def remote_pdf(data_dir, item_key: str) -> tuple[bytes, str]:
     config = _require_config(data_dir)
     async with ZoteroWebClient(config) as client:
         tops, children = await _remote_snapshot(
-            client, _remote_cache_key(config), False
+            client, _credential_cache_key(config), False
         )
         item = next(
             (row for row in tops if str(row.get("key") or "") == item_key), None

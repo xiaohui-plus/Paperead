@@ -15,14 +15,23 @@ export interface MobileServer {
   token: string
 }
 
-/** 安卓 WebView（Tauri）或显式 `?edition=mobile` 时进入移动版。 */
+/** Native mobile shell, including iPadOS desktop-class Safari/WebView user agents. */
+export function isNativeMobileShell(): boolean {
+  if (typeof window === 'undefined') return false
+  const tauri = Boolean((window as any).__TAURI_INTERNALS__?.invoke)
+  return tauri && (/Android|iPhone|iPad|iPod/i.test(navigator.userAgent) ||
+    (/Macintosh/i.test(navigator.userAgent) && navigator.maxTouchPoints > 1))
+}
+
+/** Browser preview and mobile browsers use the same-origin backend; desktop remains desktop. */
 export function isMobileShell(): boolean {
   if (typeof window === 'undefined') return false
-  if (new URLSearchParams(window.location.search).get('edition') === 'mobile') {
-    return true
-  }
-  const tauri = Boolean((window as any).__TAURI_INTERNALS__?.invoke)
-  return tauri && /Android/i.test(navigator.userAgent)
+  if (isNativeMobileShell()) return true
+  const edition = new URLSearchParams(window.location.search).get('edition')
+  if (edition === 'desktop') return false
+  return edition === 'mobile' ||
+    /Android|iPhone|iPad|iPod/i.test(navigator.userAgent) ||
+    (/Macintosh/i.test(navigator.userAgent) && navigator.maxTouchPoints > 1)
 }
 
 /** 补全协议、去掉末尾斜杠；非法输入抛错。 */
@@ -36,7 +45,7 @@ export function normalizeServerBase(input: string): string {
   } catch {
     throw new Error('服务器地址格式不正确')
   }
-  if (!parsed.hostname) throw new Error('服务器地址格式不正确')
+  if (!parsed.hostname || parsed.username || parsed.password || !['http:','https:'].includes(parsed.protocol)) throw new Error('服务器地址格式不正确')
   return `${parsed.protocol}//${parsed.host}`.replace(/\/+$/, '')
 }
 
@@ -92,6 +101,7 @@ export function setOfflineMode(enabled = true): void {
 
 /** 把 `/api/...` 拼成当前服务器的绝对地址。 */
 export function apiUrl(path: string): string {
+  if (!isNativeMobileShell()) return path
   const { base } = loadMobileServer()
   if (!base) return path
   return `${base}${path.startsWith('/') ? path : `/${path}`}`
@@ -104,7 +114,7 @@ export function apiUrl(path: string): string {
  * 地址的请求会绕过它，所以这些地方必须走 apiFetch，否则桌面临时口令校验会 403。
  */
 export function apiFetch(path: string, init?: RequestInit): Promise<Response> {
-  const { base, token } = loadMobileServer()
+  const { base, token } = isNativeMobileShell() ? loadMobileServer() : {base:'',token:''}
   const url = base ? `${base}${path.startsWith('/') ? path : `/${path}`}` : path
   const headers = new Headers(init?.headers || {})
   if (token && !headers.has('X-Paperead-Token')) {
@@ -121,7 +131,7 @@ export function mediaUrl(path: string | null | undefined): string {
   if (!path) return ''
   if (/^(https?:|blob:|data:)/i.test(path)) return path
   // 只改写后端资源；/demo/* 等前端内置文件保持原样
-  if (!path.startsWith('/api')) return path
+  if (!path.startsWith('/api') || !isNativeMobileShell()) return path
   const { base, token } = loadMobileServer()
   if (!base) return path
   const url = `${base}${path.startsWith('/') ? path : `/${path}`}`
@@ -139,7 +149,7 @@ let fetchInstalled = false
  */
 export function installMobileFetch(): void {
   if (fetchInstalled) return
-  if (!isMobileShell() || !hasMobileServer()) return
+  if (!isNativeMobileShell() || !hasMobileServer()) return
   fetchInstalled = true
   const original = window.fetch.bind(window)
   window.fetch = (input: RequestInfo | URL, init?: RequestInit) => {
@@ -162,12 +172,12 @@ export async function testMobileServer(base: string, token: string): Promise<voi
   if (token.trim()) headers['X-Paperead-Token'] = token.trim()
   let res: Response
   try {
-    res = await fetch(`${normalized}/api/health`, { headers })
+    res = await fetch(`${normalized}/api/health`, { headers, signal:AbortSignal.timeout(8000),cache:'no-store' })
   } catch {
     throw new Error('无法连接服务器，请检查地址和网络')
   }
   if (res.status === 403) throw new Error('访问口令不正确')
   if (!res.ok) throw new Error(`服务器返回 HTTP ${res.status}`)
   const data = (await res.json().catch(() => ({}))) as { ok?: boolean; version?: string }
-  if (data.ok === false) throw new Error('服务器健康检查失败')
+  if (data.ok !== true) throw new Error('该地址不是可用的 Paperead 服务')
 }

@@ -1,9 +1,7 @@
-import { useEffect, useState } from 'react'
-import { open as openDialog } from '@tauri-apps/plugin-dialog'
+import { useEffect, useRef, useState } from 'react'
 import { IconClose, IconFolder } from '../components/icons'
-import { isDesktopApp } from '../lib/update'
+import { pickNativeFolder } from '../lib/nativeFolderPicker'
 import { useDialogDrag } from '../lib/useDialogDrag'
-import { LocalFolderBrowser } from './LocalFolderBrowser'
 
 interface Props {
   open: boolean
@@ -26,14 +24,15 @@ function errorText(error: unknown): string {
  * 创建本地项目：名称 + 项目文件夹。
  *
  * 文件夹按钮调用系统选择器（桌面端 dialog 插件），把选中的目录作为项目根目录，
- * agent 后续都在这个目录里读写；浏览器预览没有系统选择器时回退到目录浏览器。
+ * agent 后续都在这个目录里读写；本机浏览器预览也调用操作系统原生选择器。
  */
 export function CreateProjectDialog({ open, busy = false, onClose, onCreate }: Props) {
   const drag = useDialogDrag<HTMLDivElement>()
   const [name, setName] = useState('')
   const [folder, setFolder] = useState('')
   const [error, setError] = useState<string | null>(null)
-  const [browserOpen, setBrowserOpen] = useState(false)
+  const [pickingFolder, setPickingFolder] = useState(false)
+  const pickerRequest = useRef(0)
   const [submitting, setSubmitting] = useState(false)
 
   useEffect(() => {
@@ -41,42 +40,40 @@ export function CreateProjectDialog({ open, busy = false, onClose, onCreate }: P
     setName('')
     setFolder('')
     setError(null)
-    setBrowserOpen(false)
+    setPickingFolder(false)
     setSubmitting(false)
+    return () => { pickerRequest.current += 1 }
   }, [open])
 
   useEffect(() => {
     if (!open) return
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !busy && !submitting) onClose()
+      if (event.key === 'Escape' && !busy && !submitting && !pickingFolder) onClose()
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [open, busy, submitting, onClose])
+  }, [open, busy, submitting, pickingFolder, onClose])
 
   if (!open) return null
 
   const pickFolder = async () => {
+    if (pickingFolder) return
+    const request = ++pickerRequest.current
     setError(null)
-    if (!isDesktopApp()) {
-      setBrowserOpen(true)
-      return
-    }
+    setPickingFolder(true)
     try {
-      const picked = await openDialog({
-        directory: true,
-        multiple: false,
-        title: '选择项目文件夹',
-      })
-      if (typeof picked === 'string' && picked) setFolder(picked)
+      const picked = await pickNativeFolder(folder, '选择项目文件夹')
+      if (request === pickerRequest.current && picked) setFolder(picked)
     } catch (pickError) {
-      setError(errorText(pickError))
+      if (request === pickerRequest.current) setError(errorText(pickError))
+    } finally {
+      if (request === pickerRequest.current) setPickingFolder(false)
     }
   }
 
   // 名称可以留空：为空时用所选文件夹的名字作为项目名
   const ready = Boolean(folder)
-  const pending = busy || submitting
+  const pending = busy || submitting || pickingFolder
 
   const submit = async () => {
     if (!ready || pending) return
@@ -171,21 +168,12 @@ export function CreateProjectDialog({ open, busy = false, onClose, onCreate }: P
             取消
           </button>
           <button className="btn primary" onClick={() => void submit()} disabled={!ready || pending}>
-            {pending ? '创建中…' : '创建项目'}
+            {busy || submitting ? '创建中…' : '创建项目'}
           </button>
         </footer>
       </section>
 
-      <LocalFolderBrowser
-        open={browserOpen}
-        title="选择项目文件夹"
-        initialPath={folder}
-        onClose={() => setBrowserOpen(false)}
-        onSelect={(path) => {
-          setBrowserOpen(false)
-          setFolder(path)
-        }}
-      />
+
     </div>
   )
 }

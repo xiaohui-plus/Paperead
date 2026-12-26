@@ -8,8 +8,12 @@ import {
 } from '../lib/library'
 import { loadModelSettings, readyModel, toPayload } from '../lib/settings'
 import { IconNetwork } from './icons'
+import type { Paper } from '../types'
+import { hasOffline } from '../lib/offlineStore'
+import { canUseBackendPaper } from '../lib/localLlm'
 
 interface Props {
+  paper: Paper
   paperId: string
   onOpenSettings: () => void
   settingsVersion?: number
@@ -22,7 +26,8 @@ const ROLE_CLASS: Record<string, string> = {
   tool: 'r-tool',
 }
 
-export function LineagePanel({ paperId, onOpenSettings, settingsVersion = 0 }: Props) {
+export function LineagePanel({ paper, paperId, onOpenSettings, settingsVersion = 0 }: Props) {
+  const [localOnly, setLocalOnly] = useState(false)
   const [data, setData] = useState<Lineage | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
@@ -39,6 +44,8 @@ export function LineagePanel({ paperId, onOpenSettings, settingsVersion = 0 }: P
 
   const generate = useCallback(
     async (refresh = false) => {
+      if (!await canUseBackendPaper(paperId, await hasOffline(paperId))) { setLocalOnly(true); setLoading(false); return }
+      setLocalOnly(false)
       const cfg = readyModel(loadModelSettings(), 'answer')
       if (!cfg) {
         setNeedsConfig(true)
@@ -79,6 +86,10 @@ export function LineagePanel({ paperId, onOpenSettings, settingsVersion = 0 }: P
         return
       }
       try {
+        const remote = await canUseBackendPaper(paperId, await hasOffline(paperId))
+        if (!alive) return
+        if (!remote) { setLocalOnly(true); setLoading(false); return }
+        setLocalOnly(false)
         const cached = await getLineage(paperId)
         if (!alive) return
         if (cached) {
@@ -102,6 +113,19 @@ export function LineagePanel({ paperId, onOpenSettings, settingsVersion = 0 }: P
     if (!readyModel(loadModelSettings(), 'answer')) return
     void generate(false)
   }, [settingsVersion, needsConfig, generate])
+
+  if (localOnly) {
+    const evidence = paper.blocks.filter(b => /\[(?:\d+[\s,;–-]*)+\]|\([^)]{1,70}\b(?:19|20)\d{2}[a-z]?[^)]{0,30}\)/.test(b.text)).slice(0, 12)
+    const references = paper.blocks.filter(b => /^(references|bibliography|参考文献)\s*$/i.test(b.section || b.text.trim())).slice(0, 12)
+    return <div className="lineage">
+      <p className="lineage-hint">本机文献可以查看文字层中确实存在的引用片段。未连接完整解析服务时，暂不推断文献间的关系，也不会虚构来源。</p>
+      {!evidence.length && !references.length && <p>未找到明确的引用片段；扫描 PDF 需要先 OCR。</p>}
+      {[...new Map([...evidence, ...references].map(b=>[b.id,b])).values()].map(b=>
+        <div className="ln-item" key={b.id}><div className="ln-year">P{b.page}</div><div className="ln-body"><p className="ln-borrow">{b.text.slice(0,1000)}</p></div></div>
+      )}
+      <button className="btn" onClick={() => void generate()}>检查连接并刷新</button>
+    </div>
+  }
 
   if (loading) {
     return (

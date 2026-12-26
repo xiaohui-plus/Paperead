@@ -18,6 +18,7 @@ import re
 import shutil
 import time
 import uuid
+from functools import lru_cache
 from pathlib import Path
 from threading import Lock
 from typing import Any
@@ -48,6 +49,25 @@ class FolderExistsError(ValueError):
 PAGE_WIDTH_MIN = 480
 PAGE_WIDTH_MAX = 1600
 
+_PNG_HEADER = b"\x89PNG\r\n\x1a\n"
+_PNG_END = b"\x00\x00\x00\x00IEND\xaeB`\x82"
+
+
+def _file_key(path: Path) -> tuple[int, int, int]:
+    stat = path.stat()
+    return stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+
+
+@lru_cache(maxsize=256)
+def _cached_page_sizes(path: Path, revision: tuple[int, int, int]) -> tuple[tuple[float, float], ...]:
+    """Cache immutable page geometry by PDF identity and revision, not just paper ID."""
+    with pymupdf.open(str(path)) as doc:
+        return tuple(
+            (round(page.rect.width, 1), round(page.rect.height, 1))
+            for page in doc
+        )
+
+
 
 class LibraryStore:
     def __init__(self, root: Path):
@@ -57,21 +77,34 @@ class LibraryStore:
         self.folders_path = root / "folders.json"
         self.papers_dir.mkdir(parents=True, exist_ok=True)
         self._lock = Lock()
+        self._index_io_lock = Lock()
+        # A small bounded set of striped locks coalesces duplicate requests per PDF.
+        self._page_locks = tuple(Lock() for _ in range(16))
 
     # ── 元信息 ──────────────────────────────────────────
 
     def _read(self) -> list[dict[str, Any]]:
-        if not self.index.exists():
-            return []
-        try:
-            return json.loads(self.index.read_text(encoding="utf-8"))
-        except Exception:
-            return []
+        # Keep concurrent readers from seeing a truncated index during progress writes.
+        with self._index_io_lock:
+            try:
+                return json.loads(self.index.read_text(encoding="utf-8"))
+            except Exception:
+                return []
 
     def _write(self, rows: list[dict[str, Any]]) -> None:
-        self.index.write_text(
-            json.dumps(rows, ensure_ascii=False, indent=1), encoding="utf-8"
-        )
+        # Serialize before touching disk and publish the whole snapshot atomically.
+        # Windows cannot always replace a file while another thread has it open.
+        payload = json.dumps(rows, ensure_ascii=False, indent=1)
+        tmp = self.index.with_name(f"{self.index.name}.{uuid.uuid4().hex}.tmp")
+        try:
+            tmp.write_text(payload, encoding="utf-8")
+            with self._index_io_lock:
+                tmp.replace(self.index)
+        finally:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
 
     def list(self, include_project: bool = False) -> list[dict[str, Any]]:
         """文献库列表。
@@ -707,46 +740,63 @@ class LibraryStore:
         pdf = self.pdf_path(paper_id)
         if not pdf:
             return []
+        lock = self._page_locks[hash(paper_id) % len(self._page_locks)]
         try:
-            doc = pymupdf.open(str(pdf))
+            with lock:
+                sizes = _cached_page_sizes(pdf, _file_key(pdf))
+            # Callers may mutate their own response; keep the cached geometry immutable.
+            return [list(size) for size in sizes]
         except Exception:
             return []
-        try:
-            return [
-                [round(page.rect.width, 1), round(page.rect.height, 1)]
-                for page in doc
-            ]
-        finally:
-            doc.close()
 
     def render_page(self, paper_id: str, page: int, width: int = 1400) -> bytes | None:
-        """把 PDF 的第 N 页（1 起）渲染成 PNG。用于阅读页「原版 PDF」视图。
-
-        结果按「页码 + 宽度」缓存在 `{id}_pages/`：同一页只渲染一次，
-        删论文时整目录一起清掉。
-        """
+        """Render and cache one original-PDF page; never expose a partial PNG."""
+        if page < 1:
+            return None
         pdf = self.pdf_path(paper_id)
         if not pdf:
             return None
         width = max(PAGE_WIDTH_MIN, min(int(width or 1400), PAGE_WIDTH_MAX))
         cached = self.page_dir(paper_id) / f"p{page:04d}@{width}.png"
-        if cached.exists():
-            return cached.read_bytes()
-
-        doc = pymupdf.open(str(pdf))
-        try:
-            if page < 1 or page > len(doc):
+        lock = self._page_locks[hash(paper_id) % len(self._page_locks)]
+        with lock:
+            try:
+                revision = _file_key(pdf)
+            except OSError:
                 return None
-            target = doc[page - 1]
-            zoom = width / target.rect.width if target.rect.width else 1.0
-            pix = target.get_pixmap(matrix=pymupdf.Matrix(zoom, zoom), alpha=False)
-            data = pix.tobytes("png")
-        finally:
-            doc.close()
+            # Recheck after acquiring the lock; rapid scrolling can request one page
+            # several times in parallel. Reject incomplete legacy cache entries.
+            try:
+                if cached.stat().st_mtime_ns >= revision[1]:
+                    data = cached.read_bytes()
+                    if data.startswith(_PNG_HEADER) and data.endswith(_PNG_END):
+                        return data
+            except OSError:
+                pass
 
-        cached.parent.mkdir(parents=True, exist_ok=True)
-        cached.write_bytes(data)
-        return data
+            with pymupdf.open(str(pdf)) as doc:
+                if page > len(doc):
+                    return None
+                target = doc[page - 1]
+                zoom = width / target.rect.width if target.rect.width else 1.0
+                pix = target.get_pixmap(matrix=pymupdf.Matrix(zoom, zoom), alpha=False)
+                data = pix.tobytes("png")
+
+            # Publication is atomic. A cache write failure must not break reading.
+            tmp = cached.with_name(f"{cached.name}.{uuid.uuid4().hex}.tmp")
+            try:
+                if _file_key(pdf) == revision:
+                    cached.parent.mkdir(parents=True, exist_ok=True)
+                    tmp.write_bytes(data)
+                    tmp.replace(cached)
+            except OSError:
+                pass
+            finally:
+                try:
+                    tmp.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            return data
 
     def blocks_path(self, paper_id: str) -> Path:
         return self.papers_dir / f"{paper_id}.blocks.json"

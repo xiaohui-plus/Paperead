@@ -48,6 +48,7 @@ foreach ($file in $prune) {
 }
 # 只在 node_modules 里删文档，skills/*/SKILL.md 是运行时要用到的
 Get-ChildItem (Join-Path $dst "node_modules") -Recurse -File -Filter "*.md" -ErrorAction SilentlyContinue |
+    Where-Object { $_.Name -notmatch '(?i)(license|licence|copying|notice|copyright)' } |
     Remove-Item -Force -ErrorAction SilentlyContinue
 foreach ($name in "test", "tests", "__tests__", "spec", "__mocks__", ".yarn", "third_party") {
     Get-ChildItem $dst -Recurse -Directory -Filter $name -ErrorAction SilentlyContinue |

@@ -33,8 +33,8 @@ import { normalizeMath, renderMathHtml } from '../lib/math'
 import { translateText } from '../lib/library'
 import { readyModel, loadModelSettings, toPayload } from '../lib/settings'
 import { langLabel, loadTargetLang } from '../lib/translation'
-import { canRunLocally, serverReachable } from '../lib/connectivity'
-import { streamLocalChat } from '../lib/localLlm'
+import { serverReachable } from '../lib/connectivity'
+import { canUseNativeLlm, streamLocalChat } from '../lib/localLlm'
 import {
   IconChat,
   IconCheck,
@@ -834,20 +834,16 @@ export function SelectionToolbar({
     }
     const lang = loadTargetLang()
     try {
-      const online = await serverReachable()
-      if (online) {
-        try {
-          const result = await translateText(source, toPayload(cfg), lang)
-          setTranslation({ status: 'done', value: result.translation })
-          return
-        } catch (err) {
-          // 服务端翻译失败但本机通道可用时再兜底一次
-          if (!canRunLocally()) throw err
-        }
-      } else if (!canRunLocally()) {
-        throw new Error('连不上本地服务，请确认服务已启动后重试。')
+      if (canUseNativeLlm(cfg)) {
+        await translateLocally(source, lang)
+      } else if (await serverReachable()) {
+        const result = await translateText(source, toPayload(cfg), lang)
+        setTranslation({status:'done',value:result.translation})
+      } else {
+        // The shared native reading transport explains unresolved desktop key
+        // references instead of sending them to a third-party provider.
+        await translateLocally(source, lang)
       }
-      await translateLocally(source, lang)
     } catch (err) {
       const message = err instanceof Error ? err.message : '翻译失败，请稍后重试'
       setTranslation({ status: 'error', message })
@@ -1839,19 +1835,16 @@ export function AnnotationToolbar({
     }
     const lang = loadTargetLang()
     try {
-      const online = await serverReachable()
-      if (online) {
-        try {
-          const result = await translateText(source, toPayload(cfg), lang)
-          setTranslation({ status: 'done', value: result.translation })
-          return
-        } catch (err) {
-          if (!canRunLocally()) throw err
-        }
-      } else if (!canRunLocally()) {
-        throw new Error('连不上本地服务，请确认服务已启动后重试。')
+      if (canUseNativeLlm(cfg)) {
+        await translateLocally(source, lang)
+      } else if (await serverReachable()) {
+        const result = await translateText(source, toPayload(cfg), lang)
+        setTranslation({status:'done',value:result.translation})
+      } else {
+        // The shared native reading transport explains unresolved desktop key
+        // references instead of sending them to a third-party provider.
+        await translateLocally(source, lang)
       }
-      await translateLocally(source, lang)
     } catch (err) {
       const message = err instanceof Error ? err.message : '翻译失败，请稍后重试'
       setTranslation({ status: 'error', message })
@@ -2201,19 +2194,16 @@ export function AnnotationContextMenu({
     }
     const lang = loadTargetLang()
     try {
-      const online = await serverReachable()
-      if (online) {
-        try {
-          const result = await translateText(source, toPayload(cfg), lang)
-          setTranslation({ status: 'done', value: result.translation })
-          return
-        } catch (err) {
-          if (!canRunLocally()) throw err
-        }
-      } else if (!canRunLocally()) {
-        throw new Error('连不上本地服务，请确认服务已启动后重试。')
+      if (canUseNativeLlm(cfg)) {
+        await translateLocally(source, lang)
+      } else if (await serverReachable()) {
+        const result = await translateText(source, toPayload(cfg), lang)
+        setTranslation({status:'done',value:result.translation})
+      } else {
+        // The shared native reading transport explains unresolved desktop key
+        // references instead of sending them to a third-party provider.
+        await translateLocally(source, lang)
       }
-      await translateLocally(source, lang)
     } catch (err) {
       const message = err instanceof Error ? err.message : '翻译失败，请稍后重试'
       setTranslation({ status: 'error', message })

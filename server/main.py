@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import hashlib
 import json
 import logging
@@ -152,6 +153,7 @@ from server.research import build_router as build_research_router
 from server.research.abstracts import fill_one as fill_abstract
 from server.research.search import LibrarySearch
 from server.research.search_api import build_router as build_internal_router
+from server.research.zotero_api import build_router as build_zotero_agent_router
 from server.research.tools_api import build_router as build_tools_router
 from server.toolchain_api import router as toolchain_router
 from server.runtime import (
@@ -362,6 +364,8 @@ app.include_router(
     )
 )
 
+app.include_router(build_zotero_agent_router(DATA_DIR))
+
 # 浏览器插件接口：独立命名空间与作用域 token，不暴露主应用 token。
 plugin_registry = PluginRegistry(config_dir() / "plugins.json")
 app.include_router(
@@ -531,6 +535,90 @@ class LLMConfigIn(BaseModel):
         if not self._runtime_key:
             raise ValueError("请检查 DEEPSEEK_API_KEY 环境变量及 DeepSeek 官方接口地址")
         return self
+
+
+class ReadingPromptMessageIn(BaseModel):
+    role: str = Field(pattern="^(system|user|assistant)$")
+    content: str = Field(min_length=1, max_length=40000)
+
+
+class ReadingPromptIn(BaseModel):
+    config: LLMConfigIn
+    messages: list[ReadingPromptMessageIn] = Field(min_length=1, max_length=12)
+    temperature: float = Field(default=0.2, ge=0, le=2)
+    max_tokens: int = Field(default=4000, ge=1, le=8000)
+
+    @model_validator(mode="after")
+    def bounded_text(self) -> ReadingPromptIn:
+        if sum(len(message.content) for message in self.messages) > 48000:
+            raise ValueError("阅读 AI 上下文过长")
+        if self.messages[-1].role != "user":
+            raise ValueError("阅读 AI 请求缺少用户内容")
+        return self
+
+
+@app.get("/api/papers/{paper_id}/reading-available")
+def reading_available(paper_id: str) -> dict:
+    """Cheap ownership check for mobile cached copies, without reading blocks."""
+    return {"available": store.get(paper_id) is not None}
+
+
+@app.post("/api/reading/prompt/stream")
+async def reading_prompt_stream(req: ReadingPromptIn, request: Request) -> StreamingResponse:
+    """Stateless text-only reading AI for locally imported/cached documents.
+
+    Uses the same token/origin guard and model key reference validator as other
+    reading endpoints. It does not upload files, register papers, store history,
+    accept tools or images, or export any stored/environment secret.
+    """
+    # Source development without TOKEN is local-only. A paired native device has
+    # the normal token header checked by middleware. Explicit action header also
+    # prevents a cross-origin HTML form from submitting requests.
+    if request.headers.get("x-paperead-local-action") != "reading-prompt":
+        raise HTTPException(status_code=403, detail="只能从 Paperead 阅读页发起请求")
+    local = request.client and request.client.host in {"127.0.0.1", "::1", "localhost", "testclient"}
+    if not TOKEN and not local:
+        raise HTTPException(status_code=403, detail="请先连接已配对的 Paperead 服务")
+
+    async def generate():
+        backend = None
+        emitted = False
+        try:
+            backend = OpenAICompatBackend(LLMConfig(
+                api_key=req.config._runtime_key, base_url=req.config.base_url.rstrip("/"),
+                model=req.config.model, timeout=min(max(req.config.timeout, 10), 180),
+            ))
+            async for delta in backend.chat_stream(
+                [message.model_dump() for message in req.messages],
+                temperature=req.temperature, max_tokens=req.max_tokens,
+            ):
+                if await request.is_disconnected():
+                    return
+                if delta:
+                    emitted = True
+                    yield _sse({"type": "delta", "text": delta})
+            if not emitted:
+                yield _sse({"type": "error", "code": "empty_content", "message": "模型没有返回正文，请检查模型配置后重试。"})
+                return
+            yield _sse({"type": "done"})
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            code, message = classify_error(exc)
+            if code == "unknown":
+                message = "阅读 AI 请求未完成，请检查模型服务并重试。"
+            # Provider error details can contain request text and credentials.
+            log.warning("本机阅读 AI 请求失败 (%s, %s)", code, type(exc).__name__)
+            yield _sse({"type": "error", "code": code, "message": message})
+        finally:
+            client = getattr(backend, "_client", None)
+            if client is not None:
+                with contextlib.suppress(Exception):
+                    await client.close()
+
+    return StreamingResponse(generate(), media_type="text/event-stream", headers={
+        "Cache-Control": "no-store", "X-Accel-Buffering": "no",
+    })
 
 
 class FormulaReq(BaseModel):
@@ -1146,6 +1234,7 @@ async def put_zotero_web(req: ZoteroWebIn) -> dict:
             detail="无法从 API Key 读取用户 ID，请手动填写用户 ID",
         )
     zotero_web.save_config(DATA_DIR, config)
+    zotero_web.reset_remote_cache()
     return {**zotero_web.public_config(DATA_DIR), "username": info.get("username")}
 
 
@@ -1547,14 +1636,14 @@ def _engine_pdf_meta(paper_id: str, lang: str, mode: str = "mono") -> dict | Non
     return {**meta, "path": path, "mode": "dual" if name == meta.get("dual_file") else "mono"}
 
 
-def _mark_engine_pdf(paper_id: str, job: dict) -> None:
+def _mark_engine_pdf(paper_id: str, job: dict) -> bool:
     """任务收尾时登记引擎成品 PDF；只有成功/部分成功才对外提供。"""
     saved = job.get("_engine_pdf")
     if not saved or job.get("status") not in {"succeeded", "partial"}:
-        return
+        return True
     path = Path(saved)
     if not path.is_file():
-        return
+        return False
     lang = str(job.get("lang") or "zh-Hans")
     base = _engine_output_dir(paper_id, lang)
     meta = {
@@ -1571,11 +1660,13 @@ def _mark_engine_pdf(paper_id: str, job: dict) -> None:
             meta["source_sha256"] = _pdf_sha256(source)
         meta["pdf_sha256"] = _pdf_sha256(path)
         base.mkdir(parents=True, exist_ok=True)
-        (base / "engine.json").write_text(
-            json.dumps(meta, ensure_ascii=False), encoding="utf-8"
-        )
+        meta_tmp = base / "engine.json.tmp"
+        meta_tmp.write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
+        meta_tmp.replace(base / "engine.json")
+        return True
     except OSError as exc:
         log.warning("登记引擎译文 PDF 失败：%s", exc)
+        return False
 
 
 @app.get("/api/papers/{paper_id}/translation/manifest")
@@ -1689,19 +1780,36 @@ def _job_blocks_since(job: dict, since: int) -> tuple[list[dict], int]:
     return blocks, max(0, since) + len(ids)
 
 
+@lru_cache(maxsize=128)
+def _cached_job_counts(
+    path: Path, size: int, mtime_ns: int, ctime_ns: int, paper_id: str, lang: str,
+) -> tuple[float, int, int]:
+    # The blocks file is atomically replaced; no stale counts after an edit.
+    # Only immutable counters are retained, not entire papers or translated text.
+    all_blocks = json.loads(path.read_text(encoding="utf-8"))
+    manifest = build_manifest(all_blocks, paper_id, lang)
+    return manifest["coverage"], manifest["pending"], manifest["eligible_total"]
+
+
 def _job_payload(job: dict, since: int = 0) -> dict:
     blocks, next_cursor = _job_blocks_since(job, since)
     payload = public_job(job, blocks=blocks, since=next_cursor)
     payload["next_cursor"] = next_cursor
-    all_blocks = store.read_blocks(str(job["paper_id"])) or []
-    manifest = build_manifest(
-        all_blocks,
-        str(job["paper_id"]),
-        str(job.get("lang") or "zh-Hans"),
-    )
-    payload["coverage"] = manifest["coverage"]
-    payload["pending"] = manifest["pending"]
-    payload["eligible"] = manifest["eligible_total"]
+    paper_id = str(job["paper_id"])
+    lang = str(job.get("lang") or "zh-Hans")
+    path = store.blocks_path(paper_id)
+    try:
+        st = path.stat()
+        coverage, pending, eligible = _cached_job_counts(
+            path, st.st_size, st.st_mtime_ns, st.st_ctime_ns, paper_id, lang,
+        )
+    except (OSError, ValueError, TypeError):
+        # Missing/invalid snapshot can be transient while parsing a document.
+        manifest = build_manifest(store.read_blocks(paper_id) or [], paper_id, lang)
+        coverage, pending, eligible = manifest["coverage"], manifest["pending"], manifest["eligible_total"]
+    payload["coverage"] = coverage
+    payload["pending"] = pending
+    payload["eligible"] = eligible
     return payload
 
 
@@ -1711,7 +1819,11 @@ def _launch_translation_job(
     auto_highlights: bool = False,
 ) -> None:
     job["status"] = "queued"
+    if (job.get("error") or {}).get("code") == "rate_limit":
+        # A deliberate user retry after exhausted provider retries is gentler.
+        job["_engine_qps"] = max(2, int(job.get("_engine_qps") or 16) // 2)
     job["error"] = None
+    job.pop("_engine_failure", None)
     job["cancel_requested"] = False
     job["resume_available"] = False
     job["finished_at"] = 0
@@ -2068,6 +2180,10 @@ async def translated_page_png(
 
 @app.get("/api/papers/{paper_id}/blocks")
 async def paper_blocks(paper_id: str) -> dict:
+    return await asyncio.to_thread(_paper_blocks_snapshot, paper_id)
+
+
+def _paper_blocks_snapshot(paper_id: str) -> dict:
     row = store.get(paper_id)
     if not row:
         raise HTTPException(status_code=404, detail="论文不存在")
@@ -4853,7 +4969,18 @@ async def translate_stream(paper_id: str, req: TranslateReq) -> StreamingRespons
 
 
 def _flush_job(paper_id: str, job: dict, all_blocks: list[dict]) -> None:
-    store.write_blocks(paper_id, all_blocks)
+    # Formula recognition is allowed to finish while a full PDF job is running.
+    # Preserve the newer LaTeX fields and serialize against its read/modify/write.
+    # The translation job owns translated text, not formula recognition data.
+    with store._lock:
+        latest = store.read_blocks(paper_id) or []
+        by_id = {str(b.get("id")): b for b in latest}
+        for block in all_blocks:
+            current = by_id.get(str(block.get("id")))
+            if current is not None and current.get("text") == block.get("text"):
+                if "latex" in current:
+                    block["latex"] = current["latex"]
+        store.write_blocks(paper_id, all_blocks)
     job["published_ids"] = list(job.get("translated_ids") or [])
     write_translation_job(DATA_DIR, job)
 
@@ -4907,7 +5034,13 @@ def _finish_job(
         and (int(report.get("pending") or 0) > 0 or not job.get("_engine_pdf"))
     )
     # 引擎跑过的话，把它的成品 PDF 登记为译文 PDF（按最终 blocks 计算缓存键）。
-    _mark_engine_pdf(paper_id, job)
+    if not _mark_engine_pdf(paper_id, job):
+        job["status"] = "paused"
+        job["resume_available"] = True
+        job["error"] = {
+            "code": "engine_io",
+            "message": "译文已生成，但无法登记 PDF 文件；请检查数据目录权限或磁盘空间后重试。",
+        }
     write_translation_job(DATA_DIR, job)
     return job
 
@@ -4937,23 +5070,28 @@ async def _try_engine_translation(
 
     base_done = int(job.get("done") or 0)
     progress_state = {"at": 0.0, "stage": ""}
+    job.pop("_engine_failure", None)
+    qps = max(1, min(16, int(job.get("_engine_qps") or 16)))
 
     def on_progress(stage: str, stage_done: int, stage_total: int) -> None:
-        # 引擎按自己的阶段推进：这里只上报它真实的阶段与阶段内计数，
-        # 不再把比例换算成「已翻译块数」——两套计数没有一一对应关系。
-        now = time.time()
+        # High-frequency callbacks are real phase counters, not block coverage.
+        if stage == "done":
+            stage, stage_done, stage_total = "save", 1, 1
+        now = time.monotonic()
         changed = stage != progress_state["stage"]
+        previous = (job.get("stage"), job.get("stage_done"), job.get("stage_total"))
+        current = (stage, int(stage_done), int(stage_total))
+        if current == previous:
+            return
+        job["stage"], job["stage_done"], job["stage_total"] = current
         if not changed and now - progress_state["at"] < 1.0:
             return
         progress_state["at"] = now
         progress_state["stage"] = stage
-        job["stage"] = stage
-        job["stage_done"] = int(stage_done)
-        job["stage_total"] = int(stage_total)
         try:
             write_translation_job(DATA_DIR, job)
         except Exception:
-            pass
+            log.debug("Could not persist intermediate translation phase", exc_info=True)
 
     cfg_payload = {
         "api_key": cfg._runtime_key,
@@ -4965,18 +5103,31 @@ async def _try_engine_translation(
     engine_dir = _engine_output_dir(paper_id, lang)
     # 只留单语成品：阅读页的「对照」是左原文 PDF + 右译文 PDF 两栏，
     # 不需要引擎把双语并排印在同一份 PDF 里。
-    engine_pdf = engine_dir / "babeldoc.mono.pdf"
+    previous_meta = _engine_pdf_meta(paper_id, lang)
+    engine_pdf = previous_meta["path"] if previous_meta else engine_dir / "babeldoc.mono.pdf"
+    # Each attempt writes a distinct candidate. The registered prior PDF remains
+    # readable even while a new translation fails, is cancelled, or is validated.
+    candidate_pdf = engine_dir / f"babeldoc.mono.{os.urandom(8).hex()}.pdf"
+    piece_pdf = candidate_pdf.with_suffix(".incremental.pdf")
+
+    def discard_candidate() -> None:
+        for path in (candidate_pdf, piece_pdf):
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                log.debug("Could not remove unsuccessful candidate %s", path.name)
+
     # 增量重译：只翻「失败/未完成」的页，已译页由 PDF 合并保留，
     # 避免把整篇已译内容重复解析、重复排版。
     target_pages = sorted(
         {int(b.get("page") or 0) for _, b in targets if int(b.get("page") or 0) > 0}
     )
-    page_count = int(manifest.get("page_count") or 0) or int(
-        (store.get(paper_id) or {}).get("pages") or 0
+    page_count = int((store.get(paper_id) or {}).get("pages") or 0) or int(
+        manifest.get("page_count") or 0
     )
     incremental = (
         bool(target_pages)
-        and _engine_pdf_meta(paper_id, lang) is not None
+        and previous_meta is not None
         and engine_pdf.is_file()
         and page_count > 0
         and len(target_pages) < page_count
@@ -4994,11 +5145,11 @@ async def _try_engine_translation(
         pass
     try:
         if incremental:
-            piece_pdf = engine_dir / "babeldoc.mono.incremental.pdf"
             il, engine_stats = await babeldoc_engine.run(
                 pdf,
                 cfg_payload,
                 on_progress=on_progress,
+                qps=qps,
                 should_cancel=lambda: bool(job.get("cancel_requested")),
                 save_pdf=piece_pdf,
                 pages=target_pages,
@@ -5017,14 +5168,14 @@ async def _try_engine_translation(
                     engine_pdf,
                     Path(piece),
                     set(target_pages),
-                    engine_pdf,
+                    candidate_pdf,
                 )
                 try:
                     Path(piece).unlink(missing_ok=True)
                 except OSError:
                     pass
             if merged:
-                saved_pdf = str(engine_pdf)
+                saved_pdf = str(candidate_pdf)
             else:
                 # 增量产物页数对不上等异常：回退整篇重跑。已译文本会命中引擎
                 # 翻译缓存（不重复调用模型），只是重新解析排版，结果仍然正确。
@@ -5033,8 +5184,9 @@ async def _try_engine_translation(
                     pdf,
                     cfg_payload,
                     on_progress=on_progress,
+                    qps=qps,
                     should_cancel=lambda: bool(job.get("cancel_requested")),
-                    save_pdf=engine_pdf,
+                    save_pdf=candidate_pdf,
                 )
                 saved_pdf = engine_stats.get("mono_pdf")
         else:
@@ -5042,28 +5194,62 @@ async def _try_engine_translation(
                 pdf,
                 cfg_payload,
                 on_progress=on_progress,
+                qps=qps,
                 should_cancel=lambda: bool(job.get("cancel_requested")),
-                save_pdf=engine_pdf,
+                save_pdf=candidate_pdf,
             )
             saved_pdf = engine_stats.get("mono_pdf")
+    except asyncio.CancelledError:
+        discard_candidate()
+        raise
     except babeldoc_engine.EngineCancelled:
+        discard_candidate()
         job["cancel_requested"] = True
         job["done"] = base_done
         return False
-    except Exception as exc:  # noqa: BLE001 - 引擎任何异常都只降级，不影响主流程
-        log.warning("BabelDOC 引擎失败：%s", exc)
+    except babeldoc_engine.EngineError as exc:
+        discard_candidate()
+        log.warning("BabelDOC 引擎失败 (%s)：%s", exc.code, exc)
         job["done"] = base_done
+        job["_engine_failure"] = {"code": exc.code, "message": exc.user_message}
+        return False
+    except Exception:
+        discard_candidate()
+        # Preserve the full diagnostic in logs, but never return raw provider responses
+        # as a toast or job error (they may contain request data).
+        log.exception("BabelDOC 引擎发生意外错误")
+        job["done"] = base_done
+        job["_engine_failure"] = {
+            "code": "engine_failed",
+            "message": "PDF 翻译未完成，已保留原文；可以稍后重试。",
+        }
         return False
 
     eligible = set(manifest["eligible_ids"])
-    mapped, stats = babeldoc_engine.map_translations(
-        il, all_blocks, lang, eligible_ids=eligible
-    )
+    try:
+        mapped, stats = await asyncio.to_thread(
+            babeldoc_engine.map_translations, il, all_blocks, lang, eligible_ids=eligible
+        )
+    except asyncio.CancelledError:
+        discard_candidate()
+        raise
+    except Exception:
+        discard_candidate()
+        log.exception("BabelDOC paragraph mapping failed")
+        job["_engine_failure"] = {
+            "code": "engine_failed",
+            "message": "未能将译文与正文对齐，已保留原文和已有译文；可以重试。",
+        }
+        return False
+    if job.get("cancel_requested"):
+        discard_candidate()
+        return False
     log.info("BabelDOC 映射结果：%s", stats)
     # engine_pdf_only：正文早就译完，这次只要引擎的成品 PDF，映射为空是正常的。
     pdf_only = bool(job.get("engine_pdf_only"))
     verified_pdf = bool(saved_pdf and engine_stats.get("native_pdf_verified"))
     if not mapped and not pdf_only and not verified_pdf:
+        discard_candidate()
         job["done"] = base_done
         return False
 
@@ -5079,13 +5265,11 @@ async def _try_engine_translation(
         page = int(block.get("page") or 0)
         pending_pages[page] = pending_pages.get(page, 0) + 1
 
-    # 按页落盘：前端轮询能看到译文逐页出现，而不是最后一次性刷新
-    for page in sorted(pending_pages):
-        job["current_page"] = page
-        job["done"] = len(job.get("translated_ids") or [])
-        _flush_job(paper_id, job, all_blocks)
-        await asyncio.sleep(0)
-
+    # All mapped rows above already changed in one pass. A per-page full-file
+    # rewrite publishes the same complete snapshot N times and freezes the event
+    # loop on long PDFs. Persist exactly one snapshot before publishing the ids.
+    if pending_pages:
+        job["current_page"] = max(pending_pages)
     job["done"] = len(job.get("translated_ids") or [])
     job["concurrency"] = 1
     _flush_job(paper_id, job, all_blocks)
@@ -5157,9 +5341,9 @@ async def _run_translation_job(
                     if not await _try_engine_translation(
                         paper_id, job, cfg, all_blocks, [], manifest
                     ):
-                        fatal = {
+                        fatal = job.pop("_engine_failure", None) or {
                             "code": "engine_failed",
-                            "message": "全局翻译引擎没能生成译文 PDF，任务已暂停；可稍后重试。",
+                            "message": "未能生成译文 PDF，已保留已有结果；可以稍后重试。",
                         }
                 _finish_job(paper_id, job, all_blocks, fatal=fatal)
                 return
@@ -5185,9 +5369,9 @@ async def _run_translation_job(
                     paper_id,
                     job,
                     all_blocks,
-                    fatal={
+                    fatal=job.pop("_engine_failure", None) or {
                         "code": "engine_failed",
-                        "message": "全局翻译引擎未能完成翻译，任务已暂停；可稍后重试。",
+                        "message": "PDF 翻译未完成，已保留已有结果；可以稍后重试。",
                     },
                 )
                 return

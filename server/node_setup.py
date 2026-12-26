@@ -82,8 +82,13 @@ def system_exe() -> Path | None:
             candidate = root / rel / ("node.exe" if os.name == "nt" else "node")
             if candidate.is_file():
                 return candidate
-    from server.dependency_paths import dependency_data_roots, find_system_executable
+    from server.dependency_paths import bundled_dependency_root, dependency_data_roots, find_system_executable
 
+    bundled = bundled_dependency_root()
+    if bundled is not None:
+        candidate = bundled / "engines" / "node" / NODE_VERSION / "node.exe"
+        if candidate.is_file():
+            return candidate
     found = find_system_executable("node") or find_system_executable("node.exe")
     if found:
         return Path(found)

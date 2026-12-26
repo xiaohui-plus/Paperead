@@ -6,12 +6,18 @@
  *
  * 手机上只改译文（`saveOfflineBlocks`），不回传电脑，避免和电脑端的数据分叉。
  */
-import type { Paper } from '../types';
+import type { Annotation } from './library';
+import { isMobileShell } from './mobile';
+import type { Block, Paper } from '../types';
+import type { ExtractedPdfText } from './localPdfText';
+import { isLocalMarkdown, isLocalLibraryDocument, localId, readLocalPdfMeta, readLocalPdfMetadata, removeLocalPdfState, seedLocalAnnotations } from './localPdfState';
 
 const DB_NAME = 'paperead-offline';
-const DB_VERSION = 2;
+const DB_VERSION = 4;
+const SUMMARY_STORE = 'paperSummaries';
 const STORE = 'papers';
 const CHAT_STORE = 'chats';
+const AI_STORE = 'readingAi';
 /** 页图渲染宽度：和 PdfPages 的默认宽度一致，离线预览不用再请求 */
 const PAGE_WIDTH = 1000;
 
@@ -32,7 +38,7 @@ export interface OfflineRecord {
   bytes: number;
   updatedAt: number;
   /** 来源：电脑解析的论文，或从 StoryReader 导入的书 */
-  source?: 'paper' | 'storyreader';
+  source?: 'paper' | 'storyreader' | 'markdown';
 }
 
 export interface OfflineSummary {
@@ -43,7 +49,12 @@ export interface OfflineSummary {
   updatedAt: number;
   hasPdf: boolean;
   pages: number;
-  source: 'paper' | 'storyreader';
+  source: 'paper' | 'storyreader' | 'markdown';
+  filename?: string;
+  folderId?: string | null;
+  readPct?: number;
+  annotationCount?: number;
+  thumbUrl?: string | null;
 }
 
 export interface DownloadProgress {
@@ -60,8 +71,18 @@ function openDb(): Promise<IDBDatabase> {
       if (!db.objectStoreNames.contains(STORE)) {
         db.createObjectStore(STORE, { keyPath: 'id' });
       }
+      if (!db.objectStoreNames.contains(SUMMARY_STORE)) {
+        const summary = db.createObjectStore(SUMMARY_STORE,{keyPath:'id'});
+        // Existing libraries are migrated once. Subsequent opens read only metadata, not blocks/PDF/page rasters.
+        const cursor=request.transaction!.objectStore(STORE).openCursor();
+        cursor.onsuccess=()=>{const row=cursor.result;if(!row)return;const record=row.value as OfflineRecord;summary.put({...summarize(record),thumb:record.thumb});row.continue()};
+      }
       if (!db.objectStoreNames.contains(CHAT_STORE)) {
         db.createObjectStore(CHAT_STORE, { keyPath: 'paperId' });
+      }
+      if (!db.objectStoreNames.contains(AI_STORE)) {
+        const ai = db.createObjectStore(AI_STORE, { keyPath: 'id' });
+        ai.createIndex('byPaper', 'paperId');
       }
     };
     request.onsuccess = () => resolve(request.result);
@@ -143,7 +164,7 @@ export async function downloadPaper(
   const thumb = await fetchBlob(`/api/papers/${paperId}/thumb.png`);
   report('thumb', 1, 1);
 
-  const pagePaths = collectPagePaths(paperId, payload);
+  const pagePaths = pdf ? [] : collectPagePaths(paperId, payload);
   const paths = collectAssetPaths(payload);
   const assets: OfflineAsset[] = [];
 
@@ -181,6 +202,9 @@ export async function downloadPaper(
   };
 
   await putRecord(record);
+  if(isMobileShell()){
+    try{const res=await fetch(`/api/papers/${encodeURIComponent(paperId)}/annotations`);if(res.ok){const data=await res.json() as {annotations?:Annotation[]};await seedLocalAnnotations(paperId,data.annotations??[])}}catch{/* offline annotation snapshot is best effort */}
+  }
 
   report('done', 1, 1);
   return summarize(record);
@@ -189,8 +213,9 @@ export async function downloadPaper(
 async function putRecord(record: OfflineRecord): Promise<void> {
   const db = await openDb();
   try {
-    const tx = db.transaction(STORE, 'readwrite');
+    const tx = db.transaction([STORE,SUMMARY_STORE], 'readwrite');
     tx.objectStore(STORE).put(record);
+    tx.objectStore(SUMMARY_STORE).put({...summarize(record),thumb:record.thumb});
     await finish(tx);
   } finally {
     db.close();
@@ -206,7 +231,8 @@ function summarize(record: OfflineRecord): OfflineSummary {
     updatedAt: record.updatedAt,
     hasPdf: Boolean(record.pdf) || record.assets.some((asset) => /\/page\/\d+\.png/.test(asset.path)),
     pages: Number(record.payload.page_count ?? 0),
-    source: record.source === 'storyreader' ? 'storyreader' : 'paper',
+    source: record.source ?? 'paper',
+    filename: typeof record.payload.filename === 'string' ? record.payload.filename : undefined,
   };
 }
 
@@ -238,17 +264,87 @@ export async function saveOfflineBlocks(
 ): Promise<void> {
   const record = await getRecord(paperId);
   if (!record) return;
+  // UI blocks can contain ephemeral blob URLs. The persisted source blocks
+  // retain their original asset paths; only finished translation text changes.
+  const incoming = new Map((blocks as Block[]).map(b => [b.id,b]))
+  const stored = (record.payload.blocks ?? []) as Block[]
+  const next = stored.length ? stored.map(b => {
+    const update = incoming.get(b.id)
+    return update ? {...b,translated:update.translated} : b
+  }) : blocks
   record.payload = {
-    ...record.payload,
-    blocks,
-    ...(translationLang ? { translation_lang: translationLang } : {}),
+    ...record.payload, blocks:next,
+    ...(translationLang ? { translation_lang:translationLang } : {}),
   };
-  record.bytes = recordBytes(record);
-  record.updatedAt = Date.now();
-  await putRecord(record);
-  // 只丢弃「解析结果」缓存，不回收 blob URL：正文可能正被当前页面引用
-  readCache.delete(paperId);
+  record.bytes=recordBytes(record);record.updatedAt=Date.now()
+  await putRecord(record)
+  // Keep the active PDF/image URLs alive when refreshing the local index.
+  const cached=readCache.get(paperId)
+  if(cached) readCache.set(paperId,{...cached,paper:{...cached.paper,
+    blocks:cached.paper.blocks.map(b=>{
+      const update=incoming.get(b.id);return update?{...b,translated:update.translated}:b
+    }),...(translationLang?{translation_lang:translationLang}:{})}})
 }
+
+const textIndexRequests = new Map<string,Promise<ExtractedPdfText>>()
+export function ensureLocalPdfText(paperId:string,pdfUrl:string):Promise<ExtractedPdfText>{
+  const pending=textIndexRequests.get(paperId)
+  if(pending)return pending
+  const task=(async()=>{
+    const record=await getRecord(paperId)
+    if(!record)throw new Error('本机 PDF 不存在')
+    if(record.payload.text_index_ready===true)return{
+      blocks:(record.payload.blocks??[]) as Block[],
+      pageSizes:(record.payload.page_sizes??[]) as [number,number][],
+      indexedPages:Number(record.payload.text_index_pages??0),
+    }
+    const {extractLocalPdfText}=await import('./localPdfText')
+    const result=await extractLocalPdfText(pdfUrl)
+    // The user may have removed this local record while indexing.
+    const latest=await getRecord(paperId)
+    if(latest){
+      latest.payload={...latest.payload,blocks:result.blocks,page_sizes:result.pageSizes,
+        text_index_ready:true,text_index_pages:result.indexedPages}
+      latest.bytes=recordBytes(latest);latest.updatedAt=Date.now()
+      await putRecord(latest)
+      const cached=readCache.get(paperId)
+      if(cached)readCache.set(paperId,{...cached,textIndexReady:true,textIndexedPages:result.indexedPages,
+        paper:{...cached.paper,blocks:result.blocks,page_sizes:result.pageSizes}})
+    }
+    return result
+  })()
+  textIndexRequests.set(paperId,task)
+  void task.finally(()=>{if(textIndexRequests.get(paperId)===task)textIndexRequests.delete(paperId)}).catch(()=>undefined)
+  return task
+}
+
+/** Local AI results never go into mirrored app settings or the paper server. */
+export async function readLocalReadingAi<T>(paperId:string,key:string):Promise<T|null>{
+  const db=await openDb()
+  try{return await new Promise((resolve,reject)=>{
+    const req=db.transaction(AI_STORE).objectStore(AI_STORE).get(paperId+'::'+key)
+    req.onsuccess=()=>resolve(req.result?.value??null)
+    req.onerror=()=>reject(req.error)
+  })}finally{db.close()}
+}
+export async function listLocalReadingAi<T>(paperId:string,prefix:string):Promise<{key:string;value:T}[]>{
+  const db=await openDb()
+  try{return await new Promise((resolve,reject)=>{
+    const req=db.transaction(AI_STORE).objectStore(AI_STORE).index('byPaper').getAll(paperId)
+    req.onsuccess=()=>resolve((req.result??[]).filter((row:any)=>row.id.startsWith(paperId+'::'+prefix))
+      .map((row:any)=>({key:row.id.slice(paperId.length+2),value:row.value as T})))
+    req.onerror=()=>reject(req.error)
+  })}finally{db.close()}
+}
+export async function writeLocalReadingAi(paperId:string,key:string,value:unknown):Promise<void>{
+  const db=await openDb()
+  try{
+    const tx=db.transaction(AI_STORE,'readwrite')
+    tx.objectStore(AI_STORE).put({id:paperId+'::'+key,paperId,value})
+    await finish(tx)
+  }finally{db.close()}
+}
+
 
 /** 从 StoryReader 导入的书：直接写入离线库，阅读时和下载的论文走同一条路径。 */
 export async function saveLocalDocument(
@@ -271,28 +367,83 @@ export async function saveLocalDocument(
   return summarize(record);
 }
 
-export async function listOffline(): Promise<OfflineSummary[]> {
-  const db = await openDb();
+/** Plain UTF-8 Markdown document, including the exact uploaded source bytes.
+ * Unlike StoryReader import, this keeps Markdown syntax intact and has no PDF. */
+export async function importLocalMarkdown(file:File):Promise<OfflineSummary>{
+  if(!/\.(?:md|markdown)$/i.test(file.name))throw new Error('请选择 Markdown 文件（.md / .markdown）')
+  if(file.size>10*1024*1024)throw new Error('单个 Markdown 文件不得超过 10 MB')
+  if(!file.size)throw new Error('Markdown 文件为空')
+  let text:string
+  try{text=new TextDecoder('utf-8',{fatal:true}).decode(await file.arrayBuffer())}catch{throw new Error('请将 Markdown 文件保存为 UTF-8 编码后导入')}
+  if(!text.trim())throw new Error('Markdown 文件为空')
+  const heading=text.replace(/^---\s*\r?\n[\s\S]*?\r?\n---\s*(?:\r?\n|$)/,'').split(/\r?\n/).find(line=>/^#\s+\S/.test(line))
+  const title=(heading?.replace(/^#\s+/,'').replace(/\s+#+\s*$/,'')||file.name.replace(/\.(?:md|markdown)$/i,'')).trim().slice(0,200)
+  const id='localmd-'+localId()
+  const record:OfflineRecord={id,title,authors:'',payload:{filename:file.name,title,paper_id:id,page_count:0,blocks:[]},
+    pdf:null,thumb:null,assets:[{path:'markdown-original',blob:file}],bytes:file.size,updatedAt:Date.now(),source:'markdown'}
+  await putRecord(record)
+  return summarize(record)
+}
+export interface LocalMarkdownDocument {id:string;title:string;filename:string;text:string;original:Blob;progress:number}
+export async function readLocalMarkdown(id:string):Promise<LocalMarkdownDocument|null>{
+  if(!isLocalMarkdown(id))return null
+  const record=await getRecord(id)
+  if(!record||record.source!=='markdown')return null
+  const original=record.assets.find(asset=>asset.path==='markdown-original')?.blob
+  if(!original)return null
+  const meta=await readLocalPdfMeta(id)
+  return {id,title:record.title,filename:String(record.payload.filename??record.title+'.md'),
+    text:await original.text(),original,progress:meta.progress?.pct??0}
+}
+const localThumbs = new Map<string,string>()
+export async function importLocalPdf(file:File):Promise<OfflineSummary> {
+  if (!/\.pdf$/i.test(file.name)) throw new Error('请选择 PDF 文件')
+  if (file.size > 200 * 1024 * 1024) throw new Error('本机导入暂支持 200 MB 以内的 PDF')
+  const { pdfjs } = await import('react-pdf')
+  const { default: worker } = await import('pdfjs-dist/build/pdf.worker.min.mjs?url')
+  pdfjs.GlobalWorkerOptions.workerSrc = worker
+  const sourceUrl=URL.createObjectURL(file)
+  const task = pdfjs.getDocument({url:sourceUrl,isEvalSupported:false,disableAutoFetch:true,disableStream:true})
+  // Encrypted files require a password UI; reject instead of leaving a hanging task.
+  task.onPassword = () => { void task.destroy() }
   try {
-    const records = await new Promise<OfflineRecord[]>((resolve, reject) => {
-      const request = db.transaction(STORE, 'readonly').objectStore(STORE).getAll();
-      request.onsuccess = () => resolve((request.result as OfflineRecord[]) ?? []);
-      request.onerror = () => reject(request.error ?? new Error('读取离线库失败'));
-    });
-    return records
-      .map(summarize)
-      .sort((a, b) => b.updatedAt - a.updatedAt);
-  } finally {
-    db.close();
-  }
+    const doc=await task.promise
+    const first=await doc.getPage(1)
+    const viewport=first.getViewport({scale:1})
+    const thumbView=first.getViewport({scale:Math.min(.6,180/viewport.width)})
+    const canvas=document.createElement('canvas')
+    canvas.width=Math.ceil(thumbView.width);canvas.height=Math.ceil(thumbView.height)
+    let thumb:Blob|null=null
+    try { const ctx=canvas.getContext('2d');if(ctx){await first.render({canvas,canvasContext:ctx,viewport:thumbView}).promise;thumb=await new Promise(resolve=>canvas.toBlob(resolve,'image/webp',.78))} } catch { /* thumbnail is optional */ }
+    const metadata=await doc.getMetadata().catch(()=>null)
+    const info=metadata?.info as {Title?:string;Author?:string}|undefined
+    const id='localpdf-'+localId()
+    const payload={paper_id:id,title:info?.Title?.trim()||file.name.replace(/\.pdf$/i,''),authors:info?.Author||'',page_count:doc.numPages,
+      page_sizes:[[viewport.width,viewport.height]],blocks:[],columns:1,glossary:{}}
+    const record:OfflineRecord={id,title:payload.title,authors:payload.authors,payload,pdf:file,thumb,assets:[],bytes:file.size+(thumb?.size??0),updatedAt:Date.now(),source:'paper'}
+    await putRecord(record)
+    return summarize(record)
+  }catch(e){throw new Error('无法导入此 PDF（文件损坏或需要密码）',{cause:e})}
+  finally {await task.destroy().catch(()=>undefined);URL.revokeObjectURL(sourceUrl)}
+}
+export async function listOffline(): Promise<OfflineSummary[]> {
+  const db=await openDb()
+  try {
+    const summaries=await new Promise<(OfflineSummary & {thumb?:Blob|null})[]>((resolve,reject)=>{
+      const req=db.transaction(SUMMARY_STORE).objectStore(SUMMARY_STORE).getAll()
+      req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error)
+    })
+    const state = new Map((await readLocalPdfMetadata()).map(row=>[row.id,row]))
+    return summaries.map(({thumb,...summary})=>{
+      const meta=state.get(summary.id)
+      if(thumb && isMobileShell() && !localThumbs.has(summary.id))localThumbs.set(summary.id,URL.createObjectURL(thumb))
+      return {...summary,folderId:meta?.folderId,readPct:meta?.progress?.pct,annotationCount:meta?.annotationCount,thumbUrl:localThumbs.get(summary.id)}
+    }).sort((a,b)=>b.updatedAt-a.updatedAt)
+  }finally{db.close()}
 }
 
-export async function hasOffline(paperId: string): Promise<boolean> {
-  try {
-    return (await getRecord(paperId)) !== null;
-  } catch {
-    return false;
-  }
+export async function hasOffline(paperId:string):Promise<boolean>{
+  try{const db=await openDb();try{return await new Promise((resolve,reject)=>{const req=db.transaction(SUMMARY_STORE).objectStore(SUMMARY_STORE).getKey(paperId);req.onsuccess=()=>resolve(req.result!==undefined);req.onerror=()=>reject(req.error)})}finally{db.close()}}catch{return false}
 }
 
 const urlCache = new Map<string, string[]>();
@@ -311,6 +462,8 @@ export interface OfflineRead {
   thumbUrl: string | null;
   pageUrls: Record<number, string>;
   source: 'paper' | 'storyreader';
+  textIndexReady?: boolean;
+  textIndexedPages?: number;
 }
 
 /** 读本地论文；图片路径换成 blob URL，返回的 pdfUrl 需要调用方负责回收。 */
@@ -319,12 +472,20 @@ export async function readOffline(paperId: string): Promise<OfflineRead | null> 
   // 以前每次进来都先 revoke 再重建，会把上一次已经交给页面、仍挂在 <img>/pdf.js 上的
   // URL 当场作废：原文 PDF 加载失败、页图变破图，左栏就只剩一个空白页框和一个「第 N 页」。
   const cached = readCache.get(paperId);
-  if (cached) return cached;
+  if (cached) {
+    if(isMobileShell()){
+      readCache.delete(paperId);readCache.set(paperId,cached)
+      const state=await readLocalPdfMeta(paperId)
+      return {...cached,paper:{...cached.paper,progress:state.progress??cached.paper.progress}}
+    }
+    return cached
+  }
 
   const record = await getRecord(paperId);
   if (!record) return null;
 
   revoke(paperId);
+  if(isMobileShell()){while(readCache.size>=3){const oldest=readCache.keys().next().value as string|undefined;if(!oldest)break;revoke(oldest)}}
   const urls: string[] = [];
   const assetUrls = new Map<string, string>();
   const pageUrls: Record<number, string> = {};
@@ -368,12 +529,15 @@ export async function readOffline(paperId: string): Promise<OfflineRead | null> 
     }),
   };
 
+  if(isMobileShell()){const state=await readLocalPdfMeta(paperId);paper.progress=state.progress??paper.progress}
   const result: OfflineRead = {
     paper,
     pdfUrl,
     thumbUrl,
     pageUrls,
     source: record.source === 'storyreader' ? 'storyreader' : 'paper',
+    textIndexReady: data.text_index_ready === true,
+    textIndexedPages: Number(data.text_index_pages ?? 0),
   };
   readCache.set(paperId, result);
   return result;
@@ -382,13 +546,15 @@ export async function readOffline(paperId: string): Promise<OfflineRead | null> 
 export async function deleteOffline(paperId: string): Promise<void> {
   const db = await openDb();
   try {
-    const tx = db.transaction(STORE, 'readwrite');
+    const tx = db.transaction([STORE,SUMMARY_STORE], 'readwrite');
     tx.objectStore(STORE).delete(paperId);
+    tx.objectStore(SUMMARY_STORE).delete(paperId);
     await finish(tx);
   } finally {
     db.close();
   }
   revoke(paperId);
+  if(isMobileShell() || isLocalLibraryDocument(paperId)){await removeLocalPdfState(paperId);const thumb=localThumbs.get(paperId);if(thumb)URL.revokeObjectURL(thumb);localThumbs.delete(paperId)}
 }
 
 export async function offlineUsage(): Promise<{ count: number; bytes: number }> {

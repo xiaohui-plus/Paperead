@@ -1,21 +1,24 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import './reader-tabs.css'
 import { LibraryPage } from './components/LibraryPage'
 import { NotesPage } from './components/NotesPage'
 import { ReaderView } from './components/ReaderView'
+import { MarkdownReader } from './components/MarkdownReader'
+import { isLocalMarkdown } from './lib/localPdfState'
 import { ScholarPage } from './components/ScholarPage'
 import type { NavKey } from './components/Sidebar'
 import { MobileSetupScreen } from './components/MobileSetup'
-import { SpikePage } from './research/SpikePage'
-import { ResearchShell } from './research/ResearchShell'
 import type { ProjectOpenOptions } from './research/SidebarProjects'
-import { ResearchHome } from './research/ResearchHome'
-import { ProjectPage } from './research/ProjectPage'
 import { researchApi, type ProjectKind } from './lib/researchApi'
 import { readProjectCache } from './research/researchCache'
 import { prefetchDaily } from './lib/scholar'
 import { listPlugins, startPairingWait } from './lib/plugins'
-import { hasMobileServer, isMobileShell, loadOfflineMode } from './lib/mobile'
+import { hasMobileServer, isMobileShell, isNativeMobileShell, loadOfflineMode } from './lib/mobile'
+
+const SpikePage = lazy(()=>import('./research/SpikePage').then(m=>({default:m.SpikePage})))
+const ResearchShell = lazy(()=>import('./research/ResearchShell').then(m=>({default:m.ResearchShell})))
+const ResearchHome = lazy(()=>import('./research/ResearchHome').then(m=>({default:m.ResearchHome})))
+const ProjectPage = lazy(()=>import('./research/ProjectPage').then(m=>({default:m.ProjectPage})))
 
 /**
  * 极简路由：用 query 参数而不是 hash，把 hash 留给 `#b0013` 这种块级深链。
@@ -120,7 +123,7 @@ export default function App() {
     const onPop = () => {
       const id = currentPaperId()
       setPaperId(id)
-      if (id) setOpenPapers(tabs => rememberPaper(tabs, id))
+      if (id) setOpenPapers(tabs => isMobileShell() ? rememberPaper([], id) : rememberPaper(tabs, id))
       setSpike(currentSpike())
       setRoute(readRoute())
       setInitialText(null)
@@ -130,14 +133,14 @@ export default function App() {
   }, [])
 
   useEffect(() => {
-    if (isMobileShell() && !hasMobileServer()) return
+    if (isMobileShell()) return
     prefetchDaily().catch(() => undefined)
   }, [])
 
   // 自动为浏览器扩展开一个配对窗口：扩展后台会轮询认领。
   // 用户装好扩展后不需要再点「连接」或输入配对码。
   useEffect(() => {
-    if (sessionStorage.getItem('paperead:pair-wait')) return
+    if (isMobileShell() || sessionStorage.getItem('paperead:pair-wait')) return
     sessionStorage.setItem('paperead:pair-wait', '1')
     void listPlugins()
       .then((plugins) => (plugins.length ? undefined : startPairingWait()))
@@ -152,10 +155,11 @@ export default function App() {
 
   const navigatePaper = (id: string | null) => {
     if (id && id === paperId) return
+    if (isMobileShell() && !id) setOpenPapers([])
     const url = new URL(window.location.href)
     if (id) {
       url.searchParams.set('p', id)
-      setOpenPapers(tabs => rememberPaper(tabs, id))
+      setOpenPapers(tabs => isMobileShell() ? rememberPaper([], id) : rememberPaper(tabs, id))
     }
     else url.searchParams.delete('p')
     // 视图模式属于「当前这篇论文」：打开新论文时不能继承上一篇的
@@ -271,13 +275,13 @@ export default function App() {
     else goView(key)
   }
 
-  if (isMobileShell() && !hasMobileServer() && !loadOfflineMode()) {
+  if (isNativeMobileShell() && !hasMobileServer() && !loadOfflineMode()) {
     return <MobileSetupScreen />
   }
 
   const renderHome = () => {
-  if (spike) {
-    return <SpikePage />
+  if (spike && !isMobileShell()) {
+    return <Suspense fallback={<div className="research-project-loading">正在加载…</div>}><SpikePage /></Suspense>
   }
 
   if (route.view === 'research' || route.view === 'review' ||
@@ -288,6 +292,7 @@ export default function App() {
       : route.view === 'review' ? 'review' : 'research'
     const awaitingKind = visitingProject && !knownProjectKind && !route.projectKind && kindLookupError?.id !== route.projectId
     return (
+      <Suspense fallback={<div className="research-project-loading" role="status">正在加载工作区…</div>}>
       <ResearchShell
         key={kind}
         kind={kind}
@@ -328,6 +333,7 @@ export default function App() {
           )
         )}
       </ResearchShell>
+      </Suspense>
     )
   }
 
@@ -358,6 +364,11 @@ export default function App() {
   )
   }
 
+  // Mobile keeps only the visible document mounted, avoiding invisible PDF
+  // workers and model requests on memory-constrained devices.
+  if (isMobileShell()) {
+    return paperId ? (isLocalMarkdown(paperId) ? <MarkdownReader key={paperId} paperId={paperId} active onTitle={namePaper} onBack={() => navigatePaper(null)} /> : <ReaderView key={paperId} paperId={paperId} active onTitle={namePaper} onBack={() => navigatePaper(null)} />) : renderHome()
+  }
   if (!openPapers.length) return renderHome()
   return (
     <div className="paper-session">
@@ -383,7 +394,7 @@ export default function App() {
         {!paperId && <div className="paper-session-homeview">{renderHome()}</div>}
         {openPapers.map(tab => (
           <section className="paper-session-reader" data-active={paperId === tab.id} aria-hidden={paperId !== tab.id} inert={paperId !== tab.id} key={tab.id}>
-            <ReaderView paperId={tab.id} active={paperId === tab.id} onTitle={namePaper} onBack={() => navigatePaper(null)} />
+            {isLocalMarkdown(tab.id) ? <MarkdownReader paperId={tab.id} active={paperId === tab.id} onTitle={namePaper} onBack={() => navigatePaper(null)} /> : <ReaderView paperId={tab.id} active={paperId === tab.id} onTitle={namePaper} onBack={() => navigatePaper(null)} />}
           </section>
         ))}
       </div>

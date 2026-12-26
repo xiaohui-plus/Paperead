@@ -9,6 +9,8 @@ from __future__ import annotations
 import shutil
 import subprocess
 import tempfile
+import time
+from urllib.parse import urljoin, urlsplit
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
@@ -75,6 +77,84 @@ def http_get_bytes(
         if max_bytes is not None and len(data) > max_bytes:
             raise ValueError("文件超过大小上限")
     return data
+
+
+def _allowed_pdf_target(url: str, allowed_hosts: set[str]) -> None:
+    """Only exact trusted academic hosts, including every redirect hop."""
+    try:
+        target = urlsplit(url)
+        permitted = (
+            target.scheme == "https" and target.hostname in allowed_hosts
+            and not target.username and not target.password
+            and target.port in (None, 443)
+            and not any(ch in url for ch in "\r\n\t\\")
+        )
+    except ValueError:
+        permitted = False
+    if not permitted:
+        raise RuntimeError("论文下载重定向到了不受支持的地址")
+
+
+def _pdf_hop(url: str, timeout: float, max_bytes: int) -> tuple[int, str, bytes]:
+    # Never use the legacy follow-redirects helpers for note-supplied PDF URLs.
+    try:
+        with httpx.Client(follow_redirects=False, timeout=timeout, headers={"User-Agent": USER_AGENT}) as client:
+            with client.stream("GET", url) as response:
+                if response.is_redirect:
+                    return response.status_code, response.headers.get("location", ""), b""
+                if response.status_code != 200:
+                    return response.status_code, "", b""
+                chunks: list[bytes] = []
+                total = 0
+                for chunk in response.iter_bytes():
+                    total += len(chunk)
+                    if total > max_bytes:
+                        raise ValueError("文件超过大小上限")
+                    chunks.append(chunk)
+                return 200, "", b"".join(chunks)
+    except httpx.TransportError:
+        # Windows TLS fallback: curl does not follow redirects, and the target
+        # has already been validated by the caller. Bound the body on disk.
+        with tempfile.TemporaryDirectory(prefix="paperead-pdf-hop-") as temp:
+            body = Path(temp) / "body"
+            headers = Path(temp) / "headers"
+            result = run_hidden(
+                ["curl", "-sS", "--proto", "=https", "--max-redirs", "0",
+                 "--max-time", str(max(1, int(timeout))), "--max-filesize", str(max_bytes),
+                 "-A", USER_AGENT, "-D", str(headers), "-o", str(body), "-w", "%{http_code}", url],
+                capture_output=True, timeout=timeout + 3,
+            )
+            if result.returncode == 63 or (body.exists() and body.stat().st_size > max_bytes):
+                raise ValueError("文件超过大小上限")
+            if result.returncode != 0:
+                raise RuntimeError("论文下载连接失败")
+            status = int(result.stdout.decode("ascii").strip()[-3:])
+            locations = []
+            for line in headers.read_text(encoding="iso-8859-1").splitlines():
+                if line.lower().startswith("location:"):
+                    locations.append(line.split(":", 1)[1].strip())
+            return status, locations[-1] if locations else "", body.read_bytes() if status == 200 else b""
+
+
+def http_get_paper_pdf(url: str, allowed_hosts: set[str], timeout: int = 60,
+                       max_bytes: int = MAX_PDF_BYTES) -> bytes:
+    """Fetch a bounded PDF, validating every redirect before sending a request."""
+    deadline = time.monotonic() + timeout
+    for _ in range(5):
+        _allowed_pdf_target(url, allowed_hosts)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise RuntimeError("论文下载超时")
+        status, location, data = _pdf_hop(url, remaining, max_bytes)
+        if status == 200:
+            if len(data) > max_bytes:
+                raise ValueError("文件超过大小上限")
+            return data
+        if status in (301, 302, 303, 307, 308) and location:
+            url = urljoin(url, location)
+            continue
+        raise RuntimeError(f"论文下载返回 HTTP {status}")
+    raise RuntimeError("论文下载重定向次数过多")
 
 
 def http_get_text(url: str, timeout: int = 12) -> str:

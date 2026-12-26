@@ -50,6 +50,14 @@ Paperead 是一个本地论文工作台：重排双栏 PDF、按页流式翻译�
 
 ![阅读页](docs/preview-reading.png)
 
+![PDF 原文与智能问答](docs/preview-pdf.png)
+
+![阅读重点与中英对照](docs/preview-reading-highlights.png)
+
+![划词翻译](docs/preview-translation-selection.png)
+
+![批注与引导线](docs/preview-annotations.png)
+
 ### 版面重排
 
 - **双栏按阅读顺序重排**：通栏标题和跨栏图表作为锚点，不再左右栏混读。
@@ -135,6 +143,10 @@ Paperead 是一个本地论文工作台：重排双栏 PDF、按页流式翻译�
 
 ---
 
+## 笔记广场
+
+![笔记广场](docs/preview-notes-square.png)
+
 ## 文献检索
 
 ![文献检索](docs/preview-search.png)
@@ -154,6 +166,8 @@ Paperead 是一个本地论文工作台：重排双栏 PDF、按页流式翻译�
 ### 研究
 
 ![研究](docs/preview-research.png)
+
+![研究工作区与文件预览](docs/preview-research-workspace.png)
 
 - 输入研究问题即可开始；首页有六个入口：找文献、整理文献、定研究问题、设计研究、写作修改、做汇报。
 - 它会自己查本地文献库、按页精读全文、检索四个学术源、把开放获取论文导入文献库。

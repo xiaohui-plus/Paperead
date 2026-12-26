@@ -9,6 +9,7 @@ import mimetypes
 import os
 import shutil
 import string
+import stat as statmod
 from pathlib import Path
 from typing import Any
 
@@ -181,22 +182,77 @@ def browse(path: str | None) -> dict[str, Any]:
     }
 
 
-def list_project(root: Path, relative: str | None) -> dict[str, Any]:
-    """列出项目工作文件夹内某个相对目录。"""
+def _directory_revision(directory: Path) -> str:
+    metadata = directory.stat()
+    return f"{metadata.st_mtime_ns:x}-{metadata.st_ctime_ns:x}"
+
+
+def list_project(root: Path, relative: str | None, *, offset: int = 0,
+                 limit: int = MAX_ENTRIES, q: str = "", revision: str = "") -> dict[str, Any]:
+    """Read one folder's metadata only; return a bounded, stable sorted page.
+
+    DirEntry.stat already carries metadata on Windows. Normal children need no
+    individual Path.resolve or second stat; only links/reparse points require
+    the existing containment check before following. Never read file contents.
+    """
     base = Path(root).resolve()
     target = resolve_in_root(base, relative or ".")
     if not target.is_dir():
         raise NotADirectoryError("不是文件夹")
-    parent = ""
-    if target != base:
-        parent = target.parent.relative_to(base).as_posix()
-        if parent == ".":
-            parent = ""
+    if offset < 0 or not 1 <= limit <= MAX_ENTRIES:
+        raise ValueError("invalid pagination")
+    token = _directory_revision(target)
+    if revision and revision != token:
+        raise FileExistsError("目录内容已变化，请刷新后继续查看")
+    needle = q.strip().casefold()
+    # Scan only this directory. Sort names before building response rows; MIME
+    # lookup and JSON construction are restricted to the requested page.
+    candidates = []
+    try:
+        with os.scandir(target) as entries:
+            for entry in entries:
+                if _is_skipped(entry.name):
+                    continue
+                try:
+                    info = entry.stat(follow_symlinks=False)
+                    if statmod.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & 0x400:
+                        # Junction/symlink may escape root. Preserve valid internal
+                        # links but do not expose external targets in listings.
+                        resolve_in_root(base, Path(entry.path).relative_to(base).as_posix())
+                        info = entry.stat(follow_symlinks=True)
+                    directory = statmod.S_ISDIR(info.st_mode)
+                    if not directory and needle and needle not in entry.name.casefold():
+                        continue
+                    candidates.append((not directory, entry.name.casefold(), entry.name, entry.path, info))
+                except (OSError, ValueError, RuntimeError):
+                    continue
+    except OSError as error:
+        raise PermissionError(f"无法读取文件夹：{error}") from error
+    # If contents changed during enumeration, don't silently hand out an invalid
+    # continuation cursor. User can retry the first page without downloading data.
+    if token != _directory_revision(target):
+        raise FileExistsError("目录内容已变化，请刷新后继续查看")
+    candidates.sort(key=lambda entry: (entry[0], entry[1], entry[2]))
+    items = []
+    for is_file, _, name, absolute, info in candidates[offset:offset + limit]:
+        items.append({
+            "name": name, "path": Path(absolute).relative_to(base).as_posix(),
+            "absolute": absolute, "isDir": not is_file,
+            "size": int(info.st_size) if is_file else 0,
+            "modifiedAt": int(info.st_mtime), "kind": "file" if is_file else "folder",
+            "mime": (mimetypes.guess_type(name)[0] or "") if is_file else "",
+        })
+    total = len(candidates)
+    parent = "" if target == base else target.parent.relative_to(base).as_posix()
     return {
         "root": str(base),
         "path": "" if target == base else target.relative_to(base).as_posix(),
-        "parent": parent,
-        "items": _list_children(target, base),
+        "parent": "" if parent == "." else parent,
+        "items": items,
+        "offset": offset,
+        "total": total,
+        "nextOffset": offset + len(items) if offset + len(items) < total else None,
+        "revision": token,
     }
 
 

@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from 'react'
+import { memo, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from 'react'
 import type { Paper, ReaderContextItem, ReaderQuoteDraft, ViewMode } from '../types'
 import { isFlowBlock, prepareBlocks } from '../lib/blocks'
 import type { Annotation, ReadingHighlight } from '../lib/library'
@@ -23,6 +23,10 @@ interface Props {
   /** 是否开启自动翻译：关闭后没翻的段落不应继续显示骨架条 */
   autoTranslate?: boolean
   onOpenSettings?: () => void
+  formulaActive?: boolean
+  formulaConfigured?: boolean
+  formulaRevision?: number
+  onOpenVisionSettings?: () => void
   annotations?: Annotation[]
   annotationActions?: AnnotationActions
   highlights?: ReadingHighlight[]
@@ -37,7 +41,21 @@ interface Props {
   onOpenHighlight?: (highlight: ReadingHighlight) => void
 }
 
-export function Reader({
+const EMPTY_TERMS: Record<string, string> = {}
+const EMPTY_ANNOTATIONS: Annotation[] = []
+const EMPTY_HIGHLIGHTS: ReadingHighlight[] = []
+
+function byBlock<T extends { block_id: string }>(items: T[]): Map<string, T[]> {
+  const map = new Map<string, T[]>()
+  for (const item of items) {
+    const old = map.get(item.block_id)
+    if (old) old.push(item)
+    else map.set(item.block_id, [item])
+  }
+  return map
+}
+
+export const Reader = memo(function Reader({
   paper,
   reviewMode = false,
   focusAnnotation,
@@ -51,9 +69,13 @@ export function Reader({
   onRetryTranslation,
   autoTranslate = true,
   onOpenSettings,
-  annotations = [],
+  formulaActive = true,
+  formulaConfigured = false,
+  formulaRevision = 0,
+  onOpenVisionSettings,
+  annotations = EMPTY_ANNOTATIONS,
   annotationActions,
-  highlights = [],
+  highlights = EMPTY_HIGHLIGHTS,
   contextIds,
   onAttachContext,
   onAskQuote,
@@ -62,30 +84,27 @@ export function Reader({
 }: Props) {
   const prepared = useMemo(() => prepareBlocks(paper.blocks), [paper.blocks])
   const flow = useMemo(() => prepared.filter((r) => isFlowBlock(r.block)), [prepared])
-  const refs = paper.blocks.filter((b) => b.kind === 'reference')
-  // 文末/页底的作者简介、通讯方式与声明：与作者信息一样折叠在最后，
-  // 默认不占用正文阅读空间。
-  const tailNotes = paper.blocks.filter((b) => b.kind === 'footnote' && b.text.trim())
-  const paragraphs = paper.blocks.filter((b) => b.kind === 'para').length
-  const translated = paper.blocks.filter((b) => b.translated).length
+  const { refs, tailNotes, paragraphs, translated, blockAuthors } = useMemo(() => ({
+    refs: paper.blocks.filter(b => b.kind === 'reference'),
+    tailNotes: paper.blocks.filter(b => b.kind === 'footnote' && b.text.trim()),
+    paragraphs: paper.blocks.filter(b => b.kind === 'para').length,
+    translated: paper.blocks.filter(b => b.translated).length,
+    blockAuthors: paper.blocks.filter(b => b.kind === 'author').map(b => b.text.trim()).filter(Boolean).join(' '),
+  }), [paper.blocks])
   const hasTranslation = translated > 0
-  const terms = paper.glossary ?? {}
+  const terms = paper.glossary ?? EMPTY_TERMS
   const effectiveMode: ViewMode = hasTranslation ? mode : 'en'
-  // 本地 PDF 可能没有可用的元数据作者；回退到解析出的 author 块，
-  // 保证封面开头信息始终有归处，而不是散落在正文流里。
-  const blockAuthors = paper.blocks
-    .filter((b) => b.kind === 'author')
-    .map((b) => b.text.trim())
-    .filter(Boolean)
-    .join(' ')
+  const annotationsByBlock = useMemo(() => byBlock(annotations), [annotations])
+  const highlightsByBlock = useMemo(() => byBlock(highlights), [highlights])
   const authors = paper.authors || blockAuthors
   const sourceRef = useRef<HTMLElement>(null)
   const [stacked, setStacked] = useState(false)
   const marginItems = useMemo(() => {
     const blockIds = new Set(flow.map(r => r.block.id))
+    const order = new Map(paper.blocks.map((block, index) => [block.id, index]))
     return annotations.filter(item => !item.page && blockIds.has(item.block_id) &&
       (effectiveMode === 'bilingual' || item.source === effectiveMode || item.pair?.source === effectiveMode))
-      .sort((a,b)=> (paper.blocks.findIndex(block=>block.id===a.block_id) - paper.blocks.findIndex(block=>block.id===b.block_id)) || a.start-b.start)
+      .sort((a,b)=> ((order.get(a.block_id) ?? 0) - (order.get(b.block_id) ?? 0)) || a.start-b.start)
   }, [annotations, flow, effectiveMode, paper.blocks])
   const pageOf = useMemo(() => new Map(paper.blocks.map(b=>[b.id,b.page])), [paper.blocks])
   useLayoutEffect(() => {
@@ -164,10 +183,14 @@ export function Reader({
             translationFailed={autoTranslate && canTranslate && (translationFailures[rb.block.id] ?? 0) >= 2}
             onRetryTranslation={onRetryTranslation}
             paperId={paper.paper_id}
-            annotations={annotations}
+            annotations={annotationsByBlock.get(rb.block.id) ?? EMPTY_ANNOTATIONS}
             annotationActions={annotationActions}
-            highlights={highlights}
-            attachedIds={contextIds}
+            highlights={highlightsByBlock.get(rb.block.id) ?? EMPTY_HIGHLIGHTS}
+            attached={Boolean(contextIds?.has(rb.block.id))}
+            formulaActive={rb.block.kind === 'equation' && formulaActive}
+            formulaConfigured={rb.block.kind === 'equation' && formulaConfigured}
+            formulaRevision={rb.block.kind === 'equation' ? formulaRevision : 0}
+            onOpenVisionSettings={onOpenVisionSettings}
             onAttachContext={onAttachContext}
             onAskQuote={onAskQuote}
             onOpenAnnotation={onOpenAnnotation}
@@ -208,4 +231,4 @@ export function Reader({
       </div> : document}
     </div>
   )
-}
+})

@@ -55,12 +55,17 @@ _STYLE_TAG_RE = re.compile(r"<\s*/?\s*style[^>]*>")
 _CJK_RE = re.compile(r"[\u4e00-\u9fff]")
 _ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 _PROGRESS_RE = re.compile(
-    r"([A-Za-z][A-Za-z \-]*?)(?:\s*\(\s*\d+\s*/\s*\d+\s*\))?\s*-+\s*(\d+)/(\d+)"
+    r"([A-Za-z][A-Za-z \-]*?)(?:\s*\(\s*\d+\s*/\s*\d+\s*\))?\s*[-━─╺╸]+\s*(\d+)/(\d+)"
 )
 
 
 class EngineError(RuntimeError):
-    """引擎不可用或运行失败（调用方应回退到 LLM 分块翻译）。"""
+    """Engine failure with a safe, actionable explanation for the job UI."""
+
+    def __init__(self, detail: str, *, code: str = "engine_failed", user_message: str = ""):
+        super().__init__(detail)
+        self.code = code
+        self.user_message = user_message or "PDF 翻译未完成，已保留原文；可以稍后重试。"
 
 
 class EngineCancelled(RuntimeError):
@@ -182,6 +187,15 @@ def engine_cache_home(home: Path | None = None) -> Path:
     指过去，缓存与数据库都落在数据目录里。
     """
     resolved = home if home is not None else engine_home()
+    # Full installers carry executables in immutable application resources.
+    # Keep all caches/database/WAL files in the writable active data store.
+    bundled = os.environ.get("PAPEREAD_BUNDLED_DEPS", "").strip()
+    if resolved is not None and bundled:
+        try:
+            if resolved.resolve().is_relative_to(Path(bundled).resolve()):
+                return engine_root() / "home"
+        except (OSError, RuntimeError):
+            pass
     root = resolved.parent if resolved is not None and resolved.parent.name == ENGINE_NAME else engine_root()
     return root / "home"
 
@@ -200,24 +214,41 @@ def _seed_engine_cache(target: Path) -> None:
     只搬只读资源（``fonts`` / ``models`` / ``tiktoken``），不搬 ``cache.v1.db``：
     旧库所在目录可能只读、也可能残留只读 WAL，目标目录里让 BabelDOC 重建即可。
     """
-    legacy = Path.home() / ".cache" / "babeldoc"
-    if not legacy.is_dir():
-        return
-    try:
-        if legacy.resolve() == target.resolve():
-            return
-    except OSError:
-        pass
+    sources = []
+    bundled = os.environ.get("PAPEREAD_BUNDLED_DEPS", "").strip()
+    if bundled:
+        sources.append(Path(bundled) / "engines" / ENGINE_NAME / "assets")
+    sources.append(Path.home() / ".cache" / "babeldoc")
     target.mkdir(parents=True, exist_ok=True)
-    for name in ("fonts", "models", "tiktoken"):
-        src = legacy / name
-        dst = target / name
-        if not src.is_dir() or dst.exists():
+    for source in sources:
+        if not source.is_dir():
             continue
         try:
-            shutil.copytree(src, dst)
-        except OSError as exc:  # noqa: BLE001 - 迁移失败只影响首次下载速度
-            log.warning("迁移 BabelDOC 缓存 %s 失败（将重新下载）：%s", name, exc)
+            if source.resolve() == target.resolve():
+                continue
+        except OSError:
+            pass
+        for name in ("fonts", "models", "tiktoken", "cmap"):
+            src = source / name
+            dst = target / name
+            if not src.is_dir():
+                continue
+            try:
+                # Recover from a previous interrupted copy without replacing any
+                # independently downloaded assets. Never seed databases or WAL.
+                if source != sources[-1]:
+                    def copy_missing(source_file, dest_file, *, follow_symlinks=True):
+                        if Path(dest_file).is_file() and Path(source_file).stat().st_size == Path(dest_file).stat().st_size:
+                            return dest_file
+                        partial = Path(dest_file).with_name(Path(dest_file).name + ".seed.tmp")
+                        shutil.copyfile(source_file, partial, follow_symlinks=follow_symlinks)
+                        partial.replace(dest_file)
+                        return dest_file
+                    shutil.copytree(src, dst, dirs_exist_ok=True, copy_function=copy_missing)
+                elif not dst.exists():
+                    shutil.copytree(src, dst)
+            except OSError as exc:
+                log.warning("迁移 BabelDOC 资源 %s 失败：%s", name, exc)
 
 
 def status() -> dict[str, Any]:
@@ -534,6 +565,7 @@ def _build_command(
         "--report-interval",
         "2",
         "--skip-scanned-detection",
+        "--no-dual",
         "--watermark-output-mode",
         "no_watermark",
 
@@ -545,29 +577,113 @@ def _build_command(
     return command
 
 
-def _parse_progress(line: str) -> tuple[str, int, int] | None:
-    """从 rich 进度行里取出阶段与阶段内计数。
+_PROGRESS_PREFIX = "PAPEREAD_PROGRESS "
+# Native BabelDOC's Rich progress is normally buffered in a subprocess pipe.
+# Use its real callback instead of interpreting a terminal dashboard. Older
+# executable distributions still use the bounded text fallback below.
+_PROGRESS_WRAPPER = """import contextlib, json, runpy, sys
+import babeldoc.main as main
+failed = False
+def progress_handler(event):
+    global failed
+    if event.get("type") in ("progress_start", "progress_update", "progress_end"):
+        print("PAPEREAD_PROGRESS " + json.dumps({
+            "stage": event.get("stage"),
+            "done": event.get("stage_current", 0),
+            "total": event.get("stage_total", 0),
+        }), flush=True)
+    elif event.get("type") == "error":
+        failed = True
+        print("PAPEREAD_ENGINE_ERROR " + str(event.get("error", "")), flush=True)
+def create_progress_handler(*args, **kwargs):
+    return contextlib.nullcontext(), progress_handler
+if callable(getattr(main, "create_progress_handler", None)):
+    main.create_progress_handler = create_progress_handler
+runner = sys.argv[1]
+sys.argv = sys.argv[1:]
+try:
+    runpy.run_path(runner, run_name="__main__")
+except SystemExit as exc:
+    if failed and not exc.code:
+        sys.exit(1)
+    raise
+if failed:
+    sys.exit(1)
+"""
 
-    引擎的段落数是它自己真实处理的数量，应用侧的回填块数与之一一对应关系并不
-    成立，所以任务进度展示只使用阶段与 ``stage_done / stage_total``。
-    """
-    plain = _ANSI_RE.sub("", line).replace("\r", "\n").strip()
-    matches = list(_PROGRESS_RE.finditer(plain))
-    if not matches:
-        return None
-    match = matches[-1]
-    stage = match.group(1).strip()
-    done, total = int(match.group(2)), max(1, int(match.group(3)))
+
+def _structured_launcher(command: list[str]) -> list[str]:
+    if len(command) == 3 and command[1] == "-u" and Path(command[-1]).name == "run_babeldoc.py":
+        return [*command[:2], "-c", _PROGRESS_WRAPPER, command[-1]]
+    return command
+
+
+def _progress_stage(stage: str) -> str | None:
     lowered = stage.lower()
     if "translate paragraph" in lowered:
-        return "translate", done, total
+        return "translate"
     if "typesetting" in lowered:
-        return "typeset", done, total
+        return "typeset"
     if "save pdf" in lowered:
-        return "save", done, total
-    if "parse" in lowered or "extract" in lowered or "layout" in lowered:
-        return "parse", done, total
+        return "save"
+    # Formula/styles are part of normal preparation, not an error state.
+    if any(word in lowered for word in ("parse", "extract", "layout", "formula", "style")):
+        return "parse"
     return None
+
+
+def _parse_progress(line: str) -> tuple[str, int, int] | None:
+    plain = _ANSI_RE.sub("", line).strip()
+    if plain.startswith(_PROGRESS_PREFIX):
+        try:
+            event = json.loads(plain[len(_PROGRESS_PREFIX):])
+            stage = _progress_stage(str(event.get("stage") or ""))
+            total = max(0, int(event.get("total") or 0))
+            done = max(0, min(total, int(event.get("done") or 0)))
+            return (stage, done, total) if stage else None
+        except (ValueError, TypeError, AttributeError):
+            return None
+    # The terminal fallback supports both Rich's ASCII/Unicode bars and
+    # tqdm's stage (current/total) description. Never run the textual regex
+    # over arbitrary long diagnostics (quadratic backtracking on letters).
+    # Actual progress lines are short, contain a recognized stage and a slash.
+    if "/" not in plain:
+        return None
+    plain = plain[-512:]
+    if _progress_stage(plain) is None:
+        return None
+    matches = list(_PROGRESS_RE.finditer(plain))
+    if matches:
+        match = matches[-1]
+        stage = _progress_stage(match.group(1).strip())
+        total = max(0, int(match.group(3)))
+        return (stage, min(int(match.group(2)), total), total) if stage else None
+    match = re.search(r"([A-Za-z][A-Za-z \-]*?)\s*\(\s*(\d+)\s*/\s*(\d+)\s*\)", plain)
+    if match:
+        stage = _progress_stage(match.group(1).strip())
+        total = max(0, int(match.group(3)))
+        return (stage, min(int(match.group(2)), total), total) if stage else None
+    return None
+
+
+def _process_failure(code: int, tail: list[str]) -> EngineError:
+    # Diagnostics stay in logs; provider responses may contain document text or
+    # request metadata, so only stable explanations are exposed to the client.
+    detail = "\n".join(tail)[-4000:]
+    raw = detail.casefold()
+    cases = [
+        ("quota", ("insufficient_quota", "insufficient balance", "payment required", "error code: 402"), "模型账户额度不足，请检查模型服务余额后继续翻译。"),
+        ("auth", ("authenticationerror", "invalid api key", "unauthorized", "incorrect api key", "error code: 401", "error code: 403"), "模型认证失败，请检查 API Key、服务地址及模型权限后重试。"),
+        ("rate_limit", ("ratelimiterror", "rate limit", "too many requests", "error code: 429"), "模型服务限流，翻译已暂停。稍后重试时会降低请求并发。"),
+        ("timeout", ("apitimeouterror", "timeout", "timed out"), "模型响应超时，翻译进度已保留；请稍后重试。"),
+        ("network", ("apiconnectionerror", "connection refused", "connection error", "connecterror", "remoteprotocolerror", "getaddrinfo failed"), "无法连接模型服务，请检查网络或服务地址后重试。"),
+        ("engine_io", ("unable to open database file", "permission denied", "access is denied", "no space left on device"), "翻译引擎无法写入缓存，请检查磁盘空间或数据目录权限。"),
+        ("context", ("context length", "maximum context", "too many tokens"), "部分内容超出模型上下文长度，请更换支持更长上下文的模型后重试。"),
+    ]
+    for error_code, needles, message in cases:
+        if any(needle in raw for needle in needles):
+            return EngineError(f"BabelDOC 退出码 {code}：{detail[-1000:]}", code=error_code, user_message=message)
+    return EngineError(f"BabelDOC 退出码 {code}：{detail[-1000:]}")
 
 
 def _pdf_candidate(out_dir: Path, kind: str = "mono") -> Path | None:
@@ -659,11 +775,15 @@ def _save_pdf_copy(out_dir: Path, dest: Path, kind: str = "mono") -> Path | None
         dest.parent.mkdir(parents=True, exist_ok=True)
         tmp = dest.with_suffix(".tmp.pdf")
         shutil.copyfile(candidate, tmp)
+        try:
+            _strip_debug_drawings(tmp)
+        except Exception:
+            # Debug overlays are cosmetic; preserve the original engine output.
+            log.warning("清理 BabelDOC 调试框失败，保留原始译文 PDF", exc_info=True)
         tmp.replace(dest)
     except OSError as exc:
         log.warning("保存 BabelDOC %s PDF 失败：%s", kind, exc)
         return None
-    _strip_debug_drawings(dest)
     return dest
 
 
@@ -850,12 +970,12 @@ async def run(
     """
     home = engine_home()
     if home is None:
-        raise EngineError("BabelDOC 引擎未安装")
+        raise EngineError("BabelDOC 引擎未安装", code="engine_missing", user_message="PDF 翻译引擎尚未安装。")
     launcher_cmd = launcher(home)
     if launcher_cmd is None:
         raise EngineError("BabelDOC 引擎启动文件缺失")
     if not str(cfg.get("api_key") or "").strip():
-        raise EngineError("缺少模型 API Key")
+        raise EngineError("缺少模型 API Key", code="auth", user_message="请先配置模型 API Key。")
 
     cache = cache_dir(home)
     cache.mkdir(parents=True, exist_ok=True)
@@ -894,14 +1014,14 @@ async def run(
         "TMP": str(work_root),
     }
     key = str(cfg.get("api_key") or "")
-    command = _build_command(launcher_cmd, pdf, out_dir, work_dir, cfg, qps=qps, pages=pages)
+    command = _build_command(_structured_launcher(launcher_cmd), pdf, out_dir, work_dir, cfg, qps=qps, pages=pages)
 
     creationflags = 0
     if os.name == "nt":
         creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
-    log.info("启动 BabelDOC：%s", " ".join(command[:1] + command[1:6]))
-    started = time.time()
+    log.info("启动 BabelDOC，qps=%s", qps)
+    started = time.monotonic()
     tail: list[str] = []
     try:
         try:
@@ -917,56 +1037,83 @@ async def run(
             raise EngineError(f"无法启动 BabelDOC：{exc}") from exc
 
         assert proc.stdout is not None
-        # 单独一个读取协程把 stdout 推进队列：主循环用 2 秒超时轮询取消标记，
-        # 否则 rich 进度长时间不换行时「取消」要等整篇翻完才生效。
-        queue: asyncio.Queue[bytes | None] = asyncio.Queue()
+        # Read bounded chunks, rather than StreamReader.readline() (which
+        # raises on lines >64 KiB and previously left the task waiting 30 min).
+        # A CR-only rich/tqdm update is also a complete progress record.
+        pending = b""
+        last_progress: tuple[str, int, int] | None = None
+        engine_error_line = ""
 
-        async def pump() -> None:
-            assert proc.stdout is not None
-            while True:
-                chunk = await proc.stdout.readline()
-                if not chunk:
-                    break
-                queue.put_nowait(chunk)
-            queue.put_nowait(None)
+        def consume(raw: bytes) -> None:
+            nonlocal last_progress, engine_error_line
+            line = raw.decode("utf-8", errors="replace")
+            if key:
+                line = line.replace(key, "***")
+            parsed = _parse_progress(line)
+            if parsed:
+                if on_progress is not None and parsed != last_progress:
+                    last_progress = parsed
+                    on_progress(*parsed)
+                return
+            plain = _ANSI_RE.sub("", line).strip()
+            if plain.startswith("PAPEREAD_ENGINE_ERROR "):
+                engine_error_line = plain[-2000:]
+            if plain:
+                tail.append(plain[-1000:])
+                del tail[:-30]
 
-        pump_task = asyncio.create_task(pump())
+        async def stop_process() -> None:
+            if proc.returncode is None:
+                try:
+                    proc.kill()
+                except ProcessLookupError:
+                    pass
+            # Drain the bounded subprocess pipe after termination, so wait()
+            # cannot deadlock if the output was full.
+            try:
+                await asyncio.wait_for(proc.communicate(), timeout=5)
+            except TimeoutError:
+                log.warning("BabelDOC subprocess did not close its output promptly")
+
+        def check_abort() -> None:
+            if should_cancel is not None and should_cancel():
+                raise EngineCancelled("翻译任务已取消")
+            if time.monotonic() - started > timeout:
+                raise EngineError("BabelDOC 运行超时", code="timeout",
+                                  user_message="PDF 翻译运行超时，已保留已有结果；可以稍后重试。")
+
         try:
             while True:
-                if should_cancel is not None and should_cancel():
-                    proc.kill()
-                    await proc.wait()
-                    raise EngineCancelled("翻译任务已取消")
-                if time.time() - started > timeout:
-                    proc.kill()
-                    await proc.wait()
-                    raise EngineError("BabelDOC 运行超时")
+                check_abort()
                 try:
-                    raw = await asyncio.wait_for(queue.get(), timeout=2.0)
+                    raw = await asyncio.wait_for(proc.stdout.read(8192), timeout=0.5)
                 except TimeoutError:
                     continue
-                if raw is None:
+                if not raw:
+                    if pending:
+                        consume(pending)
                     break
-                line = raw.decode("utf-8", errors="replace")
-                if key:
-                    line = line.replace(key, "***")
-                plain = _ANSI_RE.sub("", line).strip()
-                if plain:
-                    tail.append(plain[-300:])
-                    del tail[:-30]
-                parsed = _parse_progress(line)
-                if parsed and on_progress is not None:
-                    on_progress(*parsed)
-            code = await proc.wait()
-        except asyncio.CancelledError:
-            proc.kill()
-            await proc.wait()
+                parts = re.split(rb"[\r\n]", pending + raw)
+                pending = parts.pop()
+                for record in parts:
+                    consume(record)
+                # No unbounded allocation for non-newline diagnostics.
+                if len(pending) >= 64 * 1024:
+                    consume(pending)
+                    pending = b""
+            while proc.returncode is None:
+                check_abort()
+                try:
+                    await asyncio.wait_for(proc.wait(), timeout=0.5)
+                except TimeoutError:
+                    continue
+            code = proc.returncode
+            check_abort()
+        except BaseException:
+            await stop_process()
             raise
-        finally:
-            pump_task.cancel()
-        if code != 0:
-            detail = "\n".join(tail[-8:])[-800:]
-            raise EngineError(f"BabelDOC 退出码 {code}：{detail}")
+        if code != 0 or engine_error_line:
+            raise _process_failure(code, [*tail, engine_error_line])
 
         il_files = sorted(
             work_dir.rglob("il_translated.json"),
@@ -974,19 +1121,29 @@ async def run(
             reverse=True,
         )
         native_verified = False
+        il = None
         if il_files:
             try:
-                il = json.loads(il_files[0].read_text(encoding="utf-8"))
-            except (OSError, ValueError) as exc:
-                raise EngineError(f"读取 BabelDOC 中间表示失败：{exc}") from exc
-            if not il.get("page"):
-                raise EngineError("BabelDOC 未识别到可翻译页面")
-        else:
-            # Since 0.7.1 the Rust release may be compiled with stage capture
-            # disabled; debug IL is optional, the actual mono output is not.
+                candidate_il = await asyncio.to_thread(
+                    lambda: json.loads(il_files[0].read_text(encoding="utf-8"))
+                )
+                if isinstance(candidate_il, dict) and candidate_il.get("page"):
+                    il = candidate_il
+                else:
+                    log.warning("BabelDOC debug IL is empty; trying native PDF")
+            except (OSError, ValueError):
+                log.warning("BabelDOC debug IL is unreadable; trying native PDF")
+        if il is None:
+            # Stage capture is optional in modern native builds. Empty or
+            # corrupted debug IL also must not discard a real translated PDF.
             candidate = _pdf_candidate(out_dir, "mono")
             if candidate is None:
-                raise EngineError("BabelDOC 未生成单语译文 PDF，也没有产出中间表示")
+                if tail:
+                    failure = _process_failure(0, tail)
+                    if failure.code != "engine_failed":
+                        raise failure
+                raise EngineError("BabelDOC 未生成单语译文 PDF，也没有可用中间表示",
+                                  user_message="引擎没有生成可用的译文 PDF，请重试或检查模型配置。")
             il = await asyncio.to_thread(
                 _native_pdf_il, pdf, candidate, str(cfg.get("lang") or "zh-Hans"), pages,
             )
@@ -1003,14 +1160,14 @@ async def run(
         if on_progress is not None:
             on_progress("done", 1, 1)
         stats: dict[str, Any] = {
-            "elapsed_ms": int((time.time() - started) * 1000),
+            "elapsed_ms": int((time.monotonic() - started) * 1000),
             "native_pdf_verified": native_verified,
         }
         for name, path in saved.items():
             stats[name] = str(path)
         return il, stats
     finally:
-        shutil.rmtree(work_root, ignore_errors=True)
+        await asyncio.to_thread(shutil.rmtree, work_root, ignore_errors=True)
 
 
 __all__ = [

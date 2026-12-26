@@ -16,6 +16,7 @@ import {
 } from '../lib/library'
 import { toPayload, visionModel } from '../lib/settings'
 import { PaperCard } from './PaperCard'
+import { MobileLibraryGrid } from './MobileLibraryGrid'
 import { Sidebar } from './Sidebar'
 import type { NavKey } from './Sidebar'
 import { SettingsDialog } from './SettingsDialog'
@@ -28,6 +29,8 @@ function visionPayload() {
 }
 import {
   IconFolder,
+  IconPlus,
+  IconMore,
   IconGrid,
   IconRefresh,
   IconRows,
@@ -41,9 +44,13 @@ import { isMobileShell, mediaUrl } from '../lib/mobile'
 import { isDesktopApp } from '../lib/update'
 import {
   deleteOffline,
+  importLocalPdf,
+  importLocalMarkdown,
+  downloadPaper,
   listOffline,
   type OfflineSummary,
 } from '../lib/offlineStore'
+import { isLocalPdf, isLocalMarkdown, isLocalLibraryDocument, isLocalFolder, listLocalFolders, createLocalFolder, renameLocalFolder, deleteLocalFolder, moveLocalPdf, moveLocalPdfs } from '../lib/localPdfState'
 import { importStoryFile } from '../lib/storyImport'
 import { importSyncPackage } from '../lib/deviceSync'
 import { SCHOLAREAD_SYNCED } from '../lib/scholareadSync'
@@ -84,7 +91,7 @@ function saveManualOrder(value: Record<string, string[]>) {
 
 function loadSortPreference(): Sort {
   try {
-    const raw = localStorage.getItem(LIBRARY_SORT_KEY)
+    const raw = localStorage.getItem(isMobileShell() ? 'paperead.mobile.librarySort' : LIBRARY_SORT_KEY)
     if (raw && SORT_VALUES.includes(raw as Sort)) return raw as Sort
   } catch {
     // 读不到就用默认排序
@@ -117,7 +124,8 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState<Filter>('all')
   const [sort, setSort] = useState<Sort>(() => loadSortPreference())
-  const [view, setView] = useState<'grid' | 'list'>('grid')
+  const [view, setView] = useState<'grid' | 'list'>(() => isMobileShell() && localStorage.getItem('paperead.mobile.libraryView')==='list'?'list':'grid')
+  useEffect(()=>{if(isMobileShell())localStorage.setItem('paperead.mobile.libraryView',view)},[view])
   const [manualOrder, setManualOrder] = useState<Record<string, string[]>>(() =>
     loadManualOrder(),
   )
@@ -135,7 +143,7 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
   const [folders, setFolders] = useState<Folder[]>([])
   const [foldersLoading, setFoldersLoading] = useState(true)
   const [folderError, setFolderError] = useState<string | null>(null)
-  const [activeFolderId, setActiveFolderId] = useState<string | null>(null)
+  const [activeFolderId, setActiveFolderId] = useState<string | null>(() => isMobileShell() ? sessionStorage.getItem('paperead.mobile.activeFolder') : null)
   const [gridAnimating, setGridAnimating] = useState(false)
   const [dragPaper, setDragPaper] = useState<PaperRow | null>(null)
   const [dragOverFolderId, setDragOverFolderId] = useState<string | null>(null)
@@ -156,6 +164,7 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
   const dropHandled = useRef(false)
   const activeFolderRef = useRef<string | null>(null)
   const inputRef = useRef<HTMLInputElement>(null)
+  const remoteInputRef = useRef<HTMLInputElement>(null)
   const storyInputRef = useRef<HTMLInputElement>(null)
   const mobile = isMobileShell()
   const [offlineItems, setOfflineItems] = useState<OfflineSummary[]>([])
@@ -163,6 +172,7 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
   const [pdfBusy, setPdfBusy] = useState<Record<string, boolean>>({})
   const [importing, setImporting] = useState(false)
 
+  const [importMenu, setImportMenu] = useState(false)
   const [syncImporting, setSyncImporting] = useState(false)
   const syncInputRef = useRef<HTMLInputElement>(null)
 
@@ -176,28 +186,33 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
 
   const refresh = useCallback(async () => {
     let serverOk = false
+    let localReady = false
+    {
+      try {setOfflineItems(await listOffline());localReady=true;setFolders(prev=>[...listLocalFolders(),...prev.filter(f=>!isLocalFolder(f.id))]);setLoading(false)}catch{}
+    }
     try {
-      const rows = await listPapers()
+      const rows = await listPapers(isMobileShell()?AbortSignal.timeout(5000):undefined)
       setPapers(rows)
       setDemoMode(false)
       serverOk = true
       try {
-        setFolders(await listFolders())
+        setFolders([...listLocalFolders(), ...await listFolders(isMobileShell()?AbortSignal.timeout(5000):undefined)])
         setFolderError(null)
       } catch (error) {
-        setFolderError(errorText(error))
+        setFolderError(isMobileShell()||listLocalFolders().length?null:errorText(error))
       }
     } catch {
       // 手机离开电脑后：不塞示例，改由下面的本机离线库撑起页面
       setPapers(isMobileShell() ? [] : [DEMO_PAPER])
       setDemoMode(!isMobileShell())
-      setFolders([])
+      setFolders(listLocalFolders())
       setFolderError(null)
     } finally {
       setLoading(false)
       setFoldersLoading(false)
     }
     setOfflineMode(!serverOk)
+    if(localReady)return
     try {
       setOfflineItems(await listOffline())
     } catch {
@@ -248,37 +263,42 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
     }
   }
 
-  const doUpload = useCallback(
-    async (files: File[]) => {
-      if (offlineMode) {
-        notify('当前连不上电脑端，暂时不能上传新论文', 'err')
-        return
-      }
-      const pdfs = files.filter((f) => f.name.toLowerCase().endsWith('.pdf'))
-      if (!pdfs.length) {
-        notify('只支持 PDF 文件', 'err')
-        return
-      }
+  const doUpload = useCallback(async (files:File[],localPdf=false) => {
+      if(!files.length||uploading)return
       setUploading(true)
-      try {
-        const res = await uploadPapers(pdfs, activeFolderId, visionPayload())
-        await refresh()
-        if (res.added.length > 0) {
-          tourBus.emit('library:uploaded', { paperId: res.added[0].id })
-          notify(`已添加 ${res.added.length} 篇，正在解析…`)
-          // 上传后直接进入阅读页；解析没完成时阅读页会自动重试
-          onOpenPaper(res.added[0].id)
-        } else {
-          notify(`上传失败：${res.failed[0]?.error ?? '未知错误'}`, 'err')
+      const added:string[]=[]
+      const errors:string[]=[]
+      let importedLocal=0,remoteCount=0
+      try{
+        const remotePdfs:File[]=[]
+        for(const file of files){
+          if(/\.(?:md|markdown)$/i.test(file.name)||localPdf&&/\.pdf$/i.test(file.name)){
+            try{
+              const item=/\.(?:md|markdown)$/i.test(file.name)?await importLocalMarkdown(file):await importLocalPdf(file)
+              if(isLocalFolder(activeFolderId))await moveLocalPdf(item.id,activeFolderId)
+              added.push(item.id);importedLocal++
+            }catch(error){errors.push(file.name+': '+errorText(error))}
+          }else if(/\.pdf$/i.test(file.name))remotePdfs.push(file)
+          else errors.push(file.name+': 仅支持 PDF / Markdown')
         }
-      } catch (e) {
-        notify(e instanceof Error ? e.message : '上传失败', 'err')
-      } finally {
-        setUploading(false)
-      }
-    },
-    [offlineMode, activeFolderId, notify, refresh, onOpenPaper],
-  )
+        if(remotePdfs.length){
+          if(offlineMode)errors.push('尚未连接桌面服务，无法上传 PDF；本机 Markdown 不受影响。')
+          else try{
+            const response=await uploadPapers(remotePdfs,isLocalFolder(activeFolderId)?null:activeFolderId,visionPayload())
+            for(const item of response.added){added.push(item.id);remoteCount++}
+            for(const item of response.failed)errors.push(item.filename+': '+item.error)
+            if(response.added.length)tourBus.emit('library:uploaded',{paperId:response.added[0].id})
+          }catch(error){errors.push(errorText(error))}
+        }
+        await refresh()
+        const notice='已导入 '+added.length+' 篇'+(importedLocal?'（'+importedLocal+' 篇保存在本机）':'')+(remoteCount?'，PDF 正在解析':'')+
+          (importedLocal&&activeFolderId&&!isLocalFolder(activeFolderId)?'；本机文献位于未归档':'')
+        notify(errors.length?notice+'；'+errors[0]:notice,errors.length?'err':'ok')
+        if((added.length===1&&!errors.length)||(remoteCount>0&&!importedLocal))onOpenPaper(added[0])
+      }finally{setUploading(false)}
+    },[uploading,offlineMode,activeFolderId,notify,refresh,onOpenPaper])
+
+  const importMobileFiles=useCallback((files:File[])=>doUpload(files,true),[doUpload])
 
   // 桌面壳把外部文件拖放交给 Tauri，WebView 收不到 HTML5 drop，
   // 只能订阅原生 drag-drop 事件拿本地路径，再让后端从磁盘导入。
@@ -293,8 +313,9 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
         return
       }
       const pdfs = paths.filter((path) => path.toLowerCase().endsWith('.pdf'))
+      const markdownCount=paths.filter(path=>/\.(?:md|markdown)$/i.test(path)).length
       if (!pdfs.length) {
-        notify('只支持 PDF 文件', 'err')
+        notify(markdownCount?'请点击添加文章选择 Markdown 文件（保持本机存储）':'仅支持 PDF / Markdown 文件', 'err')
         return
       }
       setUploading(true)
@@ -400,7 +421,7 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
         notify('正在上传，请稍候再拖入', 'err')
         return
       }
-      void doUpload(files)
+      void doUpload(files,isMobileShell())
     }
 
     window.addEventListener('dragenter', onDragEnter, true)
@@ -417,7 +438,7 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
 
   const onDelete = async (paper: PaperRow) => {
     // 本机副本：只删手机上的，服务器上的论文不受影响
-    if (paper.offline && offlineMode) {
+    if (paper.offline && (offlineMode || isLocalLibraryDocument(paper.id))) {
       const label = paper.local_source === 'storyreader' ? '导入的书' : '本机副本'
       if (!window.confirm(`删除《${paper.title}》的${label}？电脑上的原文件不受影响。`)) return
       try {
@@ -450,6 +471,12 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
     const source = mediaUrl(`/api/papers/${paper.id}/file`)
     setPdfBusy((prev) => ({ ...prev, [paper.id]: true }))
     try {
+      if(mobile){
+        await downloadPaper(paper.id)
+        await refresh()
+        notify('已保存离线副本，可在本机阅读')
+        return
+      }
       if (isDesktopApp()) {
         // 桌面壳：系统「另存为」对话框 + 壳内直接下载写盘，绕开 WebView 的默认下载目录。
         const [{ save }, { invoke }] = await Promise.all([
@@ -539,7 +566,7 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
     let failure = ''
     for (const file of files) {
       try {
-        await importStoryFile(file)
+        if(/\.(?:md|markdown)$/i.test(file.name)){const item=await importLocalMarkdown(file);if(isLocalFolder(activeFolderId))await moveLocalPdf(item.id,activeFolderId)}else await importStoryFile(file)
         imported += 1
       } catch (e) {
         failure = e instanceof Error ? e.message : '导入失败'
@@ -572,12 +599,12 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
     })
     const seen = new Set(papers.map((paper) => paper.id))
     for (const item of offlineItems) {
-      if (seen.has(item.id)) continue
+      if ((!mobile && isLocalPdf(item.id)) || seen.has(item.id)) continue
       rows.push({
         id: item.id,
         title: item.title || '未命名',
         authors: item.authors,
-        filename: '',
+        filename: item.filename??'',
         pages: item.pages,
         size: item.bytes,
         created_at: item.updatedAt,
@@ -585,14 +612,17 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
         error: '',
         translated: 0,
         blocks: 0,
-        thumb_url: null,
+        thumb_url: item.thumbUrl ?? null,
         file_url: '',
+        folder_id: item.folderId ?? null,
+        read_pct: item.readPct,
+        annotation_count: item.annotationCount,
         offline: true,
         local_source: item.source,
       })
     }
     return rows
-  }, [papers, offlineItems])
+  }, [papers, offlineItems, mobile])
 
   const folderCounts = useMemo(() => {
     const counts = new Map<string, number>()
@@ -630,18 +660,19 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
   )
 
   useEffect(() => {
-    if (activeFolderId && !folders.some((folder) => folder.id === activeFolderId)) {
+    if (!foldersLoading && activeFolderId && !folders.some((folder) => folder.id === activeFolderId)) {
       setActiveFolderId(null)
     }
-  }, [folders, activeFolderId])
+  }, [folders, activeFolderId, foldersLoading])
 
   useEffect(() => {
     activeFolderRef.current = activeFolderId
+    if(isMobileShell()){if(activeFolderId)sessionStorage.setItem('paperead.mobile.activeFolder',activeFolderId);else sessionStorage.removeItem('paperead.mobile.activeFolder')}
   }, [activeFolderId])
 
   useEffect(() => {
     try {
-      localStorage.setItem(LIBRARY_SORT_KEY, sort)
+      localStorage.setItem(mobile ? 'paperead.mobile.librarySort' : LIBRARY_SORT_KEY, sort)
     } catch {
       // 不可写环境忽略，不影响本次会话
     }
@@ -653,12 +684,12 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
     return () => window.clearTimeout(timer)
   }, [activeFolderId])
 
-  const handleCreateFolder = async (name: string) => {
+  const handleCreateFolder = async (name: string,forceLocal=false) => {
     try {
-      const folder = await createFolder(name)
+      const folder = mobile||forceLocal||offlineMode ? createLocalFolder(name) : await createFolder(name)
       setFolders((prev) => [...prev, folder])
       // 新建后停留在当前视图，方便直接把论文拖进左侧新文件夹
-      notify(`已创建「${folder.name}」，可拖拽论文移入`)
+      notify(mobile ? `已创建「${folder.name}」，长按文献拖入` : `已创建「${folder.name}」，可拖拽论文移入`)
       return true
     } catch (error) {
       notify(errorText(error), 'err')
@@ -668,7 +699,7 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
 
   const handleRenameFolder = async (folderId: string, name: string) => {
     try {
-      const folder = await renameFolder(folderId, name)
+      const folder = isLocalFolder(folderId) ? renameLocalFolder(folderId,name) : await renameFolder(folderId, name)
       setFolders((prev) =>
         prev.map((item) => (item.id === folder.id ? folder : item)),
       )
@@ -700,7 +731,7 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
     )
     if (activeFolderId === folder.id) setActiveFolderId(null)
     try {
-      const result = await deleteFolder(folder.id)
+      const result = isLocalFolder(folder.id) ? (await deleteLocalFolder(folder.id, offlineItems.filter(item=>item.folderId===folder.id).map(item=>item.id)), await refresh(), {moved:count}) : await deleteFolder(folder.id)
       notify(
         `已删除「${folder.name}」${
           result.moved ? `，${result.moved} 篇论文回到未归档` : ''
@@ -716,6 +747,10 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
 
   const movePaper = useCallback(
     async (paperId: string, folderId: string | null) => {
+      if (isLocalLibraryDocument(paperId)) {
+        try{await moveLocalPdf(paperId,folderId);setOfflineItems(prev=>prev.map(item=>item.id===paperId?{...item,folderId}:item));notify(folderId?'已移入文件夹':'已移出到未归档');return true}catch(e){notify(errorText(e),'err');return false}
+      }
+      if (isLocalFolder(folderId))return false
       const paper = papers.find((item) => item.id === paperId)
       if (!paper) return false
       const previous = paper.folder_id ?? null
@@ -743,7 +778,7 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
         return false
       }
     },
-    [papers, folders, notify],
+    [papers, folders, notify, refresh],
   )
 
   const cancelDwell = useCallback(() => {
@@ -981,7 +1016,7 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
     })
     rows = [...rows].sort((a, b) => {
       if (sort === 'manual') {
-        const order = manualOrder[activeFolderId ?? 'all'] ?? []
+        const order = manualOrder[mobile ? 'mobile:' + (activeFolderId ?? 'all') : (activeFolderId ?? 'all')] ?? []
         const rank = new Map(order.map((id, index) => [id, index]))
         const ra = rank.get(a.id)
         const rb = rank.get(b.id)
@@ -996,7 +1031,61 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
       return b.created_at - a.created_at
     })
     return rows
-  }, [allPapers, query, filter, sort, activeFolderId, dragPaper?.id, manualOrder])
+  }, [allPapers, query, filter, sort, activeFolderId, dragPaper?.id, manualOrder, mobile])
+
+
+  const mobileRootPapers = useMemo(() => {
+    if (!activeFolderId) return visible
+    const q = query.trim().toLowerCase()
+    const rows = allPapers.filter(p => !p.folder_id && (!q || `${p.title} ${p.authors} ${p.filename ?? ''}`.toLowerCase().includes(q)))
+    const rank = new Map((manualOrder['mobile:all'] ?? []).map((id,i)=>[id,i]))
+    return rows.sort((a,b)=>sort==='manual' ? (rank.get(a.id)??Infinity)-(rank.get(b.id)??Infinity) || b.created_at-a.created_at : sort==='title' ? a.title.localeCompare(b.title,'zh') : sort==='pages' ? b.pages-a.pages : sort==='read' ? (b.read_at??0)-(a.read_at??0) : b.created_at-a.created_at)
+  }, [activeFolderId,visible,allPapers,query,sort,manualOrder])
+
+  const canMobileMove = (paper: PaperRow, folderId: string | null) =>
+    isLocalLibraryDocument(paper.id) ? (!folderId || isLocalFolder(folderId)) :
+      !offlineMode && papers.some(p=>p.id===paper.id) && !isLocalFolder(folderId)
+
+  const mobileReorder = (order: {scope:string|null;kind:'paper'|'folder';ids:string[]}) => {
+    const scope = order.kind === 'folder' ? 'mobile:folders' : 'mobile:'+(order.scope??'all')
+    setManualOrder(prev=>{const next={...prev,[scope]:order.ids};saveManualOrder(next);return next})
+    if (order.kind === 'paper') setSort('manual')
+  }
+  const mobileMerge = async (source: PaperRow, target: PaperRow): Promise<string|null> => {
+    if (source.id === target.id || isLocalLibraryDocument(source.id) !== isLocalLibraryDocument(target.id) || !canMobileMove(source,null) || !canMobileMove(target,null)) {
+      notify('本机论文与电脑论文需要分别整理，电脑文献需保持连接','err');return null
+    }
+    const taken = new Set(folders.map(f=>f.name))
+    let name='新建文件夹', i=2
+    while(taken.has(name))name='新建文件夹 '+i++
+    let folder: Folder|undefined
+    const local=isLocalLibraryDocument(source.id)
+    const moved: PaperRow[]=[]
+    try {
+      folder=local?createLocalFolder(name):await createFolder(name)
+      if(local){
+        await moveLocalPdfs([target.id,source.id],folder.id)
+        setOfflineItems(prev=>prev.map(p=>p.id===source.id||p.id===target.id?{...p,folderId:folder!.id}:p))
+      } else {
+        // Existing API: no PDF transfer. Roll back completed assignments if a later request fails.
+        for(const paper of [target,source]){moved.push(paper);await movePaperToFolder(paper.id,folder.id)}
+        setPapers(prev=>prev.map(p=>p.id===source.id||p.id===target.id?{...p,folder_id:folder!.id}:p))
+      }
+      setFolders(prev=>[...prev.filter(f=>f.id!==folder!.id),folder!])
+      notify('已合并为「'+name+'」')
+      return folder.id
+    }catch(error){
+      if(folder){
+        if(local)await deleteLocalFolder(folder.id,[]).catch(()=>undefined)
+        else {
+          let restored=true
+          for(const paper of moved){try{await movePaperToFolder(paper.id,paper.folder_id??null)}catch{restored=false}}
+          if(restored) await deleteFolder(folder.id).catch(()=>undefined)
+        }
+      }
+      void refresh();notify('合并失败：'+errorText(error),'err');return null
+    }
+  }
 
   return (
     <div className="library workspace-glass workspace-library">
@@ -1005,7 +1094,7 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
         count={allPapers.length}
         onNav={onNav}
         onSettings={() => setSettingsOpen(true)}
-        folderSection={
+        folderSection={!mobile ? (
           <LibraryFolders
             folders={folderRows}
             totalCount={unfiledCount}
@@ -1018,6 +1107,7 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
             springOpenFolderId={springOpenFolderId}
             onSelect={setActiveFolderId}
             onCreate={handleCreateFolder}
+            onCreateLocal={(name)=>handleCreateFolder(name,true)}
             onRename={handleRenameFolder}
             onDelete={(folder) => void handleDeleteFolder(folder)}
             onDragEnterFolder={setDragOverFolderId}
@@ -1028,7 +1118,7 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
             onDropAll={handleDropAll}
             onSpringOpen={handleSpringOpenFolder}
           />
-        }
+        ) : undefined}
       />
 
       <main
@@ -1059,11 +1149,18 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
         <header className="library-head">
           <div className="library-title">
             <div className="workspace-library-heading">
-              <h1>{selectedFolder?.name ?? '文献库'}</h1>
-              <p>{selectedFolder ? '文件夹中的文献' : '把每一次阅读，沉淀为知识'} · {loading ? '加载中' : folderPapers.length + ' 篇'}</p>
+              <h1>{mobile ? '文献库' : selectedFolder?.name ?? '文献库'}</h1>
+              <p>{!mobile && selectedFolder ? '文件夹中的文献' : '把每一次阅读，沉淀为知识'} · {loading ? '加载中' : (mobile ? allPapers.length : folderPapers.length) + ' 篇'}</p>
             </div>
           </div>
           <div className="library-head-actions">
+            {mobile && <button className="mobile-import-more" aria-label="更多导入方式" aria-expanded={importMenu} onClick={() => setImportMenu(v => !v)}><IconMore /></button>}
+            {mobile && importMenu && <div className="mobile-import-menu" role="menu">
+              <button role="menuitem" onClick={() => { setImportMenu(false); syncInputRef.current?.click() }}>导入电脑同步包</button>
+              <button role="menuitem" onClick={() => { setImportMenu(false); storyInputRef.current?.click() }}>从 StoryReader 导入</button>
+              <button role="menuitem" disabled={offlineMode} onClick={() => { setImportMenu(false); remoteInputRef.current?.click() }}>上传 PDF 到电脑端</button>
+              <button role="menuitem" onClick={() => { setImportMenu(false); setZoteroSyncOpen(true) }}>Zotero / 文件同步</button>
+            </div>}
             {!mobile && (
               <button
                 className="btn ghost"
@@ -1077,7 +1174,7 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
 
             {mobile && (
               <button
-                className="btn ghost"
+                className="btn ghost mobile-old-import"
                 onClick={() => syncInputRef.current?.click()}
                 disabled={syncImporting}
                 title="导入电脑导出的 .paperead 同步包"
@@ -1100,7 +1197,7 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
             )}
             {mobile && (
               <button
-                className="btn ghost"
+                className="btn ghost mobile-old-import"
                 onClick={() => storyInputRef.current?.click()}
                 disabled={importing}
                 title="导入 StoryReader 导出的 JSON / TXT / Markdown"
@@ -1124,24 +1221,27 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
               className="btn primary"
               data-tour="library-upload"
               onClick={() => inputRef.current?.click()}
-              disabled={uploading || offlineMode}
-              title={offlineMode ? '连上电脑端后才能上传新论文' : undefined}
+              disabled={uploading}
+              title={mobile ? '本机导入，不上传' : offlineMode ? '连上电脑端后才能上传新论文' : undefined}
             >
-              <IconUpload /> {uploading ? '上传中…' : '添加文章'}
+              {mobile ? <IconPlus /> : <IconUpload />} {uploading ? '导入中…' : mobile ? '导入文献' : '添加文章'}
             </button>
             <input
               ref={inputRef}
+              data-library-file-import
               type="file"
-              accept="application/pdf"
+              accept="application/pdf,.pdf,.md,.markdown,text/markdown"
               multiple
               hidden
               onChange={(e) => {
-                void doUpload(Array.from(e.target.files ?? []))
+                if(mobile)void importMobileFiles(Array.from(e.target.files ?? []));else void doUpload(Array.from(e.target.files ?? []))
                 e.target.value = ''
               }}
             />
+            {mobile && <input ref={remoteInputRef} type="file" accept="application/pdf,.pdf" multiple hidden onChange={e=>{void doUpload(Array.from(e.target.files??[]));e.target.value=''}}/>}
           </div>
         </header>
+
 
         {demoMode && (
           <div className="library-notice">
@@ -1152,8 +1252,7 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
 
         {offlineMode && (
           <div className="library-notice">
-            已进入本机模式：连不上电脑端，这里显示已下载和导入的内容。
-            翻译和问答会直接调用你配置的模型（需要联网）。
+            {mobile ? '本机模式 · PDF、标注和文件夹保存在此设备。连接电脑后可使用完整翻译与同步。' : '已进入本机模式：连不上电脑端，这里显示已下载和导入的内容。'}
           </div>
         )}
 
@@ -1218,6 +1317,18 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
 
         {loading ? (
           <div className="library-empty" role="status">正在加载…</div>
+         ) : mobile ? (
+          <MobileLibraryGrid folders={folderRows} allPapers={allPapers} rootPapers={mobileRootPapers} folderPapers={visible}
+            activeFolderId={activeFolderId} view={view} canArrange={filter==='all'&&!query.trim()} folderOrder={manualOrder['mobile:folders']??[]}
+            onOpenFolder={setActiveFolderId} onImport={()=>inputRef.current?.click()} onCreate={handleCreateFolder}
+            onRename={handleRenameFolder} onDelete={folder=>void handleDeleteFolder(folder)} onReorder={mobileReorder}
+            onMove={(paper,id)=>movePaper(paper.id,id)} onMerge={mobileMerge} canMove={canMobileMove}
+            onBlocked={()=>notify('本机与电脑文献需分别整理；电脑文献需保持连接','err')}
+            renderPaper={p=><PaperCard paper={p} view={view} onOpen={openPaper} onDelete={onDelete} onReparse={onReparse}
+              folders={folderRows.filter(f=>isLocalLibraryDocument(p.id)===isLocalFolder(f.id))}
+              onMoveToFolder={canMobileMove(p,null)?(paper,id)=>void movePaper(paper.id,id):undefined}
+              downloading={Boolean(pdfBusy[p.id])} onDownloadPdf={offlineMode?undefined:onDownloadPdf}/>}
+          />
         ) : visible.length === 0 ? (
           <div className="library-empty">
             {allPapers.length === 0 ? (
@@ -1225,12 +1336,12 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
                 <div className="folder-empty">
                   <IconFolder />
                   <b>本机还没有内容</b>
-                  <span>连上电脑后把论文「下载」到本机；也可以从 StoryReader 导入。</span>
+                  <span>{mobile ? '点击右上角导入文献，随时离线阅读和标注。' : '连上电脑后把论文「下载」到本机；也可以从 StoryReader 导入。'}</span>
                 </div>
               ) : (
                 <div className="dropzone" onClick={() => inputRef.current?.click()}>
                   <IconUpload />
-                  <b>把 PDF 拖到这里，或点击上传</b>
+                  <b>把 PDF / Markdown 拖到这里，或点击上传</b>
                   <span>支持多选。上传后会自动解析版面、图表和公式，随后可一键翻译。</span>
                 </div>
               )
@@ -1238,13 +1349,13 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
               <div className="folder-empty">
                 <IconFolder />
                 <b>这个文件夹还是空的</b>
-                <span>把论文拖到左侧文件夹里</span>
+                <span>{mobile ? '导入文献 或通过文献更多菜单移动到此文件夹' : '把论文拖到左侧文件夹里'}</span>
                 <button className="btn primary" onClick={() => inputRef.current?.click()}>
                   添加文章
                 </button>
               </div>
             ) : (
-              <span>没有符合条件的文章</span>
+              <span>{mobile && !activeFolderId && !query ? '未归档中暂无文献，打开上方文件夹或导入文献' : '没有符合条件的文章'}</span>
             )}
           </div>
         ) : (
@@ -1264,22 +1375,20 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
                 onOpen={openPaper}
                 onDelete={onDelete}
                 onReparse={onReparse}
-                draggable={!demoMode && !offlineMode && !p.offline}
+                draggable={!mobile && (isLocalMarkdown(p.id)||!demoMode&&!offlineMode&&!p.offline)}
                 dragging={dragPaper?.id === p.id}
                 insertPosition={insertTarget?.id === p.id ? insertTarget.position : null}
                 onDragStart={handlePaperDragStart}
                 onDragEnd={handlePaperDragEnd}
-                folders={folderRows}
+                folders={folderRows.filter(folder=>isLocalLibraryDocument(p.id)===isLocalFolder(folder.id))}
                 onMoveToFolder={
-                  demoMode || offlineMode
-                    ? undefined
-                    : (paper, folderId) => void movePaper(paper.id, folderId)
+                  isLocalLibraryDocument(p.id) || (!demoMode && !offlineMode && !p.offline) ? (paper, folderId) => void movePaper(paper.id, folderId) : undefined
                 }
                 downloading={Boolean(pdfBusy[p.id])}
                 onDownloadPdf={offlineMode ? undefined : onDownloadPdf}
               />
             ))}
-            {!offlineMode && (
+            {!mobile && !offlineMode && (
               <button
                 className="paper-card add-card"
                 onClick={() => inputRef.current?.click()}
@@ -1292,14 +1401,14 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
           </div>
         )}
 
-        {visible.length > 0 && <p className="library-end">- 没有更多文章了 -</p>}
+        {!mobile && visible.length > 0 && <p className="library-end">- 没有更多文章了 -</p>}
       </main>
 
       {dragOver && (
         <div className="drop-overlay">
           <div className="drop-overlay-card">
             <IconUpload />
-            <b>松开即可上传 PDF</b>
+            <b>松开即可导入文献</b>
 
           </div>
         </div>
