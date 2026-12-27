@@ -51,7 +51,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           uv venv .venv-build --python 3.12
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          uv pip install --python .venv-build\Scripts\python.exe -e ".[server]" pytest "pyinstaller>=6.10"
+          uv pip install --python .venv-build\Scripts\python.exe -e ".[server,dev]" "pyinstaller>=6.10"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Prepare clean full distribution inputs
         shell: pwsh

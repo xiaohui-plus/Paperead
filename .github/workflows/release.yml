@@ -58,7 +58,7 @@ jobs:
       - name: Install Python build environment
         run: |
           uv venv .venv-build --python 3.12
-          uv pip install --python .venv-build\Scripts\python.exe -e ".[server]" pytest "pyinstaller>=6.10"
+          uv pip install --python .venv-build\Scripts\python.exe -e ".[server,dev]" "pyinstaller>=6.10"
 
       - name: Sync version from tag
         shell: pwsh
@@ -103,7 +103,7 @@ jobs:
           tagName: ${{ github.ref_name }}
           releaseName: "Paperead ${{ github.ref_name }}"
           releaseBody: |
-            ## Paperead 0.2.49：跨端阅读体验升级
+            ## Paperead 0.2.50：跨端阅读体验升级
 
             - **手机和平板**：紧凑文献库与三列卡片、浮动玻璃导航；平板支持双栏 PDF 翻译、可展开拖动并自动横竖排列的阅读模式与笔盒。
             - **手写与批注**：钢笔、圆珠笔、铅笔、软头笔独立设置，压感、套索编辑、形状吸附、橡皮和撤销；触控拖动时保留点击及工具滚动。
@@ -113,11 +113,11 @@ jobs:
             - **桌面端**：保留研究、综述工作区，改进 PDF 解析、阅读、同步和模型配置。Windows 安装包仍采用轻量依赖下载机制。
 
             ## Windows 10/11 x64
-            - 安装包：`Paperead_0.2.49_x64-setup.exe`；备用压缩包 `Paperead_0.2.49_x64-setup.zip`。
+            - 安装包：`Paperead_0.2.50_x64-setup.exe`；备用压缩包 `Paperead_0.2.50_x64-setup.zip`。
             - 自动更新清单 `latest.json`，签名与校验和随发行版提供。
 
             ## Android（arm64）
-            - 正式 APK：`Paperead_0.2.49_android-arm64.apk`，同一安装包自动适配手机和平板。
+            - 正式 APK：`Paperead_0.2.50_android-arm64.apk`，同一安装包自动适配手机和平板。
             - 更新清单 `android.json`。覆盖升级保留本机文献及设置；首次体验 AI 功能需配置自己的模型。
 
             云端原版式翻译为主动开启的临时计算服务，受文件大小、页数和并发限制。iOS/iPadOS 尚未完成正式发布。
