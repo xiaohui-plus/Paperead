@@ -28,6 +28,7 @@ export interface PaperRow {
   annotation_count?: number
   /** 本机离线副本：下载到手机的论文，或从 StoryReader 导入的书 */
   offline?: boolean
+  local_cover_revision?: number
   local_source?: 'paper' | 'storyreader' | 'markdown'
 }
 
@@ -127,6 +128,22 @@ export async function uploadPapers(
   if (folderId) fd.append('folder_id', folderId)
   if (vision) fd.append('vision_config', JSON.stringify(vision))
   return jsonFetch('/api/papers/upload', { method: 'POST', body: fd })
+}
+
+/** Convert using the connected computer without adding a server library row. */
+export async function convertDocxToPdf(file: File): Promise<File> {
+  const fd = new FormData()
+  fd.append('file', file)
+  const response = await fetch('/api/papers/convert-docx', { method: 'POST', body: fd })
+  if (!response.ok) {
+    const error = await response.json().catch(() => ({}))
+    throw new ApiError(error.detail || 'DOCX 转换失败', response.status)
+  }
+  if (!response.headers.get('content-type')?.includes('application/pdf')) {
+    throw new Error('电脑端没有返回有效 PDF，请更新电脑端 Paperead')
+  }
+  const blob = await response.blob()
+  return new File([blob], file.name.replace(/\.docx$/i, '.pdf'), { type: 'application/pdf' })
 }
 
 /** 桌面壳拖入的是本地路径：直接让后端从磁盘导入，避免大文件再走 multipart。 */

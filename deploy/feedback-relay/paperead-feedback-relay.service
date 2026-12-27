@@ -1,0 +1,30 @@
+[Unit]
+Description=Paperead public feedback relay (fixed repository)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+WorkingDirectory=/opt/paperead-feedback-relay
+Environment=PAPEREAD_FEEDBACK_PORT=8791
+Environment=PAPEREAD_FEEDBACK_TRUST_PROXY=1
+EnvironmentFile=-/etc/paperead/feedback-relay.env
+EnvironmentFile=-/etc/paperead/feedback-mail.env
+Environment=PAPEREAD_FEEDBACK_OUTBOX=/var/lib/paperead-feedback-relay
+StateDirectory=paperead-feedback-relay
+StateDirectoryMode=0700
+UMask=0077
+ExecStart=/usr/local/bin/node /opt/paperead-feedback-relay/feedback-relay.mjs
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+MemoryMax=256M
+TasksMax=64
+LimitNOFILE=512
+
+[Install]
+WantedBy=multi-user.target

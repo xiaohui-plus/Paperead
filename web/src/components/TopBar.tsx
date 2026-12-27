@@ -229,11 +229,11 @@ export function TopBar({
   // pen tray is available only when the physical class and usable viewport fit.
   const allowsPenTray = () => {
     const phoneUA = /iPhone|iPod|Android.*Mobile/i.test(navigator.userAgent) && !/iPad/i.test(navigator.userAgent)
-    return !phoneUA && window.matchMedia('(min-width: 600px) and (min-height: 540px)').matches
+    return !phoneUA && window.matchMedia('(min-width: 760px) and (min-height: 540px)').matches
   }
   const [mobilePenVisible, setMobilePenVisible] = useState(allowsPenTray)
   useEffect(() => {
-    const mq = window.matchMedia('(min-width: 600px) and (min-height: 540px)')
+    const mq = window.matchMedia('(min-width: 760px) and (min-height: 540px)')
     const update = () => setMobilePenVisible(allowsPenTray())
     mq.addEventListener('change', update)
     return () => mq.removeEventListener('change', update)
@@ -241,14 +241,14 @@ export function TopBar({
   useEffect(() => {
     // A selected drawing/panning tool must not get stuck when the tray
     // disappears after rotating or resizing. Restore text selection.
-    if (isMobileShell() && !mobilePenVisible && pdfTool) onClearPdfTool?.()
-  }, [mobilePenVisible, pdfTool, onClearPdfTool])
+    if ((isMobileShell() || narrow) && !mobilePenVisible && pdfTool) onClearPdfTool?.()
+  }, [mobilePenVisible, pdfTool, onClearPdfTool, narrow])
 
   useEffect(() => { const mq = window.matchMedia('(min-width: 760px)'); const update = () => setMobileWide(mq.matches); mq.addEventListener('change', update); return () => mq.removeEventListener('change', update) }, [])
   const readerMode = pdfMode || dualMode
   const destination = dualMode ? 'dual' : pdfMode ? 'source' : 'reflow'
 
-  if (isMobileShell()) return (
+  if (isMobileShell() || narrow) return (
     <header className="topbar mobile-reader-topbar" data-pen-tray={mobilePenVisible ? 'tablet' : 'hidden'}>
       <div className="mobile-reader-heading">
         {onBack && <button type="button" aria-label="返回文献库" onClick={onBack}><ChevronLeft /></button>}

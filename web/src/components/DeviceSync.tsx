@@ -1,5 +1,5 @@
 /**
- * 设置 → 设备同步。
+ * 设置 → 同步与连接。
  *
  * 电脑端：展示二维码，手机扫一下即可配对（地址、口令、模型配置）。
  * 手机端：扫码 / 从相册识别 / 粘贴同步码，写入本机后重新连接。
@@ -375,7 +375,7 @@ function WifiPairPanel() {
               <img className="sync-qr" src={qr} alt="手机配对二维码" />
               <div className="sync-meta">
                 <p>
-                  用手机打开 <b>设置 → 设备同步 → 扫描二维码</b>，自动填入服务器地址、访问口令和模型配置。
+                  用手机打开 <b>设置 → 同步与连接 → 文献同步 → 扫描二维码</b>，自动填入服务器地址、访问口令和模型配置。
                 </p>
                 <dl>
                   <div>
@@ -420,7 +420,7 @@ function WifiPairPanel() {
   )
 }
 
-/** 设置 → 设备同步（电脑端）：文件同步为主，Wi-Fi 直连收进高级。 */
+/** 设置 → 同步与连接（电脑端）：文件同步为主，Wi-Fi 直连收进高级。 */
 export function DesktopDeviceSyncPanel() {
   return (
     <div className="modal-body">
@@ -505,7 +505,7 @@ function PackageImportPanel({
         <h3>从电脑导入同步包</h3>
       </div>
       <p className="hint">
-        电脑上打开「设置 → 设备同步 → 文件同步」，导出 <code>.paperead</code> 文件，
+        电脑上打开「设置 → 同步与连接 → 文献同步」，导出 <code>.paperead</code> 文件，
         再通过微信、数据线或网盘发到手机。不需要和电脑连同一个 Wi-Fi；同一篇论文会覆盖手机上的旧副本。
       </p>
       <input
@@ -1123,7 +1123,7 @@ export function MobileDeviceSyncPanel({
                 )}
               </div>
               <p className="hint">
-                在电脑上打开 <b>设置 → 设备同步</b>，用下面的按钮扫描二维码。地址、访问口令和模型配置会一起同步到本机。
+                在电脑上打开 <b>设置 → 同步与连接</b>，用下面的按钮扫描二维码。地址、访问口令和模型配置会一起同步到本机。
               </p>
             </>
           )}

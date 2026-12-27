@@ -69,13 +69,17 @@
 .settings-page[data-layout='compact'] .settings-index-row:active {background:#ecf3fc}
 .settings-page[data-layout='compact'] .settings-index-icon {
   width:36px;height:36px; display:grid;place-items:center;flex:none;
-  border-radius:11px; color:#3369a8;background:#e7f0fc;
+  border-radius:11px; color:#3369a8;background:#fff;
 }
-.settings-page[data-layout='compact'] .settings-index-icon[data-tone='teal'] {color:#25765c;background:#e5f4ed}
-.settings-page[data-layout='compact'] .settings-index-icon[data-tone='purple'] {color:#7853ab;background:#f0eafd}
-.settings-page[data-layout='compact'] .settings-index-icon[data-tone='orange'] {color:#9b6b24;background:#fff3df}
-.settings-page[data-layout='compact'] .settings-index-icon[data-tone='rose'] {color:#b54b70;background:#fcebf1}
+.settings-page[data-layout='compact'] .settings-index-icon[data-tone='teal'] {color:#25765c}
+.settings-page[data-layout='compact'] .settings-index-icon[data-tone='purple'] {color:#7853ab}
+.settings-page[data-layout='compact'] .settings-index-icon[data-tone='orange'] {color:#9b6b24}
+.settings-page[data-layout='compact'] .settings-index-icon[data-tone='rose'] {color:#b54b70}
 .settings-page[data-layout='compact'] .settings-index-icon svg {width:20px;height:20px}
+.settings-page .settings-sidebar .library-nav-item > svg.lucide {
+  background:#fff; border-radius:6px; padding:3px; box-sizing:content-box; flex:none;
+}
+
 .settings-page[data-layout='compact'] .settings-index-copy {min-width:0;flex:1;display:grid;gap:4px}
 .settings-page[data-layout='compact'] .settings-index-copy b {font-weight:620;font-size:15px;line-height:1.3}
 .settings-page[data-layout='compact'] .settings-index-copy small {color:#6e7d91;font-size:11.5px;line-height:1.4;overflow-wrap:anywhere}
@@ -135,11 +139,6 @@
 }
 .settings-page[data-layout='compact'] .settings-main .preset-grid {grid-template-columns:minmax(0,1fr)}
 .settings-page:is([data-layout='compact'],[data-layout='tablet']) .settings-main :is(.preset-top,.preset-tags,.section-head,.model-active-head,.editor-head,.preset-actions,.base-chips,.model-row-actions,.model-active-actions) {flex-wrap:wrap;min-width:0}
-.settings-page[data-layout='compact'] .model-active-body,.settings-page[data-layout='compact'] .model-row {flex-direction:column;align-items:stretch}
-.settings-page[data-layout='compact'] .model-active-actions {width:100%;padding:7px 12px 12px}
-.settings-page[data-layout='compact'] :is(.model-active-actions,.model-row-actions,.preset-actions) > :is(.btn,.link-btn) {flex:1}
-.settings-page[data-layout='compact'] .preset-select-row {display:flex;flex-direction:column;align-items:stretch}
-.settings-page[data-layout='compact'] .preset-select-row .preset-select {width:100%;min-width:0}
 .settings-page[data-layout='compact'] .model-editor {display:flex;flex-direction:column;gap:10px}
 .settings-page[data-layout='compact'] .model-editor .editor-head {display:flex;align-items:flex-start}
 .settings-page[data-layout='compact'] .settings-main .base-chip {min-height:38px;white-space:normal;overflow-wrap:anywhere}
@@ -152,26 +151,14 @@
   display:grid;grid-template-columns:minmax(0,.8fr) minmax(0,1.2fr) minmax(0,1fr);gap:7px;
 }
 .settings-page[data-layout='compact'] .settings-editor-actions .btn {padding:8px 4px;font-size:13px;min-width:0}
-.settings-page:is([data-layout='compact'],[data-layout='tablet']) .settings-main .reading-row {
-  display:flex;flex-direction:column;align-items:stretch;gap:8px;
-}
-.settings-page:is([data-layout='compact'],[data-layout='tablet']) .settings-main .reading-row:has(> .switch) {
-  flex-direction:row;align-items:center;
-}
 .settings-page:is([data-layout='compact'],[data-layout='tablet']) .settings-main :is(.reading-row-label,.reading-preview,.reading-card-head) {min-width:0;max-width:100%;overflow-wrap:anywhere}
-.settings-page:is([data-layout='compact'],[data-layout='tablet']) .reading-card-head {flex-wrap:wrap}
-.settings-page:is([data-layout='compact'],[data-layout='tablet']) .settings-main select.reading-select {width:100%;min-width:0}
-.settings-page:is([data-layout='compact'],[data-layout='tablet']) .settings-main .reading-stepper {width:100%;justify-content:space-between}
+.settings-page:is([data-layout='compact'],[data-layout='tablet']) .reading-card-head {display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:start;gap:8px}
 .settings-page:is([data-layout='compact'],[data-layout='tablet']) .settings-main :is(.reading-stepper button,.reading-segment button) {min-height:44px;min-width:44px}
-.settings-page:is([data-layout='compact'],[data-layout='tablet']) .reading-segment {display:flex;width:100%;min-width:0}
-.settings-page:is([data-layout='compact'],[data-layout='tablet']) .reading-segment button {flex:1;white-space:normal}
 .settings-page:is([data-layout='compact'],[data-layout='tablet']) .settings-main .switch {width:48px;height:30px;min-width:48px;flex:none}
 .settings-page:is([data-layout='compact'],[data-layout='tablet']) .settings-main :is(.scholar-config,.settings-reading,.file-sync-settings) {gap:12px}
 .settings-page:is([data-layout='compact'],[data-layout='tablet']) .settings-main :is(.scholar-card-head,.scholar-config-actions,.scholar-input-row,.update-current,.update-release-head,.update-actions,.feedback-token-row,.feedback-actions,.feedback-head,.reward-pay-bar) {
   flex-wrap:wrap;min-width:0;max-width:100%;
 }
-.settings-page[data-layout='compact'] .settings-main :is(.scholar-input-row,.update-current,.feedback-token-row) {flex-direction:column;align-items:stretch}
-.settings-page[data-layout='compact'] .settings-main :is(.scholar-config-actions,.update-current,.file-sync-target,.feedback-actions) > .btn {width:100%}
 .settings-page:is([data-layout='compact'],[data-layout='tablet']) .settings-main .settings-general .modal-body {padding:0;overflow:visible;min-height:0;max-width:100%}
 .settings-page:is([data-layout='compact'],[data-layout='tablet']) .settings-main :is(.update-notes-list,.offline-list) {max-height:none}
 .settings-page:is([data-layout='compact'],[data-layout='tablet']) .settings-main :is(.storage-row,.toolchain-row,.offline-item-meta,.mobile-setup-field,.mobile-server-panel,.feedback-token-row) {min-width:0;max-width:100%;overflow-wrap:anywhere}
@@ -179,7 +166,7 @@
 .settings-page:is([data-layout='compact'],[data-layout='tablet']) .settings-main :is(.file-sync-target-grid,.reward-grid,.template-preview-grid,.template-guide-grid) {
   grid-template-columns:repeat(auto-fit,minmax(min(100%,235px),1fr));
 }
-.settings-page[data-layout='compact'] .settings-main :is(.file-sync-target-grid,.reward-grid,.template-preview-grid,.template-guide-grid) {grid-template-columns:minmax(0,1fr)}
+.settings-page[data-layout='compact'] .settings-main :is(.reward-grid,.template-preview-grid,.template-guide-grid) {grid-template-columns:minmax(0,1fr)}
 .settings-page:is([data-layout='compact'],[data-layout='tablet']) .settings-main :is(.template-format,.template-preview-foot,.plugin-card,.plugin-actions,.reward-pay-bar) {flex-wrap:wrap;min-width:0;max-width:100%}
 .settings-page:is([data-layout='compact'],[data-layout='tablet']) :is(.modal-mask,.reward-sheet-scrim,.zotero-preview-backdrop) {
   position:absolute;inset:0; padding:0; box-sizing:border-box;
@@ -219,3 +206,260 @@
 /* Settings entered from the reader must appear above the AI drawer, pen
    popovers and page lens. Desktop retains its existing overlay order. */
 .mobile-shell .settings-page {z-index:160;}
+
+
+/* One shared information architecture; grouped rail on wide screens,
+   the existing full-screen category list on phones. */
+.settings-page .settings-sidebar .settings-grouped-nav {
+  flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain;
+  gap: 16px; padding: 8px 0; scrollbar-width: thin;
+}
+.settings-page .settings-nav-group { display: grid; gap: 3px; flex: none; }
+.settings-page .settings-nav-group h2 {
+  margin: 0 0 5px 11px; font-size: 11px; line-height: 1.2;
+  font-weight: 600; color: #8290a2; letter-spacing: .025em;
+}
+.settings-page .settings-nav-group .library-nav-item { min-height: 42px; }
+.settings-page .settings-subnav {
+  display: flex; align-items: center; gap: 6px; flex: none;
+  min-width: 0; padding: 12px 32px 0;
+  border-bottom: 1px solid var(--line);
+}
+.settings-page .settings-subnav button {
+  flex: 0 1 auto; display: flex; align-items: center; justify-content: center;
+  padding: 0 16px; min-height: 42px; min-width: 0;
+  white-space: nowrap; font-size: 13px; color: var(--ink-2);
+  background: transparent; border: 0; border-bottom: 2px solid transparent;
+}
+.settings-page .settings-subnav button[data-active='true'] { color: var(--blue-ink); border-bottom-color: var(--blue-ink); font-weight: 650; }
+.settings-page .settings-subnav button:hover { color: var(--blue-ink); }
+.settings-page .settings-subnav button:focus-visible,
+.settings-page .settings-disclosure > summary:focus-visible { outline: 2px solid var(--blue); outline-offset: -2px; }
+.settings-page .settings-disclosure {
+  flex: none; border: 1px solid var(--line); border-radius: 12px;
+  background: #fff; padding: 0; min-width: 0;
+}
+.settings-page .settings-disclosure > summary {
+  list-style: none; display: flex; align-items: center; gap: 12px;
+  justify-content: space-between; min-height: 54px; padding: 12px 16px;
+  cursor: pointer; color: var(--ink-2);
+}
+.settings-page .settings-disclosure > summary::-webkit-details-marker { display: none; }
+.settings-page .settings-disclosure > summary > span { min-width: 0; display: grid; gap: 4px; }
+.settings-page .settings-disclosure > summary b { color: var(--ink); font-size: 13px; font-weight: 650; }
+.settings-page .settings-disclosure > summary small { font-size: 11.5px; color: var(--muted); line-height: 1.4; }
+.settings-page .settings-disclosure > summary > svg { flex: none; transition: transform .16s ease; }
+.settings-page .settings-disclosure[open] > summary > svg { transform: rotate(180deg); }
+.settings-page .settings-disclosure[open] > summary { border-bottom: 1px solid var(--line); }
+.settings-page .settings-disclosure-content { padding: 14px; min-width: 0; }
+.settings-page .settings-provider-list > .preset-grid { padding: 14px; }
+.settings-page .settings-provider-list:not([open]) > .preset-grid { display: none; }
+.settings-page .settings-advanced { margin-top: 18px; }
+.settings-page .settings-storage { gap: 0; }
+.settings-page .settings-storage > .general-section { border-bottom: 0; }
+.settings-page:is([data-layout='compact'],[data-layout='tablet']) .settings-subnav { padding: 4px var(--settings-pad) 0; }
+.settings-page[data-layout='compact'] .settings-subnav button { flex: 1 1 0; padding: 0 4px; min-height: 46px; font-size: 13px; }
+.settings-page[data-layout='tablet'] .settings-sidebar .settings-grouped-nav { gap: 12px; }
+.settings-page[data-layout='compact'] .settings-disclosure > summary { padding: 12px; min-height: 56px; }
+.settings-page[data-layout='compact'] .settings-provider-list > .preset-grid { padding: 8px; }
+@media (prefers-reduced-motion: reduce) {
+  .settings-page .settings-disclosure > summary > svg { transition: none; }
+}
+
+.feedback-channel-picker { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; padding:14px 14px 4px; }
+.feedback-channel-picker > button { min-width:0; text-align:left; display:grid; gap:5px; min-height:70px; padding:12px; border:1px solid var(--line); border-radius:10px; background:#fff; color:var(--ink-2); }
+.feedback-channel-picker > button[data-active='true'] { border-color:var(--blue-ink); background:#f2f7fe; color:var(--blue-ink); }
+.feedback-channel-picker > button b { font-size:14px; font-weight:650; }
+.feedback-channel-picker > button small { font-size:11.5px; line-height:1.45; overflow-wrap:anywhere; color:var(--muted); }
+.feedback-privacy-note { font-size:11.5px; line-height:1.55; color:var(--muted); margin:5px 14px 12px; }
+.feedback-recheck { margin:0 14px 10px; align-self:flex-start; }
+@media(max-width:420px){.feedback-channel-picker{gap:7px;padding-inline:10px}.feedback-channel-picker>button{padding:10px 8px}}
+
+
+/* Settings controls keep their intrinsic size. The card, not the viewport,
+   determines when descriptions need a separate line. */
+.settings-page[data-layout='compact'] .settings-compact-back {
+  white-space: nowrap;
+}
+.settings-page[data-layout='compact'] .settings-compact-back:focus-visible {
+  outline: 2px solid var(--blue-line);
+  outline-offset: -2px;
+}
+.settings-page:is([data-layout='compact'],[data-layout='tablet']) .settings-main :is(.model-active-body,.model-row) {
+  flex-direction: row; align-items: center; flex-wrap: wrap; gap: 10px;
+}
+.settings-page:is([data-layout='compact'],[data-layout='tablet']) .settings-main .model-active-main {
+  flex: 1 1 155px; min-width: 0;
+}
+.settings-page:is([data-layout='compact'],[data-layout='tablet']) .settings-main .model-pick {
+  flex: 1 1 145px; min-width: 0; align-self: center;
+}
+.settings-page:is([data-layout='compact'],[data-layout='tablet']) .settings-main :is(.model-active-actions,.model-row-actions) {
+  flex: 0 0 auto; flex-wrap: nowrap; width: auto; margin-left: auto; padding: 0;
+  align-items: center; justify-content: flex-end; gap: 4px;
+}
+.settings-page:is([data-layout='compact'],[data-layout='tablet']) .settings-main :is(.model-active-actions,.model-row-actions,.preset-actions) > :is(.btn,.link-btn,.icon-link) {
+  flex: 0 0 auto; white-space: nowrap; min-width: 44px; justify-content: center;
+}
+.settings-page:is([data-layout='compact'],[data-layout='tablet']) .settings-main .model-info b {
+  flex-wrap: wrap; gap: 4px; overflow-wrap: break-word;
+}
+.settings-page:is([data-layout='compact'],[data-layout='tablet']) .settings-main :is(.model-active-main,.model-info,.model-info > span,.model-key,.hint,.model-empty,.preset-model) {
+  overflow-wrap: break-word;
+}
+.settings-page:is([data-layout='compact'],[data-layout='tablet']) .settings-main :is(.model-state,.model-synced,.model-bad,.scholar-badge,.reading-badge,.toolchain-pill) {
+  white-space: nowrap; flex-shrink: 0;
+}
+.settings-page:is([data-layout='compact'],[data-layout='tablet']) .settings-main .model-active-body .model-key {
+  line-height: 1.4;
+}
+.settings-page:is([data-layout='compact'],[data-layout='tablet']) .settings-main .preset-select-row {
+  flex-direction: row; align-items: center; flex-wrap: wrap; gap: 7px;
+}
+.settings-page:is([data-layout='compact'],[data-layout='tablet']) .settings-main .preset-select-row .preset-select {
+  flex: 1 1 140px; width: auto; min-width: 0;
+}
+.settings-page:is([data-layout='compact'],[data-layout='tablet']) .settings-main .preset-select-row .preset-model {
+  max-width: 100%; min-width: 0; flex: 0 1 auto;
+}
+.settings-page:is([data-layout='compact'],[data-layout='tablet']) .settings-main .preset-actions {
+  justify-content: flex-start; gap: 8px;
+}
+
+/* Keep labels and values on the same baseline, even at phone widths.
+   Long helper text is given the entire row when the card becomes narrow. */
+.settings-page:is([data-layout='compact'],[data-layout='tablet']) .settings-main .reading-card {
+  container: reading-card / inline-size;
+}
+.settings-page:is([data-layout='compact'],[data-layout='tablet']) .settings-main .reading-row {
+  display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: center;
+  gap: 8px 12px; padding: 11px 14px;
+}
+.settings-page:is([data-layout='compact'],[data-layout='tablet']) .settings-main .reading-row-label {
+  min-width: 0; overflow-wrap: break-word;
+}
+.settings-page:is([data-layout='compact'],[data-layout='tablet']) .settings-main .reading-row > :is(.reading-select,.reading-stepper,.reading-segment,.switch) {
+  justify-self: end; min-width: 0; max-width: 100%;
+}
+.settings-page:is([data-layout='compact'],[data-layout='tablet']) .settings-main .reading-row > select.reading-select {
+  width: 190px; width: clamp(150px, 52cqi, 260px); text-overflow: ellipsis;
+  white-space: nowrap; padding-inline: 10px; font-size: 14px;
+}
+.settings-page:is([data-layout='compact'],[data-layout='tablet']) .settings-main .reading-stepper {
+  width: auto; justify-content: flex-end;
+}
+.settings-page:is([data-layout='compact'],[data-layout='tablet']) .settings-main .reading-stepper button {
+  min-width: 38px; width: 38px; min-height: 44px; height: 44px; flex: none;
+}
+.settings-page:is([data-layout='compact'],[data-layout='tablet']) .settings-main .reading-stepper > span {
+  flex: none; min-width: 70px; height: 32px; padding-inline: 6px; gap: 4px; white-space: nowrap;
+}
+.settings-page:is([data-layout='compact'],[data-layout='tablet']) .settings-main .reading-segment {
+  width: auto; justify-content: flex-end;
+}
+.settings-page:is([data-layout='compact'],[data-layout='tablet']) .settings-main .reading-segment button {
+  min-width: 44px; min-height: 40px; padding: 5px 9px; flex: 0 0 auto;
+  white-space: nowrap; font-size: 12px;
+}
+.settings-page:is([data-layout='compact'],[data-layout='tablet']) .settings-main .reading-row > .switch {
+  width: 48px; min-width: 48px;
+}
+@container reading-card (max-width: 440px) {
+  .settings-page:is([data-layout='compact'],[data-layout='tablet']) .settings-main .reading-row {
+    column-gap: 8px; row-gap: 4px;
+  }
+  .settings-page:is([data-layout='compact'],[data-layout='tablet']) .settings-main .reading-row-label {
+    display: contents;
+  }
+  .settings-page:is([data-layout='compact'],[data-layout='tablet']) .settings-main .reading-row-label > b {
+    grid-column: 1; grid-row: 1; align-self: center; min-width: 0;
+  }
+  .settings-page:is([data-layout='compact'],[data-layout='tablet']) .settings-main .reading-row-label > span {
+    grid-column: 1 / -1; grid-row: 2; overflow-wrap: break-word;
+  }
+  .settings-page:is([data-layout='compact'],[data-layout='tablet']) .settings-main .reading-row > :is(.reading-select,.reading-stepper,.reading-segment,.switch) {
+    grid-column: 2; grid-row: 1;
+  }
+  .settings-page:is([data-layout='compact'],[data-layout='tablet']) .settings-main .reading-segment button { padding-inline: 6px; }
+}
+@container reading-card (max-width: 300px) {
+  /* On genuinely narrow phones the 3-option group needs its own line. */
+  .settings-page:is([data-layout='compact'],[data-layout='tablet']) .settings-main .reading-row:has(> .reading-segment) {
+    grid-template-columns: minmax(0,1fr);
+  }
+  .settings-page:is([data-layout='compact'],[data-layout='tablet']) .settings-main .reading-row > .reading-segment {
+    grid-column: 1; grid-row: 3; justify-self: stretch; justify-content: space-between;
+  }
+  .settings-page:is([data-layout='compact'],[data-layout='tablet']) .settings-main .reading-segment button { flex: 1 1 auto; }
+}
+
+/* Short actions stay beside their associated value. Only the draft with
+   multiple actions may wrap, and then the action group stays intact. */
+.settings-page:is([data-layout='compact'],[data-layout='tablet']) .settings-main .storage-path-row {
+  flex-direction: row; align-items: center; gap: 10px;
+}
+.settings-page:is([data-layout='compact'],[data-layout='tablet']) .settings-main .storage-path-value {
+  flex: 1 1 0; min-width: 0;
+}
+.settings-page:is([data-layout='compact'],[data-layout='tablet']) .settings-main .storage-path-value code {
+  white-space: nowrap; text-overflow: ellipsis; overflow: hidden;
+}
+.settings-page:is([data-layout='compact'],[data-layout='tablet']) .settings-main .storage-path-row > .btn {
+  width: auto; flex: none; justify-content: center; white-space: nowrap; padding-inline: 11px;
+}
+.settings-page:is([data-layout='compact'],[data-layout='tablet']) .settings-main .storage-path-row.is-draft {
+  flex-wrap: wrap;
+}
+.settings-page:is([data-layout='compact'],[data-layout='tablet']) .settings-main .storage-path-row.is-draft .storage-path-value {
+  flex-basis: 148px;
+}
+.settings-page:is([data-layout='compact'],[data-layout='tablet']) .settings-main .storage-path-actions {
+  flex: 0 0 auto; margin-left: auto; gap: 6px;
+}
+.settings-page:is([data-layout='compact'],[data-layout='tablet']) .settings-main .storage-path-actions > .btn {
+  white-space: nowrap;
+}
+.settings-page:is([data-layout='compact'],[data-layout='tablet']) .settings-main .settings-storage > .general-section {
+  padding-bottom: 0;
+}
+.settings-page:is([data-layout='compact'],[data-layout='tablet']) .settings-main .settings-advanced {
+  margin-top: 12px;
+}
+.settings-page:is([data-layout='compact'],[data-layout='tablet']) .settings-main :is(.update-current,.feedback-token-row,.scholar-card .input-row) {
+  flex-direction: row; align-items: center; flex-wrap: wrap; gap: 8px;
+}
+.settings-page:is([data-layout='compact'],[data-layout='tablet']) .settings-main .update-current-info {
+  flex: 1 1 140px; min-width: 0;
+}
+.settings-page:is([data-layout='compact'],[data-layout='tablet']) .settings-main :is(.update-current,.scholar-config-actions,.file-sync-target) > .btn {
+  width: auto; flex: 0 0 auto; white-space: nowrap; max-width: 100%;
+}
+.settings-page:is([data-layout='compact'],[data-layout='tablet']) .settings-main :is(.feedback-token-row,.scholar-card .input-row) > input {
+  flex: 1 1 160px; min-width: 0; width: auto;
+}
+.settings-page:is([data-layout='compact'],[data-layout='tablet']) .settings-main :is(.feedback-token-row,.scholar-card .input-row) > :is(.btn,.ghost-btn) {
+  flex: 0 0 auto; white-space: nowrap;
+}
+.settings-page:is([data-layout='compact'],[data-layout='tablet']) .settings-main .scholar-card-title {
+  flex-wrap: wrap; min-width: 0;
+}
+.settings-page:is([data-layout='compact'],[data-layout='tablet']) .settings-main .scholar-card-head > .key-link {
+  flex: 0 0 auto; white-space: nowrap;
+}
+.settings-page:is([data-layout='compact'],[data-layout='tablet']) .settings-main .file-sync-target-grid {
+  grid-template-columns: repeat(auto-fit,minmax(min(100%,235px),1fr));
+}
+.settings-page:is([data-layout='compact'],[data-layout='tablet']) .settings-main .toolchain-row-main {
+  flex: 1 1 140px; min-width: 0;
+}
+.settings-page:is([data-layout='compact'],[data-layout='tablet']) .settings-main .toolchain-pill {
+  margin-left: auto;
+}
+.settings-page:is([data-layout='compact'],[data-layout='tablet']) .settings-main :is(.toolchain-actions,.update-release-actions,.plugin-actions) > .btn {
+  flex: 0 0 auto; max-width: 100%; white-space: nowrap;
+}
+@media (max-width: 360px) {
+  .settings-page[data-layout='compact'] .settings-main .model-row-actions > :is(.link-btn,.icon-link) {
+    min-width: 40px;
+  }
+}

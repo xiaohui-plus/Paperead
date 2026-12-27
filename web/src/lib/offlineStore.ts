@@ -7,6 +7,7 @@
  * 手机上只改译文（`saveOfflineBlocks`），不回传电脑，避免和电脑端的数据分叉。
  */
 import type { Annotation } from './library';
+import { renderMarkdownCover, renderPdfCover, renderPdfBlobCover } from './documentCover';
 import { isMobileShell } from './mobile';
 import type { Block, Paper } from '../types';
 import type { ExtractedPdfText } from './localPdfText';
@@ -34,6 +35,7 @@ export interface OfflineRecord {
   payload: Record<string, unknown> & { blocks?: unknown[] };
   pdf: Blob | null;
   thumb: Blob | null;
+  coverRevision?: number;
   assets: OfflineAsset[];
   bytes: number;
   updatedAt: number;
@@ -55,6 +57,7 @@ export interface OfflineSummary {
   readPct?: number;
   annotationCount?: number;
   thumbUrl?: string | null;
+  coverRevision?: number;
 }
 
 export interface DownloadProgress {
@@ -232,6 +235,7 @@ function summarize(record: OfflineRecord): OfflineSummary {
     hasPdf: Boolean(record.pdf) || record.assets.some((asset) => /\/page\/\d+\.png/.test(asset.path)),
     pages: Number(record.payload.page_count ?? 0),
     source: record.source ?? 'paper',
+    coverRevision: record.coverRevision,
     filename: typeof record.payload.filename === 'string' ? record.payload.filename : undefined,
   };
 }
@@ -379,8 +383,9 @@ export async function importLocalMarkdown(file:File):Promise<OfflineSummary>{
   const heading=text.replace(/^---\s*\r?\n[\s\S]*?\r?\n---\s*(?:\r?\n|$)/,'').split(/\r?\n/).find(line=>/^#\s+\S/.test(line))
   const title=(heading?.replace(/^#\s+/,'').replace(/\s+#+\s*$/,'')||file.name.replace(/\.(?:md|markdown)$/i,'')).trim().slice(0,200)
   const id='localmd-'+localId()
+  const thumb=await renderMarkdownCover(text,title).catch(()=>null)
   const record:OfflineRecord={id,title,authors:'',payload:{filename:file.name,title,paper_id:id,page_count:0,blocks:[]},
-    pdf:null,thumb:null,assets:[{path:'markdown-original',blob:file}],bytes:file.size,updatedAt:Date.now(),source:'markdown'}
+    pdf:null,thumb,coverRevision:thumb?1:undefined,assets:[{path:'markdown-original',blob:file}],bytes:file.size,updatedAt:Date.now(),source:'markdown'}
   await putRecord(record)
   return summarize(record)
 }
@@ -396,6 +401,57 @@ export async function readLocalMarkdown(id:string):Promise<LocalMarkdownDocument
     text:await original.text(),original,progress:meta.progress?.pct??0}
 }
 const localThumbs = new Map<string,string>()
+const localCoverTasks = new Map<string,Promise<string|null>>()
+const localCoverReady = new Set<string>()
+let coverQueue:Promise<unknown> = Promise.resolve()
+
+/** Upgrade old covers on demand. Persist only thumbnail fields; never revive
+ * a deleted record or overwrite annotations from an old snapshot. */
+export function ensureLocalDocumentCover(id:string):Promise<string|null>{
+  if(localCoverReady.has(id))return Promise.resolve(localThumbs.get(id)??null)
+  const previous=localCoverTasks.get(id)
+  if(previous)return previous
+  const task=coverQueue.then(async()=>{
+    const record=await getRecord(id)
+    if(!record)return null
+    let cover=record.thumb
+    if(record.coverRevision!==1||!cover){
+      if(record.source==='markdown'){
+        const original=record.assets.find(asset=>asset.path==='markdown-original')?.blob
+        cover=original?await renderMarkdownCover(await original.slice(0,48000).text(),record.title):null
+      }else if(isLocalLibraryDocument(id)&&record.pdf){
+        cover=await renderPdfBlobCover(record.pdf)
+      }
+      if(!cover)return null
+      const db=await openDb()
+      let saved=false
+      try{
+        const tx=db.transaction([STORE,SUMMARY_STORE],'readwrite')
+        const papers=tx.objectStore(STORE), summaries=tx.objectStore(SUMMARY_STORE)
+        const get=papers.get(id)
+        get.onsuccess=()=>{
+          const current=get.result as OfflineRecord|undefined
+          if(!current)return
+          current.thumb=cover;current.coverRevision=1
+          papers.put(current); summaries.put({...summarize(current),thumb:cover})
+          saved=true
+        }
+        await finish(tx)
+      }finally{db.close()}
+      if(!saved)return null
+    }
+    if(!cover)return null
+    const old=localThumbs.get(id)
+    const url=record.coverRevision===1&&old?old:URL.createObjectURL(cover)
+    localThumbs.set(id,url);localCoverReady.add(id)
+    if(old&&old!==url)window.setTimeout(()=>URL.revokeObjectURL(old),60000)
+    return url
+  }).catch(()=>null).finally(()=>localCoverTasks.delete(id))
+  localCoverTasks.set(id,task)
+  coverQueue=task
+  return task
+}
+
 export async function importLocalPdf(file:File):Promise<OfflineSummary> {
   if (!/\.pdf$/i.test(file.name)) throw new Error('请选择 PDF 文件')
   if (file.size > 200 * 1024 * 1024) throw new Error('本机导入暂支持 200 MB 以内的 PDF')
@@ -410,17 +466,13 @@ export async function importLocalPdf(file:File):Promise<OfflineSummary> {
     const doc=await task.promise
     const first=await doc.getPage(1)
     const viewport=first.getViewport({scale:1})
-    const thumbView=first.getViewport({scale:Math.min(.6,180/viewport.width)})
-    const canvas=document.createElement('canvas')
-    canvas.width=Math.ceil(thumbView.width);canvas.height=Math.ceil(thumbView.height)
-    let thumb:Blob|null=null
-    try { const ctx=canvas.getContext('2d');if(ctx){await first.render({canvas,canvasContext:ctx,viewport:thumbView}).promise;thumb=await new Promise(resolve=>canvas.toBlob(resolve,'image/webp',.78))} } catch { /* thumbnail is optional */ }
+    const thumb=await renderPdfCover(first).catch(()=>null)
     const metadata=await doc.getMetadata().catch(()=>null)
     const info=metadata?.info as {Title?:string;Author?:string}|undefined
     const id='localpdf-'+localId()
     const payload={paper_id:id,title:info?.Title?.trim()||file.name.replace(/\.pdf$/i,''),authors:info?.Author||'',page_count:doc.numPages,
       page_sizes:[[viewport.width,viewport.height]],blocks:[],columns:1,glossary:{}}
-    const record:OfflineRecord={id,title:payload.title,authors:payload.authors,payload,pdf:file,thumb,assets:[],bytes:file.size+(thumb?.size??0),updatedAt:Date.now(),source:'paper'}
+    const record:OfflineRecord={id,title:payload.title,authors:payload.authors,payload,pdf:file,thumb,coverRevision:thumb?1:undefined,assets:[],bytes:file.size+(thumb?.size??0),updatedAt:Date.now(),source:'paper'}
     await putRecord(record)
     return summarize(record)
   }catch(e){throw new Error('无法导入此 PDF（文件损坏或需要密码）',{cause:e})}
@@ -436,7 +488,7 @@ export async function listOffline(): Promise<OfflineSummary[]> {
     const state = new Map((await readLocalPdfMetadata()).map(row=>[row.id,row]))
     return summaries.map(({thumb,...summary})=>{
       const meta=state.get(summary.id)
-      if(thumb && isMobileShell() && !localThumbs.has(summary.id))localThumbs.set(summary.id,URL.createObjectURL(thumb))
+      if(thumb && !localThumbs.has(summary.id))localThumbs.set(summary.id,URL.createObjectURL(thumb))
       return {...summary,folderId:meta?.folderId,readPct:meta?.progress?.pct,annotationCount:meta?.annotationCount,thumbUrl:localThumbs.get(summary.id)}
     }).sort((a,b)=>b.updatedAt-a.updatedAt)
   }finally{db.close()}
@@ -554,7 +606,7 @@ export async function deleteOffline(paperId: string): Promise<void> {
     db.close();
   }
   revoke(paperId);
-  if(isMobileShell() || isLocalLibraryDocument(paperId)){await removeLocalPdfState(paperId);const thumb=localThumbs.get(paperId);if(thumb)URL.revokeObjectURL(thumb);localThumbs.delete(paperId)}
+  if(isMobileShell() || isLocalLibraryDocument(paperId)){await removeLocalPdfState(paperId);const thumb=localThumbs.get(paperId);if(thumb)URL.revokeObjectURL(thumb);localThumbs.delete(paperId);localCoverReady.delete(paperId)}
 }
 
 export async function offlineUsage(): Promise<{ count: number; bytes: number }> {

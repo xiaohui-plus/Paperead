@@ -62,13 +62,13 @@ export async function seedLocalAnnotations(id:string,annotations:Annotation[]):P
   return write<void>((tx,done,fail)=>{const meta=tx.objectStore(META),req=meta.get(id);req.onsuccess=()=>{try{const info:Metadata=req.result??empty(id);if(info.snapshotInitialized){done();return}for(const annotation of annotations)tx.objectStore(MARKS).put({documentId:id,markId:annotation.id,annotation});meta.put({...info,annotationCount:annotations.length,snapshotInitialized:true});done()}catch(e){fail(e)}}})
 }
 export async function saveLocalPdfProgress(id:string,progress:ReadingProgress):Promise<void>{return changeMeta(id,info=>{info.progress=progress})}
-export async function moveLocalPdf(id:string,folderId:string|null):Promise<void>{
-  if(folderId&&!isLocalFolder(folderId))throw new Error('本机文献只能移动到本机文件夹')
+export async function moveLocalPdf(id:string,folderId:string|null,allowLibraryFolder=false):Promise<void>{
+  if(folderId&&!isLocalFolder(folderId)&&!allowLibraryFolder)throw new Error('本机文献只能移动到本机文件夹')
   return changeMeta(id,info=>{info.folderId=folderId})
 }
 // A mobile drag merge changes only metadata, in one IndexedDB transaction.
-export async function moveLocalPdfs(ids:string[],folderId:string|null):Promise<void>{
-  if(folderId&&!isLocalFolder(folderId))throw new Error('本机文献只能移动到本机文件夹')
+export async function moveLocalPdfs(ids:string[],folderId:string|null,allowLibraryFolder=false):Promise<void>{
+  if(folderId&&!isLocalFolder(folderId)&&!allowLibraryFolder)throw new Error('本机文献只能移动到本机文件夹')
   const unique=[...new Set(ids)]
   return write<void>((tx,done,fail)=>{
     const store=tx.objectStore(META)

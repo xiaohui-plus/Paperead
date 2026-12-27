@@ -124,18 +124,6 @@ export const tourSteps: TourStep[] = [
     placement: 'right',
   },
   {
-    id: 'reader-attachments',
-    chapter: '读一篇',
-    title: '补充材料放「附件」',
-    body: '每篇论文可以单独上传补充材料、数据集或实验记录，随时预览；它们只跟着这篇论文，不会混进项目文件。',
-    action: '打开左侧「附件」',
-    selector: '[data-tour="reader-tab-files"]',
-    prepare: 'open-first-paper',
-    event: 'reader:tab-visited',
-    requiredTabs: ['files'],
-    placement: 'right',
-  },
-  {
     id: 'search-paper',
     chapter: '找文献',
     title: '缺什么，就去检索',

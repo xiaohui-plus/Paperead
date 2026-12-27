@@ -291,7 +291,13 @@ export function ScholarPage({ onOpenPaper, onNav }: Props) {
     <div className="library workspace-glass workspace-scholar">
       <Sidebar
         active="search"
-        onNav={onNav}
+        settingsOpen={settingsOpen}
+        onNav={key => {
+          if (settingsOpen) {
+            setSettingsOpen(false)
+          }
+          if (key !== 'search' || !settingsOpen) onNav(key)
+        }}
         onSettings={() => setSettingsOpen(true)}
       />
 

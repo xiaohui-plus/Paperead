@@ -815,7 +815,13 @@ export function NotesPage({ onNav, onOpenPaper }: Props) {
     <div className="library workspace-glass workspace-notes">
       <Sidebar
         active="notes"
-        onNav={onNav}
+        settingsOpen={settingsOpen}
+        onNav={key => {
+          if (settingsOpen) {
+            setSettingsOpen(false)
+          }
+          if (key !== 'notes' || !settingsOpen) onNav(key)
+        }}
         onSettings={() => setSettingsOpen(true)}
       />
 

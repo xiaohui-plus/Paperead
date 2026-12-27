@@ -66,7 +66,7 @@ export function MobileSetupScreen() {
         <ol className="mobile-setup-steps">
           <li>
             <b>电脑导出同步包</b>
-            <span>打开 Paperead → 设置 → 设备同步 → 文件同步</span>
+            <span>打开 Paperead → 设置 → 同步与连接 → 文献同步</span>
           </li>
           <li>
             <b>把 .paperead 发到手机</b>

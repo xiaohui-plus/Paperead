@@ -89,7 +89,7 @@ export async function researchModelStatus(): Promise<ResearchModelStatus | null>
  */
 export async function ensureResearchModel(): Promise<string | null> {
   if (!selectedResearchModel()) {
-    return '没有可用的回答模型：请到 设置 → 配置模型 填写 API Key 后再试。'
+    return '没有可用的回答模型：请到 设置 → AI 模型 填写 API Key 后再试。'
   }
   let status = await researchModelStatus()
   if (status && !status.configured) {
@@ -97,7 +97,7 @@ export async function ensureResearchModel(): Promise<string | null> {
     status = await researchModelStatus()
   }
   if (status && !status.configured) {
-    return '研究模型没有同步到本地服务：请到 设置 → 配置模型 重新保存一次回答模型。'
+    return '研究模型没有同步到本地服务：请到 设置 → AI 模型 重新保存一次回答模型。'
   }
   return null
 }

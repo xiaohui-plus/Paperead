@@ -1,9 +1,9 @@
 /* Tablet-only floating glass stationery tray. MobilePenBar is never mounted
    on phones, and the desktop PdfAnnotToolbar retains its own styles/prefs. */
-.mobile-shell .tablet-pen-layer { display: contents; }
-.mobile-shell .tablet-pen-layer[data-active='false'],
-.mobile-shell .mobile-reader-app:has(.mobile-sheet:not([data-sheet-hidden='true'])) .tablet-pen-layer { display: none; }
-.mobile-shell .mobile-reader-topbar .tablet-pen-tray {
+.app.mobile-reader-app .tablet-pen-layer { display: contents; }
+.app.mobile-reader-app .tablet-pen-layer[data-active='false'],
+.app.mobile-reader-app:has(.mobile-sheet:not([data-sheet-hidden='true'])) .tablet-pen-layer { display: none; }
+.app.mobile-reader-app .mobile-reader-topbar .tablet-pen-tray {
   position: fixed;
   z-index: 3;
   display: flex;
@@ -28,14 +28,14 @@
   -webkit-user-select: none;
   isolation: isolate;
 }
-.mobile-shell .tablet-pen-tray:is([data-dock='left'],[data-dock='right']) { flex-direction: column; }
-.mobile-shell .tablet-pen-tray[data-collapsed='true'] { padding: 0; justify-content: center; }
-.mobile-shell .tablet-pen-tray[data-dragging='true'] {
+.app.mobile-reader-app .tablet-pen-tray:is([data-dock='left'],[data-dock='right']) { flex-direction: column; }
+.app.mobile-reader-app .tablet-pen-tray[data-collapsed='true'] { padding: 0; justify-content: center; }
+.app.mobile-reader-app .tablet-pen-tray[data-dragging='true'] {
   box-shadow: 0 11px 28px -6px #1f416c66,0 2px 6px #294c7726,inset 0 1px 1px white;
   will-change: transform;
 }
-.mobile-shell .tablet-pen-handle,
-.mobile-shell .tablet-pen-browse {
+.app.mobile-reader-app .tablet-pen-handle,
+.app.mobile-reader-app .tablet-pen-browse {
   flex: 0 0 39px;
   width: 39px;
   height: 39px;
@@ -48,23 +48,23 @@
   color: #305676;
   background: transparent;
 }
-.mobile-shell .tablet-pen-handle { touch-action: none; cursor: grab; }
-.mobile-shell .tablet-pen-handle svg { width: 23px; height: 23px; stroke-width: 1.75; }
-.mobile-shell .tablet-pen-tray[data-collapsed='true'] .tablet-pen-handle { width: 100%; height: 100%; flex: 1; }
-.mobile-shell .tablet-pen-tray[data-dragging='true'] .tablet-pen-handle { cursor: grabbing; background: #dce9fa85; }
-.mobile-shell .tablet-pen-browse svg { width: 21px; height: 21px; }
-.mobile-shell .tablet-pen-browse[aria-pressed='true'] { background: #dceafa; color: #1d5b98; }
-.mobile-shell .tablet-pen-strip {
+.app.mobile-reader-app .tablet-pen-handle { touch-action: none; cursor: grab; }
+.app.mobile-reader-app .tablet-pen-handle svg { width: 23px; height: 23px; stroke-width: 1.75; }
+.app.mobile-reader-app .tablet-pen-tray[data-collapsed='true'] .tablet-pen-handle { width: 100%; height: 100%; flex: 1; }
+.app.mobile-reader-app .tablet-pen-tray[data-dragging='true'] .tablet-pen-handle { cursor: grabbing; background: #dce9fa85; }
+.app.mobile-reader-app .tablet-pen-browse svg { width: 21px; height: 21px; }
+.app.mobile-reader-app .tablet-pen-browse[aria-pressed='true'] { background: #dceafa; color: #1d5b98; }
+.app.mobile-reader-app .tablet-pen-strip {
   flex: 1 1 0;
   min-width: 0;
   min-height: 0;
   align-self: stretch;
 }
-.mobile-shell .tablet-pen-strip > .reader-strip-scroll { height: 100%; width: 100%; border-radius: 20px; }
-.mobile-shell .tablet-pen-strip .reader-strip-content { height: 100%; gap: 1px; align-items: center; }
-.mobile-shell .tablet-pen-strip[data-axis='y'] .reader-strip-content { height: max-content; min-height: 100%; }
-.mobile-shell .tablet-pen-strip .reader-strip-scroll { overscroll-behavior: contain; }
-.mobile-shell .tablet-pen-button {
+.app.mobile-reader-app .tablet-pen-strip > .reader-strip-scroll { height: 100%; width: 100%; border-radius: 20px; }
+.app.mobile-reader-app .tablet-pen-strip .reader-strip-content { height: 100%; gap: 1px; align-items: center; }
+.app.mobile-reader-app .tablet-pen-strip[data-axis='y'] .reader-strip-content { height: max-content; min-height: 100%; }
+.app.mobile-reader-app .tablet-pen-strip .reader-strip-scroll { overscroll-behavior: contain; }
+.app.mobile-reader-app .tablet-pen-button {
   position: relative;
   flex: 0 0 43px;
   width: 43px;
@@ -79,13 +79,13 @@
   place-items: center;
   transition: background .18s ease, box-shadow .18s ease;
 }
-.mobile-shell .tablet-pen-button::after { display: none; }
-.mobile-shell .tablet-pen-tray:is([data-dock='left'],[data-dock='right']) .tablet-pen-button { width: 39px; height: 43px; }
-.mobile-shell .tablet-pen-button[aria-pressed='true'] {
+.app.mobile-reader-app .tablet-pen-button::after { display: none; }
+.app.mobile-reader-app .tablet-pen-tray:is([data-dock='left'],[data-dock='right']) .tablet-pen-button { width: 39px; height: 43px; }
+.app.mobile-reader-app .tablet-pen-button[aria-pressed='true'] {
   background: linear-gradient(145deg,#dceaff,#eaf4ff);
   box-shadow: inset 0 1px 0 #ffffffad,0 1px 5px #285c9620;
 }
-.mobile-shell .tablet-pen-nib {
+.app.mobile-reader-app .tablet-pen-nib {
   display: grid;
   place-items: center;
   position: absolute;
@@ -93,26 +93,26 @@
   overflow: hidden;
   pointer-events: none;
 }
-.mobile-shell .tablet-pen-button .tablet-pen-nib .pdf-pen {
+.app.mobile-reader-app .tablet-pen-button .tablet-pen-nib .pdf-pen {
   width: 24px;
   height: 52px;
   transform: translateY(12px);
   transition: transform .2s cubic-bezier(.2,.8,.25,1.1),filter .18s;
   filter: drop-shadow(1px 2px 2px #26374b30);
 }
-.mobile-shell .tablet-pen-button[aria-pressed='true'] .tablet-pen-nib .pdf-pen { transform: translateY(3px); }
-.mobile-shell .tablet-pen-tray[data-dock='right'] .tablet-pen-nib .pdf-pen { transform: translateX(10px) rotate(-90deg); }
-.mobile-shell .tablet-pen-tray[data-dock='right'] .tablet-pen-button[aria-pressed='true'] .tablet-pen-nib .pdf-pen { transform: translateX(2px) rotate(-90deg); }
-.mobile-shell .tablet-pen-tray[data-dock='left'] .tablet-pen-nib .pdf-pen { transform: translateX(-10px) rotate(90deg); }
-.mobile-shell .tablet-pen-tray[data-dock='left'] .tablet-pen-button[aria-pressed='true'] .tablet-pen-nib .pdf-pen { transform: translateX(-2px) rotate(90deg); }
-.mobile-shell .tablet-pen-dismiss {
+.app.mobile-reader-app .tablet-pen-button[aria-pressed='true'] .tablet-pen-nib .pdf-pen { transform: translateY(3px); }
+.app.mobile-reader-app .tablet-pen-tray[data-dock='right'] .tablet-pen-nib .pdf-pen { transform: translateX(10px) rotate(-90deg); }
+.app.mobile-reader-app .tablet-pen-tray[data-dock='right'] .tablet-pen-button[aria-pressed='true'] .tablet-pen-nib .pdf-pen { transform: translateX(2px) rotate(-90deg); }
+.app.mobile-reader-app .tablet-pen-tray[data-dock='left'] .tablet-pen-nib .pdf-pen { transform: translateX(-10px) rotate(90deg); }
+.app.mobile-reader-app .tablet-pen-tray[data-dock='left'] .tablet-pen-button[aria-pressed='true'] .tablet-pen-nib .pdf-pen { transform: translateX(-2px) rotate(90deg); }
+.app.mobile-reader-app .tablet-pen-dismiss {
   position: fixed;
   z-index: 2;
   border: 0;
   padding: 0;
   background: transparent;
 }
-.mobile-shell .tablet-pen-settings {
+.app.mobile-reader-app .tablet-pen-settings {
   box-sizing: border-box;
   position: fixed;
   z-index: 4;
@@ -132,8 +132,8 @@
   animation: tablet-pen-pop .19s cubic-bezier(.2,.8,.25,1);
 }
 @keyframes tablet-pen-pop { from { opacity: 0; transform: scale(.97); } to { opacity: 1; transform: scale(1); } }
-.mobile-shell .tablet-pen-settings .pen-panel-title { padding-right: 30px; }
-.mobile-shell .tablet-pen-settings-close {
+.app.mobile-reader-app .tablet-pen-settings .pen-panel-title { padding-right: 30px; }
+.app.mobile-reader-app .tablet-pen-settings-close {
   position: absolute;
   top: 6px;
   right: 6px;
@@ -146,23 +146,23 @@
   display: grid;
   place-items: center;
 }
-.mobile-shell .tablet-pen-settings-close svg { width: 17px; height: 17px; }
-.mobile-shell .tablet-pen-settings .pen-color-palette { flex-wrap: wrap; gap: 9px; }
-.mobile-shell .tablet-pen-settings .pen-color-palette button { min-width: 39px; min-height: 39px; }
-.mobile-shell .tablet-pen-settings .pen-range-value button { width: 31px; height: 31px; }
-.mobile-shell .tablet-pen-settings .pen-range-setting input {
+.app.mobile-reader-app .tablet-pen-settings-close svg { width: 17px; height: 17px; }
+.app.mobile-reader-app .tablet-pen-settings .pen-color-palette { flex-wrap: wrap; gap: 9px; }
+.app.mobile-reader-app .tablet-pen-settings .pen-color-palette button { min-width: 39px; min-height: 39px; }
+.app.mobile-reader-app .tablet-pen-settings .pen-range-value button { width: 31px; height: 31px; }
+.app.mobile-reader-app .tablet-pen-settings .pen-range-setting input {
   appearance: none;
   min-height: 30px;
   height: 30px;
   background: transparent;
   touch-action: pan-y;
 }
-.mobile-shell .tablet-pen-settings .pen-range-setting input::-webkit-slider-runnable-track {
+.app.mobile-reader-app .tablet-pen-settings .pen-range-setting input::-webkit-slider-runnable-track {
   height: 6px;
   border-radius: 99px;
   background: linear-gradient(to right,#3186e8 var(--range-fill),#bfcade77 var(--range-fill));
 }
-.mobile-shell .tablet-pen-settings .pen-range-setting input::-webkit-slider-thumb {
+.app.mobile-reader-app .tablet-pen-settings .pen-range-setting input::-webkit-slider-thumb {
   appearance: none;
   margin-top: -7px;
   width: 22px;
@@ -171,8 +171,8 @@
   background: white;
   box-shadow: 0 1px 6px #1f46633d;
 }
-.mobile-shell .tablet-pen-settings .pen-mode-select button { min-height: 34px; }
-.mobile-shell .tablet-pen-settings p { margin: 4px 0; font-size: 13px; line-height: 1.65; }
+.app.mobile-reader-app .tablet-pen-settings .pen-mode-select button { min-height: 34px; }
+.app.mobile-reader-app .tablet-pen-settings p { margin: 4px 0; font-size: 13px; line-height: 1.65; }
 @media (prefers-reduced-motion: reduce) {
-  .mobile-shell .tablet-pen-tray *, .mobile-shell .tablet-pen-settings { transition: none !important; animation: none !important; }
+  .app.mobile-reader-app .tablet-pen-tray *, .app.mobile-reader-app .tablet-pen-settings { transition: none !important; animation: none !important; }
 }

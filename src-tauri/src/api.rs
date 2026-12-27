@@ -30,7 +30,7 @@ pub fn import_pdf(port: u16, token: &str, path: &str) -> Result<String, String> 
     let url = format!("http://127.0.0.1:{port}/api/papers/import");
     let response = ureq::post(&url)
         .set("X-Paperead-Token", token)
-        .timeout(Duration::from_secs(120))
+        .timeout(Duration::from_secs(240))
         .send_json(json!({ "path": path }))
         .map_err(|error| error.to_string())?;
     let value: Value = response

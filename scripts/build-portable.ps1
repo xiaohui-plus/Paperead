@@ -1,4 +1,4 @@
-$ErrorActionPreference = "Continue"
+﻿$ErrorActionPreference = "Continue"
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
 
@@ -17,7 +17,15 @@ New-Item -ItemType Directory -Force $stage | Out-Null
 
 Copy-Item $exe (Join-Path $stage "paperead-desktop.exe") -Force
 New-Item -ItemType Directory -Force (Join-Path $stage "resources") | Out-Null
-Copy-Item -Recurse -Force (Join-Path $res "*") (Join-Path $stage "resources")
+# Only known runtime directories; do not copy ignored feedback credentials or unrelated resources.
+foreach ($name in @('paperead-server','agent','browser-extension','offline-dependencies','tools')) {
+    $source = Join-Path $res $name
+    if (Test-Path -LiteralPath $source) {
+        $forbidden = Get-ChildItem -LiteralPath $source -Recurse -File | Where-Object { $_.Name -match '^(?:feedback[-_]token\.(?:key|bin)|gitee-feedback-token\.txt|feedback-settings\.json|feedback-relay\.env)$' }
+        if ($forbidden) { throw "Sensitive feedback resource found in runtime directory: $name" }
+        Copy-Item -LiteralPath $source -Destination (Join-Path $stage 'resources') -Recurse -Force -ErrorAction Stop
+    }
+}
 
 # 便携版自带 pandoc，解压就能离线导出；安装包为了控制体积走首次启动自动下载。
 $pandoc = Join-Path $root ".tmp\tools\pandoc.exe"

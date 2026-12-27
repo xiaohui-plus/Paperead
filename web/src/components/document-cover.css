@@ -1,0 +1,72 @@
+/* Shelf cards show the top of the full-size page behind the metadata panel.
+   The source ratio is preserved; the bottom of the page is clipped, never squeezed. */
+.paper-card:not(.is-list) .paper-cover,
+.workspace-glass .paper-card:not(.is-list) .paper-cover,
+.mobile-shell .paper-card:not(.is-list) .paper-cover,
+.mobile-shell .mobile-home-grid .paper-card:not(.is-list) .paper-cover {
+  display: block;
+  position: relative;
+  overflow: hidden;
+  padding: 0;
+  flex-shrink: 0;
+  isolation: isolate;
+}
+.paper-card:not(.is-list) .paper-cover .document-cover-image,
+.workspace-glass .paper-card:not(.is-list) .paper-cover .document-cover-image,
+.mobile-shell .paper-card:not(.is-list) .paper-cover .document-cover-image {
+  position: absolute;
+  display: block;
+  top: 12px;
+  left: 7%;
+  width: 86%;
+  height: auto;
+  min-width: 0;
+  max-width: none;
+  min-height: 0;
+  max-height: none;
+  object-fit: contain;
+  object-position: top center;
+  border-radius: 4px 4px 0 0;
+  box-shadow: 0 4px 18px #233f6530, 0 1px 4px #263d5020;
+  background: #fff;
+}
+.paper-card:not(.is-list) .paper-cover .cover-fallback {
+  position: absolute;
+  inset: 12px 7% auto;
+  width: auto;
+  height: auto;
+  aspect-ratio: .73;
+}
+.paper-card:not(.is-list) .paper-cover :is(.paper-local-badge,.paper-status) {
+  z-index: 1;
+}
+.paper-card:not(.is-list) .paper-body {
+  position: relative;
+  z-index: 1;
+  background: #f8faff;
+}
+.paper-card:not(.is-list) .paper-actions, .paper-card:not(.is-list) .paper-read {
+  z-index: 2;
+}
+.mobile-shell .paper-card:not(.is-list) .paper-cover .document-cover-image {
+  top: 10px;
+  left: 6%;
+  width: 88%;
+}
+.mobile-shell .paper-card:not(.is-list) .paper-body {
+  background: #fff;
+}
+/* List rows and folder miniatures keep a whole-page preview. */
+
+/* Do not cover the title on phone/tablet previews with the always-visible menu. */
+.mobile-shell .workspace-glass .mobile-home-grid .paper-card:not(.is-list) .paper-actions,
+.mobile-shell .mobile-home-grid .mobile-library-cell .paper-card:not(.is-list) .paper-actions {
+  top: auto;
+  right: 6px;
+  bottom: 6px;
+  transform: none;
+}
+.mobile-shell .mobile-home-grid .paper-card:not(.is-list) .paper-meta {
+  padding-right: 33px;
+  min-height: 26px;
+}

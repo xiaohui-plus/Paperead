@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent as Re
 import {
   DEMO_PAPER,
   createFolder,
+  convertDocxToPdf,
   deleteFolder,
   deletePaper,
   importPaperByPath,
@@ -16,6 +17,7 @@ import {
 } from '../lib/library'
 import { toPayload, visionModel } from '../lib/settings'
 import { PaperCard } from './PaperCard'
+import { folderTitleHint, suggestFolderName, uniqueFolderName } from '../lib/folderNaming'
 import { MobileLibraryGrid } from './MobileLibraryGrid'
 import { Sidebar } from './Sidebar'
 import type { NavKey } from './Sidebar'
@@ -50,7 +52,7 @@ import {
   listOffline,
   type OfflineSummary,
 } from '../lib/offlineStore'
-import { isLocalPdf, isLocalMarkdown, isLocalLibraryDocument, isLocalFolder, listLocalFolders, createLocalFolder, renameLocalFolder, deleteLocalFolder, moveLocalPdf, moveLocalPdfs } from '../lib/localPdfState'
+import { isLocalPdf, isLocalLibraryDocument, isLocalFolder, listLocalFolders, createLocalFolder, renameLocalFolder, deleteLocalFolder, moveLocalPdf, moveLocalPdfs } from '../lib/localPdfState'
 import { importStoryFile } from '../lib/storyImport'
 import { importSyncPackage } from '../lib/deviceSync'
 import { SCHOLAREAD_SYNCED } from '../lib/scholareadSync'
@@ -133,6 +135,28 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
     id: string
     position: 'before' | 'after'
   } | null>(null)
+  const [mergeTarget,setMergeTarget]=useState<{id:string;ready:boolean}|null>(null)
+  const mergeTargetRef=useRef<{id:string;ready:boolean}|null>(null)
+  const mergeTimer=useRef<number|undefined>(undefined)
+  const mergeBusy=useRef(false)
+  const clearMergeTarget=useCallback(()=>{
+    window.clearTimeout(mergeTimer.current)
+    mergeTimer.current=undefined
+    mergeTargetRef.current=null
+    setMergeTarget(null)
+  },[])
+  const armMergeTarget=(id:string)=>{
+    if(mergeTargetRef.current?.id===id)return
+    clearMergeTarget()
+    mergeTargetRef.current={id,ready:false}
+    setMergeTarget({id,ready:false})
+    mergeTimer.current=window.setTimeout(()=>{
+      if(mergeTargetRef.current?.id!==id)return
+      mergeTargetRef.current={id,ready:true}
+      setMergeTarget({id,ready:true})
+    },420)
+  }
+  useEffect(()=>()=>window.clearTimeout(mergeTimer.current),[])
   const [dragOver, setDragOver] = useState(false)
 
   const [toast, setToast] = useState<{ text: string; kind: 'ok' | 'err' } | null>(null)
@@ -141,6 +165,24 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
   const [zoteroSyncOpen, setZoteroSyncOpen] = useState(false)
   const [uploading, setUploading] = useState(false)
   const [folders, setFolders] = useState<Folder[]>([])
+  const foldersRef = useRef(folders)
+  foldersRef.current = folders
+  const namingJobs = useRef(new Map<string, AbortController>())
+  const namingWrites = useRef(new Map<string, Promise<unknown>>())
+  const [folderLanding, setFolderLanding] = useState<{folderId:string;paperIds:string[];pending:boolean}|null>(null)
+  const [desktopMergeLanding,setDesktopMergeLanding]=useState<{source:PaperRow;target:PaperRow}|null>(null)
+  const stopAutoName = async (id: string) => {
+    namingJobs.current.get(id)?.abort()
+    namingJobs.current.delete(id)
+    await namingWrites.current.get(id)?.catch(()=>undefined)
+  }
+  useEffect(()=>()=>{for(const job of namingJobs.current.values())job.abort();namingJobs.current.clear()},[])
+  useEffect(()=>{
+    if(!folderLanding || folderLanding.pending)return
+    const timer=window.setTimeout(()=>setFolderLanding(null),1650)
+    return()=>window.clearTimeout(timer)
+  },[folderLanding])
+
   const [foldersLoading, setFoldersLoading] = useState(true)
   const [folderError, setFolderError] = useState<string | null>(null)
   const [activeFolderId, setActiveFolderId] = useState<string | null>(() => isMobileShell() ? sessionStorage.getItem('paperead.mobile.activeFolder') : null)
@@ -148,13 +190,7 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
   const [dragPaper, setDragPaper] = useState<PaperRow | null>(null)
   const [dragOverFolderId, setDragOverFolderId] = useState<string | null>(null)
   const [springOpenFolderId, setSpringOpenFolderId] = useState<string | null>(null)
-  const [mainDropActive, setMainDropActive] = useState(false)
-  const [dwellActive, setDwellActive] = useState(false)
-  const [dragOutDone, setDragOutDone] = useState(false)
-  const [dragFolderName, setDragFolderName] = useState('')
-  const dwellTimer = useRef<number | undefined>(undefined)
   const dragDepth = useRef(0)
-  const movingOut = useRef(false)
   const suppressClick = useRef(false)
   /** 拖拽开始时所处的视图；未成功落定时用它还原 */
   const dragOriginFolder = useRef<string | null>(null)
@@ -270,21 +306,33 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
       const errors:string[]=[]
       let importedLocal=0,remoteCount=0
       try{
-        const remotePdfs:File[]=[]
+        const remoteDocuments:File[]=[]
+        const localDocx = localPdf && files.some(file=>/\.docx$/i.test(file.name))
+        const canConvertLocal = localDocx && !offlineMode && window.confirm("DOCX 需要在已连接的电脑端临时转换，转换后的 PDF 仅保存在本机。是否继续？")
         for(const file of files){
-          if(/\.(?:md|markdown)$/i.test(file.name)||localPdf&&/\.pdf$/i.test(file.name)){
+          if(localPdf&&/\.docx$/i.test(file.name)){
+            if(!canConvertLocal){
+              errors.push(file.name+': '+(offlineMode?'DOCX 转换需要连接电脑端，请连接后重试':'已取消 DOCX 转换'))
+              continue
+            }
             try{
-              const item=/\.(?:md|markdown)$/i.test(file.name)?await importLocalMarkdown(file):await importLocalPdf(file)
-              if(isLocalFolder(activeFolderId))await moveLocalPdf(item.id,activeFolderId)
+              const item=await importLocalPdf(await convertDocxToPdf(file))
+              if(activeFolderId&&(!mobile||isLocalFolder(activeFolderId)))await moveLocalPdf(item.id,activeFolderId,!mobile)
               added.push(item.id);importedLocal++
             }catch(error){errors.push(file.name+': '+errorText(error))}
-          }else if(/\.pdf$/i.test(file.name))remotePdfs.push(file)
-          else errors.push(file.name+': 仅支持 PDF / Markdown')
+          }else if(/\.(?:md|markdown)$/i.test(file.name)||localPdf&&/\.pdf$/i.test(file.name)){
+            try{
+              const item=/\.(?:md|markdown)$/i.test(file.name)?await importLocalMarkdown(file):await importLocalPdf(file)
+              if(activeFolderId&&(!mobile||isLocalFolder(activeFolderId)))await moveLocalPdf(item.id,activeFolderId,!mobile)
+              added.push(item.id);importedLocal++
+            }catch(error){errors.push(file.name+': '+errorText(error))}
+          }else if(/\.(?:pdf|docx)$/i.test(file.name))remoteDocuments.push(file)
+          else errors.push(file.name+': 仅支持 PDF / DOCX / Markdown')
         }
-        if(remotePdfs.length){
-          if(offlineMode)errors.push('尚未连接桌面服务，无法上传 PDF；本机 Markdown 不受影响。')
+        if(remoteDocuments.length){
+          if(offlineMode)errors.push('尚未连接桌面服务，无法上传 PDF 或转换 DOCX；本机 Markdown 不受影响。')
           else try{
-            const response=await uploadPapers(remotePdfs,isLocalFolder(activeFolderId)?null:activeFolderId,visionPayload())
+            const response=await uploadPapers(remoteDocuments,isLocalFolder(activeFolderId)?null:activeFolderId,visionPayload())
             for(const item of response.added){added.push(item.id);remoteCount++}
             for(const item of response.failed)errors.push(item.filename+': '+item.error)
             if(response.added.length)tourBus.emit('library:uploaded',{paperId:response.added[0].id})
@@ -292,11 +340,11 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
         }
         await refresh()
         const notice='已导入 '+added.length+' 篇'+(importedLocal?'（'+importedLocal+' 篇保存在本机）':'')+(remoteCount?'，PDF 正在解析':'')+
-          (importedLocal&&activeFolderId&&!isLocalFolder(activeFolderId)?'；本机文献位于未归档':'')
+          (mobile&&importedLocal&&activeFolderId&&!isLocalFolder(activeFolderId)?'；本机文献位于未归档':'')
         notify(errors.length?notice+'；'+errors[0]:notice,errors.length?'err':'ok')
         if((added.length===1&&!errors.length)||(remoteCount>0&&!importedLocal))onOpenPaper(added[0])
       }finally{setUploading(false)}
-    },[uploading,offlineMode,activeFolderId,notify,refresh,onOpenPaper])
+    },[uploading,offlineMode,activeFolderId,mobile,notify,refresh,onOpenPaper])
 
   const importMobileFiles=useCallback((files:File[])=>doUpload(files,true),[doUpload])
 
@@ -312,17 +360,17 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
         notify('当前连不上电脑端，暂时不能上传新论文', 'err')
         return
       }
-      const pdfs = paths.filter((path) => path.toLowerCase().endsWith('.pdf'))
+      const documents = paths.filter((path) => /\.(?:pdf|docx)$/i.test(path))
       const markdownCount=paths.filter(path=>/\.(?:md|markdown)$/i.test(path)).length
-      if (!pdfs.length) {
-        notify(markdownCount?'请点击添加文章选择 Markdown 文件（保持本机存储）':'仅支持 PDF / Markdown 文件', 'err')
+      if (!documents.length) {
+        notify(markdownCount?'请点击添加文章选择 Markdown 文件（保持本机存储）':'仅支持 PDF / DOCX / Markdown 文件', 'err')
         return
       }
       setUploading(true)
       const added: PaperRow[] = []
       const failures: string[] = []
       try {
-        for (const path of pdfs) {
+        for (const path of documents) {
           try {
             const res = await importPaperByPath(path, activeFolderId, visionPayload())
             added.push(...res.added)
@@ -362,6 +410,8 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
         const { getCurrentWebview } = await import('@tauri-apps/api/webview')
         const stop = await getCurrentWebview().onDragDropEvent((event) => {
           const payload = event.payload
+          // Settings owns its attachment picker; never import files into the library behind it.
+          if (settingsOpen || document.querySelector('.feedback-panel')) { setDragOver(false); return }
           if (payload.type === 'enter') {
             setDragOver(true)
           } else if (payload.type === 'over') {
@@ -383,14 +433,14 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
       disposed = true
       unlisten?.()
     }
-  }, [doImportPaths])
+  }, [doImportPaths, settingsOpen])
 
   // 整个窗口都接文件拖放：从资源管理器拖 PDF 进来即可上传。
   // 用 dragenter/dragleave 计数而不是逐个子元素判断，避免浮层闪烁或被子元素吞掉。
   useEffect(() => {
     if (isDesktopApp()) return
     const hasFiles = (event: DragEvent) =>
-      Array.from(event.dataTransfer?.types ?? []).includes('Files')
+      !settingsOpen && !document.querySelector('.feedback-panel') && Array.from(event.dataTransfer?.types ?? []).includes('Files')
 
     const onDragEnter = (event: DragEvent) => {
       if (!hasFiles(event)) return
@@ -415,7 +465,7 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
       const files = Array.from(event.dataTransfer?.files ?? [])
       dragDepth.current = 0
       setDragOver(false)
-      if (!files.length) return
+      if (!files.length || settingsOpen || document.querySelector('.feedback-panel')) return
       event.preventDefault()
       if (uploading) {
         notify('正在上传，请稍候再拖入', 'err')
@@ -434,7 +484,7 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
       window.removeEventListener('dragleave', onDragLeave, true)
       window.removeEventListener('drop', onDrop, true)
     }
-  }, [doUpload, uploading, notify])
+  }, [doUpload, uploading, notify, settingsOpen])
 
   const onDelete = async (paper: PaperRow) => {
     // 本机副本：只删手机上的，服务器上的论文不受影响
@@ -566,7 +616,7 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
     let failure = ''
     for (const file of files) {
       try {
-        if(/\.(?:md|markdown)$/i.test(file.name)){const item=await importLocalMarkdown(file);if(isLocalFolder(activeFolderId))await moveLocalPdf(item.id,activeFolderId)}else await importStoryFile(file)
+        if(/\.(?:md|markdown)$/i.test(file.name)){const item=await importLocalMarkdown(file);if(activeFolderId&&(!mobile||isLocalFolder(activeFolderId)))await moveLocalPdf(item.id,activeFolderId,!mobile)}else await importStoryFile(file)
         imported += 1
       } catch (e) {
         failure = e instanceof Error ? e.message : '导入失败'
@@ -613,8 +663,9 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
         translated: 0,
         blocks: 0,
         thumb_url: item.thumbUrl ?? null,
+        local_cover_revision: item.coverRevision,
         file_url: '',
-        folder_id: item.folderId ?? null,
+        folder_id: item.folderId && folders.some(f=>f.id===item.folderId) ? item.folderId : null,
         read_pct: item.readPct,
         annotation_count: item.annotationCount,
         offline: true,
@@ -622,7 +673,7 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
       })
     }
     return rows
-  }, [papers, offlineItems, mobile])
+  }, [papers, offlineItems, mobile, folders])
 
   const folderCounts = useMemo(() => {
     const counts = new Map<string, number>()
@@ -684,9 +735,9 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
     return () => window.clearTimeout(timer)
   }, [activeFolderId])
 
-  const handleCreateFolder = async (name: string,forceLocal=false) => {
+  const handleCreateFolder = async (name: string) => {
     try {
-      const folder = mobile||forceLocal||offlineMode ? createLocalFolder(name) : await createFolder(name)
+      const folder = mobile||offlineMode ? createLocalFolder(name) : await createFolder(name)
       setFolders((prev) => [...prev, folder])
       // 新建后停留在当前视图，方便直接把论文拖进左侧新文件夹
       notify(mobile ? `已创建「${folder.name}」，长按文献拖入` : `已创建「${folder.name}」，可拖拽论文移入`)
@@ -699,6 +750,7 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
 
   const handleRenameFolder = async (folderId: string, name: string) => {
     try {
+      await stopAutoName(folderId)
       const folder = isLocalFolder(folderId) ? renameLocalFolder(folderId,name) : await renameFolder(folderId, name)
       setFolders((prev) =>
         prev.map((item) => (item.id === folder.id ? folder : item)),
@@ -720,6 +772,7 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
     ) {
       return
     }
+    await stopAutoName(folder.id)
     const previousFolders = folders
     const previousPapers = papers
     const previousActive = activeFolderId
@@ -731,7 +784,16 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
     )
     if (activeFolderId === folder.id) setActiveFolderId(null)
     try {
-      const result = isLocalFolder(folder.id) ? (await deleteLocalFolder(folder.id, offlineItems.filter(item=>item.folderId===folder.id).map(item=>item.id)), await refresh(), {moved:count}) : await deleteFolder(folder.id)
+      const localIds=offlineItems.filter(item=>item.folderId===folder.id).map(item=>item.id)
+      let result:{moved:number}
+      if(isLocalFolder(folder.id)){
+        await deleteLocalFolder(folder.id,localIds)
+        result={moved:count}
+      }else{
+        result=await deleteFolder(folder.id)
+        if(localIds.length){await moveLocalPdfs(localIds,null);result.moved+=localIds.length}
+      }
+      setOfflineItems(prev=>prev.map(item=>item.folderId===folder.id?{...item,folderId:null}:item))
       notify(
         `已删除「${folder.name}」${
           result.moved ? `，${result.moved} 篇论文回到未归档` : ''
@@ -746,9 +808,9 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
   }
 
   const movePaper = useCallback(
-    async (paperId: string, folderId: string | null) => {
+    async (paperId: string, folderId: string | null, quiet=false) => {
       if (isLocalLibraryDocument(paperId)) {
-        try{await moveLocalPdf(paperId,folderId);setOfflineItems(prev=>prev.map(item=>item.id===paperId?{...item,folderId}:item));notify(folderId?'已移入文件夹':'已移出到未归档');return true}catch(e){notify(errorText(e),'err');return false}
+        try{if(folderId&&!folders.some(f=>f.id===folderId))throw new Error('文件夹不存在');await moveLocalPdf(paperId,folderId,true);setOfflineItems(prev=>prev.map(item=>item.id===paperId?{...item,folderId}:item));if(!quiet)notify(folderId?'已移入文件夹':'已移出到未归档');return true}catch(e){notify(errorText(e),'err');return false}
       }
       if (isLocalFolder(folderId))return false
       const paper = papers.find((item) => item.id === paperId)
@@ -762,7 +824,7 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
       )
       try {
         await movePaperToFolder(paperId, folderId)
-        notify(
+        if(!quiet)notify(
           folderId
             ? `已移入「${folders.find((f) => f.id === folderId)?.name ?? '文件夹'}」`
             : '已移出到未归档',
@@ -778,49 +840,12 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
         return false
       }
     },
-    [papers, folders, notify, refresh],
+    [papers, folders, mobile, notify, refresh],
   )
 
-  const cancelDwell = useCallback(() => {
-    if (dwellTimer.current !== undefined) {
-      window.clearTimeout(dwellTimer.current)
-      dwellTimer.current = undefined
-    }
-    setDwellActive(false)
-  }, [])
-
-  const completeDragOut = useCallback(async () => {
-    if (!dragPaper?.folder_id || movingOut.current) return
-    movingOut.current = true
-    const paper = dragPaper
-    const moved = await movePaper(paper.id, null)
-    movingOut.current = false
-    if (!moved) {
-      setDwellActive(false)
-      return
-    }
-    setDragPaper((prev) => (prev ? { ...prev, folder_id: null } : prev))
-    setDragOutDone(true)
-    window.setTimeout(() => setDragOutDone(false), 350)
-  }, [dragPaper, movePaper])
-
-  const startDwell = useCallback(() => {
-    if (
-      !dragPaper?.folder_id ||
-      dwellTimer.current !== undefined ||
-      dragOutDone ||
-      movingOut.current
-    ) {
-      return
-    }
-    setDwellActive(true)
-    dwellTimer.current = window.setTimeout(() => {
-      dwellTimer.current = undefined
-      void completeDragOut()
-    }, 700)
-  }, [dragPaper, dragOutDone, completeDragOut])
-
   const handlePaperDragStart = (paper: PaperRow) => {
+    clearMergeTarget()
+    setToast(null)
     suppressClick.current = true
     dragOriginFolder.current = activeFolderRef.current
     springOpenedFolder.current = null
@@ -829,19 +854,12 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
     setDragOverFolderId(null)
     setSpringOpenFolderId(null)
     setInsertTarget(null)
-    setMainDropActive(false)
-    setDragOutDone(false)
-    setDragFolderName(
-      folders.find((folder) => folder.id === paper.folder_id)?.name ?? '',
-    )
   }
 
   const handlePaperDragEnd = () => {
-    cancelDwell()
-    setMainDropActive(false)
+    clearMergeTarget()
     setDragPaper(null)
     setDragOverFolderId(null)
-    setDragOutDone(false)
     setInsertTarget(null)
     const opened = springOpenedFolder.current
     const handled = dropHandled.current
@@ -860,10 +878,12 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
     if (activeFolderRef.current === folderId) return
     springOpenedFolder.current = folderId
     setSpringOpenFolderId(folderId)
+    setDragOverFolderId(null)
     setActiveFolderId(folderId)
   }, [])
 
   const handleDropOnFolder = (folderId: string) => {
+    clearMergeTarget()
     const paper = dragPaper
     dropHandled.current = true
     setDragOverFolderId(null)
@@ -874,14 +894,20 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
       setActiveFolderId(folderId)
       return
     }
-    // 先切到目标文件夹，让用户立刻看到文献落进去；失败再退回原视图
+    if(!canMobileMove(paper,folderId)){notify('此文件夹暂时不可移入','err');setActiveFolderId(origin);return}
+    // A provisional card is visible in the destination until storage confirms.
     setActiveFolderId(folderId)
-    void movePaper(paper.id, folderId).then((moved) => {
-      if (!moved) setActiveFolderId(origin)
+    setFolderLanding({folderId,paperIds:[paper.id],pending:true})
+    void movePaper(paper.id, folderId,true).then((moved) => {
+      if (moved) {
+        setActiveFolderId(folderId)
+        setQuery('');setFilter('all');setFolderLanding({folderId,paperIds:[paper.id],pending:false})
+      } else {setFolderLanding(null);setActiveFolderId(origin)}
     })
   }
 
   const handleDropAll = () => {
+    clearMergeTarget()
     const paper = dragPaper
     dropHandled.current = true
     setDragOverFolderId(null)
@@ -893,7 +919,7 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
       return
     }
     setActiveFolderId(null)
-    void movePaper(paper.id, null).then((moved) => {
+    void movePaper(paper.id, null,true).then((moved) => {
       if (!moved) setActiveFolderId(origin)
     })
   }
@@ -907,11 +933,13 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
   const handleMainDrop = () => {
     const paper = dragPaper
     const target = activeFolderRef.current
-    setMainDropActive(false)
     if (!paper || !target || (paper.folder_id ?? null) === target) return
     dropHandled.current = true
-    void movePaper(paper.id, target).then((moved) => {
-      if (!moved) setActiveFolderId(dragOriginFolder.current)
+    const origin=dragOriginFolder.current
+    setFolderLanding({folderId:target,paperIds:[paper.id],pending:true})
+    void movePaper(paper.id, target,true).then((moved) => {
+      if(moved){setQuery('');setFilter('all');setFolderLanding({folderId:target,paperIds:[paper.id],pending:false})}
+      else {setFolderLanding(null);setActiveFolderId(origin)}
     })
   }
 
@@ -929,20 +957,32 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
   const reorderScope = activeFolderId ?? 'all'
 
   const handleGridDragOver = (event: ReactDragEvent<HTMLDivElement>) => {
-    if (!canReorderHere || !dragPaper) return
+    if (!dragPaper || dragOriginFolder.current !== activeFolderId) return
     event.preventDefault()
     event.dataTransfer.dropEffect = 'move'
     const target = (event.target as Element | null)?.closest?.('.paper-card')
     if (!target || target.classList.contains('add-card')) {
+      clearMergeTarget()
       setInsertTarget(null)
       return
     }
     const id = target.getAttribute('data-paper-id')
     if (!id || id === dragPaper.id) {
+      clearMergeTarget()
       setInsertTarget(null)
       return
     }
     const rect = target.getBoundingClientRect()
+    const ratio=view==='list'?(event.clientY-rect.top)/rect.height:(event.clientX-rect.left)/rect.width
+    const other=allPapers.find(row=>row.id===id)
+    if(!activeFolderId && other && ratio>.23 && ratio<.77 &&
+       canMobileMove(dragPaper,null) && canMobileMove(other,null)){
+      setInsertTarget(null)
+      armMergeTarget(id)
+      return
+    }
+    clearMergeTarget()
+    if(!canReorderHere){setInsertTarget(null);return}
     const position: 'before' | 'after' =
       view === 'list'
         ? event.clientY < rect.top + rect.height / 2
@@ -959,20 +999,35 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
   }
 
   const handleGridDragLeave = (event: ReactDragEvent<HTMLDivElement>) => {
-    if (!canReorderHere) return
+    if (!dragPaper) return
     const rect = event.currentTarget.getBoundingClientRect()
     const inside =
       event.clientX > rect.left &&
       event.clientX < rect.right &&
       event.clientY > rect.top &&
       event.clientY < rect.bottom
-    if (!inside) setInsertTarget(null)
+    if (!inside) {clearMergeTarget();setInsertTarget(null)}
   }
 
   const handleGridDrop = (event: ReactDragEvent<HTMLDivElement>) => {
-    if (!canReorderHere || !dragPaper) return
+    if (!dragPaper || dragOriginFolder.current !== activeFolderId) return
     event.preventDefault()
     event.stopPropagation()
+    const merged=mergeTargetRef.current
+    if(merged){
+      const other=allPapers.find(row=>row.id===merged.id)
+      const source=dragPaper
+      clearMergeTarget()
+      setInsertTarget(null)
+      dropHandled.current=true
+      if(merged.ready&&other&&!mergeBusy.current){
+        mergeBusy.current=true
+        setDesktopMergeLanding({source,target:other})
+        void mobileMerge(source,other).then(id=>{if(id)setActiveFolderId(id)}).finally(()=>{mergeBusy.current=false;setDesktopMergeLanding(null)})
+      }
+      return
+    }
+    if(!canReorderHere)return
     const paperId = dragPaper.id
     const target = insertTarget
     setInsertTarget(null)
@@ -996,7 +1051,8 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
       const matchesFolder = activeFolderId
         ? p.folder_id === activeFolderId
         : !p.folder_id
-      if (!matchesFolder && p.id !== dragPaper?.id) {
+      const projected=folderLanding?.pending&&folderLanding.folderId===activeFolderId&&folderLanding.paperIds.includes(p.id)
+      if (!matchesFolder && p.id !== dragPaper?.id && !projected) {
         return false
       }
       if (q) {
@@ -1031,7 +1087,7 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
       return b.created_at - a.created_at
     })
     return rows
-  }, [allPapers, query, filter, sort, activeFolderId, dragPaper?.id, manualOrder, mobile])
+  }, [allPapers, query, filter, sort, activeFolderId, dragPaper?.id, manualOrder, mobile, folderLanding])
 
 
   const mobileRootPapers = useMemo(() => {
@@ -1043,7 +1099,7 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
   }, [activeFolderId,visible,allPapers,query,sort,manualOrder])
 
   const canMobileMove = (paper: PaperRow, folderId: string | null) =>
-    isLocalLibraryDocument(paper.id) ? (!folderId || isLocalFolder(folderId)) :
+    isLocalLibraryDocument(paper.id) ? (!folderId || folders.some(f=>f.id===folderId)) :
       !offlineMode && papers.some(p=>p.id===paper.id) && !isLocalFolder(folderId)
 
   const mobileReorder = (order: {scope:string|null;kind:'paper'|'folder';ids:string[]}) => {
@@ -1052,35 +1108,57 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
     if (order.kind === 'paper') setSort('manual')
   }
   const mobileMerge = async (source: PaperRow, target: PaperRow): Promise<string|null> => {
-    if (source.id === target.id || isLocalLibraryDocument(source.id) !== isLocalLibraryDocument(target.id) || !canMobileMove(source,null) || !canMobileMove(target,null)) {
-      notify('本机论文与电脑论文需要分别整理，电脑文献需保持连接','err');return null
+    if(source.id===target.id||!canMobileMove(source,null)||!canMobileMove(target,null)){
+      notify('当前文献暂时无法合并，请连接后重试','err');return null
     }
-    const taken = new Set(folders.map(f=>f.name))
-    let name='新建文件夹', i=2
-    while(taken.has(name))name='新建文件夹 '+i++
-    let folder: Folder|undefined
-    const local=isLocalLibraryDocument(source.id)
-    const moved: PaperRow[]=[]
-    try {
-      folder=local?createLocalFolder(name):await createFolder(name)
-      if(local){
-        await moveLocalPdfs([target.id,source.id],folder.id)
-        setOfflineItems(prev=>prev.map(p=>p.id===source.id||p.id===target.id?{...p,folderId:folder!.id}:p))
-      } else {
-        // Existing API: no PDF transfer. Roll back completed assignments if a later request fails.
-        for(const paper of [target,source]){moved.push(paper);await movePaperToFolder(paper.id,folder.id)}
-        setPapers(prev=>prev.map(p=>p.id===source.id||p.id===target.id?{...p,folder_id:folder!.id}:p))
-      }
+    const titles=[target.title,source.title]
+    const name=uniqueFolderName(folderTitleHint(titles),foldersRef.current.map(f=>f.name))
+    let folder:Folder|undefined
+    const localRows=[target,source].filter(row=>isLocalLibraryDocument(row.id))
+    const serverRows=[target,source].filter(row=>!isLocalLibraryDocument(row.id))
+    const localOnly=serverRows.length===0
+    const moved:PaperRow[]=[]
+    try{
+      folder=localOnly?createLocalFolder(name):await createFolder(name)
+      // Connected documents move only folder metadata. Never transfer PDF/MD bytes.
+      for(const paper of serverRows){await movePaperToFolder(paper.id,folder.id);moved.push(paper)}
+      if(localRows.length)await moveLocalPdfs(localRows.map(row=>row.id),folder.id,true)
+      setOfflineItems(prev=>prev.map(p=>localRows.some(row=>row.id===p.id)?{...p,folderId:folder!.id}:p))
+      setPapers(prev=>prev.map(p=>serverRows.some(row=>row.id===p.id)?{...p,folder_id:folder!.id}:p))
       setFolders(prev=>[...prev.filter(f=>f.id!==folder!.id),folder!])
-      notify('已合并为「'+name+'」')
-      return folder.id
+      setQuery('');setFilter('all');setFolderLanding({folderId:folder.id,paperIds:[target.id,source.id],pending:false})
+      // A slow or unavailable model never delays the merge. A manual rename/delete
+      // cancels the job, and only the configured text model receives two titles.
+      const id=folder.id, controller=new AbortController()
+      namingJobs.current.set(id,controller)
+      const timeout=window.setTimeout(()=>controller.abort(),12000)
+      void (async()=>{
+        try{
+          const proposed=await suggestFolderName(titles,controller.signal)
+          if(!proposed||controller.signal.aborted||namingJobs.current.get(id)!==controller)return
+          const current=foldersRef.current.find(f=>f.id===id)
+          if(current?.name!==name)return
+          const finalName=uniqueFolderName(proposed,foldersRef.current.filter(f=>f.id!==id).map(f=>f.name))
+          if(finalName===name)return
+          const write=Promise.resolve().then(()=>isLocalFolder(id)?renameLocalFolder(id,finalName):renameFolder(id,finalName))
+          namingWrites.current.set(id,write)
+          const renamed=await write
+          setFolders(prev=>prev.map(f=>f.id===id&&f.name===name?{...f,name:renamed.name}:f))
+        }catch{/* Keep the useful local fallback without an error toast. */}
+        finally{
+          window.clearTimeout(timeout)
+          if(namingJobs.current.get(id)===controller)namingJobs.current.delete(id)
+          namingWrites.current.delete(id)
+        }
+      })()
+      return id
     }catch(error){
       if(folder){
-        if(local)await deleteLocalFolder(folder.id,[]).catch(()=>undefined)
-        else {
+        if(localOnly)await deleteLocalFolder(folder.id,[]).catch(()=>undefined)
+        else{
           let restored=true
           for(const paper of moved){try{await movePaperToFolder(paper.id,paper.folder_id??null)}catch{restored=false}}
-          if(restored) await deleteFolder(folder.id).catch(()=>undefined)
+          if(restored)await deleteFolder(folder.id).catch(()=>undefined)
         }
       }
       void refresh();notify('合并失败：'+errorText(error),'err');return null
@@ -1092,7 +1170,14 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
       <Sidebar
         active="library"
         count={allPapers.length}
-        onNav={onNav}
+        settingsOpen={settingsOpen}
+        onNav={key => {
+          if (settingsOpen) {
+            setSettingsOpen(false)
+            if (key === 'library') void refresh()
+          }
+          if (key !== 'library' || !settingsOpen) onNav(key)
+        }}
         onSettings={() => setSettingsOpen(true)}
         folderSection={!mobile ? (
           <LibraryFolders
@@ -1102,12 +1187,12 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
             loading={foldersLoading}
             error={folderError}
             dragPaperId={dragPaper?.id ?? null}
+            canDropFolder={id=>!!dragPaper&&canMobileMove(dragPaper,id)&&dragPaper.folder_id!==id}
             dragPaperInFolder={Boolean(dragPaper?.folder_id)}
             dragOverFolderId={dragOverFolderId}
             springOpenFolderId={springOpenFolderId}
             onSelect={setActiveFolderId}
             onCreate={handleCreateFolder}
-            onCreateLocal={(name)=>handleCreateFolder(name,true)}
             onRename={handleRenameFolder}
             onDelete={(folder) => void handleDeleteFolder(folder)}
             onDragEnterFolder={setDragOverFolderId}
@@ -1123,22 +1208,11 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
 
       <main
         className="library-main"
-        data-drop={Boolean(mainDropActive && mainDropFolderId)}
+        data-folder-preview={Boolean(mainDropFolderId || folderLanding?.pending)}
         onDragOver={(event) => {
           if (!dragPaper) return
           event.preventDefault()
           event.dataTransfer.dropEffect = 'move'
-          if (mainDropFolderId) setMainDropActive(true)
-        }}
-        onDragLeave={(event) => {
-          if (!dragPaper) return
-          const rect = event.currentTarget.getBoundingClientRect()
-          const inside =
-            event.clientX > rect.left &&
-            event.clientX < rect.right &&
-            event.clientY > rect.top &&
-            event.clientY < rect.bottom
-          if (!inside) setMainDropActive(false)
         }}
         onDrop={(event) => {
           if (!dragPaper) return
@@ -1150,7 +1224,7 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
           <div className="library-title">
             <div className="workspace-library-heading">
               <h1>{mobile ? '文献库' : selectedFolder?.name ?? '文献库'}</h1>
-              <p>{!mobile && selectedFolder ? '文件夹中的文献' : '把每一次阅读，沉淀为知识'} · {loading ? '加载中' : (mobile ? allPapers.length : folderPapers.length) + ' 篇'}</p>
+              <p>{!mobile && mainDropFolderId ? '预览 · 松手移入此文件夹' : !mobile && folderLanding?.folderId===activeFolderId ? (folderLanding.pending?'正在移入…':'✓ 已移入 '+folderLanding.paperIds.length+' 篇文献') : !mobile && selectedFolder ? '文件夹中的文献' : '把每一次阅读，沉淀为知识'} · {loading ? '加载中' : (mobile ? allPapers.length : folderPapers.length) + ' 篇'}</p>
             </div>
           </div>
           <div className="library-head-actions">
@@ -1158,7 +1232,7 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
             {mobile && importMenu && <div className="mobile-import-menu" role="menu">
               <button role="menuitem" onClick={() => { setImportMenu(false); syncInputRef.current?.click() }}>导入电脑同步包</button>
               <button role="menuitem" onClick={() => { setImportMenu(false); storyInputRef.current?.click() }}>从 StoryReader 导入</button>
-              <button role="menuitem" disabled={offlineMode} onClick={() => { setImportMenu(false); remoteInputRef.current?.click() }}>上传 PDF 到电脑端</button>
+              <button role="menuitem" disabled={offlineMode} onClick={() => { setImportMenu(false); remoteInputRef.current?.click() }}>上传 PDF / DOCX 到电脑端</button>
               <button role="menuitem" onClick={() => { setImportMenu(false); setZoteroSyncOpen(true) }}>Zotero / 文件同步</button>
             </div>}
             {!mobile && (
@@ -1222,7 +1296,7 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
               data-tour="library-upload"
               onClick={() => inputRef.current?.click()}
               disabled={uploading}
-              title={mobile ? '本机导入，不上传' : offlineMode ? '连上电脑端后才能上传新论文' : undefined}
+              title={mobile ? 'PDF / Markdown 本机导入；DOCX 经电脑转换后本机保存' : offlineMode ? '连上电脑端后才能上传新论文' : undefined}
             >
               {mobile ? <IconPlus /> : <IconUpload />} {uploading ? '导入中…' : mobile ? '导入文献' : '添加文章'}
             </button>
@@ -1230,7 +1304,7 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
               ref={inputRef}
               data-library-file-import
               type="file"
-              accept="application/pdf,.pdf,.md,.markdown,text/markdown"
+              accept="application/pdf,.pdf,.docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document,.md,.markdown,text/markdown"
               multiple
               hidden
               onChange={(e) => {
@@ -1238,7 +1312,7 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
                 e.target.value = ''
               }}
             />
-            {mobile && <input ref={remoteInputRef} type="file" accept="application/pdf,.pdf" multiple hidden onChange={e=>{void doUpload(Array.from(e.target.files??[]));e.target.value=''}}/>}
+            {mobile && <input ref={remoteInputRef} type="file" accept="application/pdf,.pdf,.docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document" multiple hidden onChange={e=>{void doUpload(Array.from(e.target.files??[]));e.target.value=''}}/>}
           </div>
         </header>
 
@@ -1319,13 +1393,19 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
           <div className="library-empty" role="status">正在加载…</div>
          ) : mobile ? (
           <MobileLibraryGrid folders={folderRows} allPapers={allPapers} rootPapers={mobileRootPapers} folderPapers={visible}
-            activeFolderId={activeFolderId} view={view} canArrange={filter==='all'&&!query.trim()} folderOrder={manualOrder['mobile:folders']??[]}
-            onOpenFolder={setActiveFolderId} onImport={()=>inputRef.current?.click()} onCreate={handleCreateFolder}
+            activeFolderId={activeFolderId} view={view} canArrange={!uploading} canReorder={filter==='all'&&!query.trim()} folderOrder={manualOrder['mobile:folders']??[]}
+            onOpenFolder={setActiveFolderId} onDragBegin={()=>setToast(null)} onImport={()=>inputRef.current?.click()} onCreate={handleCreateFolder}
             onRename={handleRenameFolder} onDelete={folder=>void handleDeleteFolder(folder)} onReorder={mobileReorder}
-            onMove={(paper,id)=>movePaper(paper.id,id)} onMerge={mobileMerge} canMove={canMobileMove}
+            onMove={async(paper,id)=>{
+              if(id)setFolderLanding({folderId:id,paperIds:[paper.id],pending:true})
+              const ok=await movePaper(paper.id,id,Boolean(id))
+              if(ok&&id){setQuery('');setFilter('all')}
+              setFolderLanding(ok&&id?{folderId:id,paperIds:[paper.id],pending:false}:null)
+              return ok
+            }} onMerge={mobileMerge} landing={folderLanding} canMove={canMobileMove}
             onBlocked={()=>notify('本机与电脑文献需分别整理；电脑文献需保持连接','err')}
             renderPaper={p=><PaperCard paper={p} view={view} onOpen={openPaper} onDelete={onDelete} onReparse={onReparse}
-              folders={folderRows.filter(f=>isLocalLibraryDocument(p.id)===isLocalFolder(f.id))}
+              folders={folderRows.filter(f=>canMobileMove(p,f.id))}
               onMoveToFolder={canMobileMove(p,null)?(paper,id)=>void movePaper(paper.id,id):undefined}
               downloading={Boolean(pdfBusy[p.id])} onDownloadPdf={offlineMode?undefined:onDownloadPdf}/>}
           />
@@ -1341,7 +1421,7 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
               ) : (
                 <div className="dropzone" onClick={() => inputRef.current?.click()}>
                   <IconUpload />
-                  <b>把 PDF / Markdown 拖到这里，或点击上传</b>
+                  <b>把 PDF / DOCX / Markdown 拖到这里，或点击上传</b>
                   <span>支持多选。上传后会自动解析版面、图表和公式，随后可一键翻译。</span>
                 </div>
               )
@@ -1375,14 +1455,16 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
                 onOpen={openPaper}
                 onDelete={onDelete}
                 onReparse={onReparse}
-                draggable={!mobile && (isLocalMarkdown(p.id)||!demoMode&&!offlineMode&&!p.offline)}
+                draggable={!mobile && canMobileMove(p,null)}
                 dragging={dragPaper?.id === p.id}
                 insertPosition={insertTarget?.id === p.id ? insertTarget.position : null}
+                mergeWith={desktopMergeLanding?.target.id===p.id?desktopMergeLanding.source:mergeTarget?.id===p.id&&mergeTarget.ready?dragPaper:null}
+                landing={folderLanding?.folderId===activeFolderId&&folderLanding.paperIds.includes(p.id)?(folderLanding.pending?'pending':'done'):mainDropFolderId&&dragPaper?.id===p.id?'preview':undefined}
                 onDragStart={handlePaperDragStart}
                 onDragEnd={handlePaperDragEnd}
-                folders={folderRows.filter(folder=>isLocalLibraryDocument(p.id)===isLocalFolder(folder.id))}
+                folders={folderRows.filter(folder=>isLocalLibraryDocument(p.id)||!isLocalFolder(folder.id))}
                 onMoveToFolder={
-                  isLocalLibraryDocument(p.id) || (!demoMode && !offlineMode && !p.offline) ? (paper, folderId) => void movePaper(paper.id, folderId) : undefined
+                  canMobileMove(p,null) ? (paper, folderId) => void movePaper(paper.id, folderId) : undefined
                 }
                 downloading={Boolean(pdfBusy[p.id])}
                 onDownloadPdf={offlineMode ? undefined : onDownloadPdf}
@@ -1440,50 +1522,7 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
           void refresh()
         }}
       />
-      {dragPaper && (dragPaper.folder_id || dragOutDone) && (
-        <div
-          className="folder-out-rail"
-          data-open={true}
-          data-done={dragOutDone}
-          data-dwelling={dwellActive}
-          onDragEnter={(event) => {
-            event.preventDefault()
-            startDwell()
-          }}
-          onDragOver={(event) => {
-            event.preventDefault()
-            event.dataTransfer.dropEffect = 'move'
-            startDwell()
-          }}
-          onDragLeave={(event) => {
-            if (event.currentTarget.contains(event.relatedTarget as Node)) return
-            cancelDwell()
-          }}
-          onDrop={(event) => {
-            event.preventDefault()
-            cancelDwell()
-          }}
-        >
-          <span className="folder-out-icon">
-            <IconFolder />
-          </span>
-          <b>{dragOutDone ? '已移出' : '未归档'}</b>
-          <span className="folder-out-sub">
-            {dragOutDone ? '论文已移入未归档' : `从「${dragFolderName}」移出`}
-          </span>
-          {!dragOutDone && <small>停留 0.7 秒移出</small>}
-          <span className="folder-out-progress">
-            <i
-              style={{
-                width: dwellActive ? '100%' : '0%',
-                transition: dwellActive
-                  ? 'width 0.7s linear'
-                  : 'width 0.12s ease',
-              }}
-            />
-          </span>
-        </div>
-      )}
+
     </div>
   )
 }

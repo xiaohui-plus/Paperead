@@ -28,7 +28,7 @@ serde = { version = "1", features = ["derive"] }
 ureq = { version = "2", default-features = false, features = ["json"] }
 rand = "0.8"
 url = "2"
-# 反馈令牌在壳侧解密（见 src/feedback.rs），明文不落 Python 侧。
+# Kept for locked-build compatibility; the client no longer uses AES or bundled feedback credentials.
 aes-gcm = "0.10"
 
 [target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]

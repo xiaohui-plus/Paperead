@@ -332,7 +332,7 @@ function PhoneSyncPane({ onSynced }: { onSynced: () => void }) {
     <div className="file-sync-pane">
       <div className="file-sync-pane-head">
         <div>
-          <h3>手机离线阅读</h3>
+          <h3>{mobile ? '从电脑接收文献' : '发送文献到手机'}</h3>
           <p>
             电脑导出同步包后，用微信、数据线或网盘发到手机；手机在文献库点「导入同步包」。
             不需要同一 Wi-Fi、端口或服务器。
@@ -343,8 +343,12 @@ function PhoneSyncPane({ onSynced }: { onSynced: () => void }) {
         </div>
       </div>
       <SyncGuide
-        title="发送到手机：4 步"
-        steps={[
+        title={mobile ? "接收文献：3 步" : "发送到手机：4 步"}
+        steps={mobile ? [
+          <>在电脑上打开「设置 → 同步与连接 → 文献同步」，选择手机。</>,
+          <>勾选文献并导出 .paperead 同步包，发送至本机。</>,
+          <>在下方选择同步包，或在手机文献库导入，即可离线阅读。</>,
+        ] : [
           <>在下方勾选论文，建议一次 5–10 篇。</>,
           <>点「导出同步包」，生成 .paperead 文件。</>,
           <>用微信、数据线或网盘把文件发到手机。</>,

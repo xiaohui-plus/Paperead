@@ -100,7 +100,7 @@ export function ExtensionOnboarding() {
             <h2 id="ext-wizard-title">装一个浏览器插件</h2>
             <p>
               三步装好：选浏览器 → 加载扩展 → 自动连接。扩展已经随安装包放在电脑里，
-              不用下载或解压，随时可以在「设置 → 插件与连接」里重新打开。
+              不用下载或解压，随时可以在「设置 → 同步与连接 → 浏览器插件」里重新打开。
             </p>
           </div>
           <button className="icon-btn" onClick={dismiss} title="关闭" aria-label="关闭">

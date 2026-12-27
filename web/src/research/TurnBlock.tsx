@@ -21,7 +21,7 @@ const FAILED_REASONS = new Set(['error', 'blocked', 'max-tokens'])
 function failureHint(text?: string): string | null {
   if (!text) return null
   if (/MISSING_CREDENTIAL|no API key/i.test(text)) {
-    return '研究 agent 没有拿到模型密钥：请到 设置 → 配置模型 重新保存一次回答模型。'
+    return '研究 agent 没有拿到模型密钥：请到 设置 → AI 模型 重新保存一次回答模型。'
   }
   if (/AUTH|401|invalid api key|unauthorized/i.test(text)) {
     return '模型密钥被拒绝：请检查 API Key 是否正确、是否具备该模型的权限。'

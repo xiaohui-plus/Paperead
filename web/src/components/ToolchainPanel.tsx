@@ -326,10 +326,9 @@ export function ToolchainPanel() {
     <div className="modal-body toolchain-panel">
       <section className="toolchain-head">
         <div>
-          <h3>写作工具</h3>
+          <h3>运行依赖</h3>
           <p>
-            首次启动会自动补齐写作与翻译依赖：pandoc（约 24MB）、公式引擎组件（约 32MB）、
-            全局翻译引擎（约 218MB）与 LaTeX 引擎（MiKTeX 便携版，约 250MB）。
+            首次启动会尝试补齐翻译、公式解析及写作导出所需组件。
             <br />
             依赖按顺序下载、失败自动切换备用源，装好后完全离线可用；缺宏包（含中文 ctex）会在导出时自动下载。
           </p>

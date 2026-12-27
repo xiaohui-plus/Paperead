@@ -79,13 +79,17 @@ def test_status_without_token(tmp_path: Path):
     assert payload["issue_page"].endswith("/issues")
 
 
-def test_env_token_is_reported_as_builtin(tmp_path: Path, monkeypatch):
-    """Rust 壳解密后注入环境变量，界面上要显示成「内置提交通道」。"""
+def test_legacy_environment_token_is_ignored(tmp_path: Path, monkeypatch):
+    """The local sidecar must never use a legacy shared credential."""
     monkeypatch.setenv("PAPEREAD_FEEDBACK_TOKEN", "e" * 32)
-    client = _make(tmp_path, _ok_handler([]))
+    monkeypatch.setenv("PAPEREAD_FEEDBACK_RELAY_TOKEN", "r" * 32)
+    seen = []
+    client = _make(tmp_path, _ok_handler(seen))
     payload = client.get("/api/feedback/status").json()
-    assert payload["configured"] is True
-    assert payload["source"] == "builtin"
+    assert payload["configured"] is False and payload["source"] == "none"
+    assert client.post("/api/feedback", json={"title": "x"}).status_code == 503
+    assert not seen
+    assert "e" * 32 not in str(payload) and "r" * 32 not in str(payload)
 
 
 def test_submit_requires_token(tmp_path: Path):

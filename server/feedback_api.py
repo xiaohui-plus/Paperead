@@ -4,9 +4,8 @@ Gitee 开放 API 没有「Issue 附件上传」接口，唯一可用的附件接
 因此截图先通过「仓库内容」接口落到公开仓库的 `feedback-attachments/` 目录，
 再用 raw 链接内嵌到 Issue 正文里，这样 Issue 页面能直接看到图片。
 
-提交令牌的优先级：用户在设置里填写的令牌 > 环境变量 > 无。
-内置令牌由 Rust 壳用 AES-256-GCM 解密后通过 PAPEREAD_FEEDBACK_TOKEN 注入，
-Python 侧不再读取任何明文令牌文件。
+此路由仅使用用户主动配置的个人令牌。官方代提交独立由 paperead.cn 上的服务完成，
+不读取客户端环境中的旧官方令牌，也不将任何令牌返回给前端。
 """
 
 from __future__ import annotations
@@ -14,6 +13,8 @@ from __future__ import annotations
 import base64
 import binascii
 import json
+import logging
+import re
 import os
 import time
 import uuid
@@ -30,8 +31,20 @@ OWNER = os.getenv("PAPEREAD_FEEDBACK_OWNER", "deng_xiaohui").strip()
 REPO = os.getenv("PAPEREAD_FEEDBACK_REPO", "paperead_issue").strip()
 BRANCH = os.getenv("PAPEREAD_FEEDBACK_BRANCH", "master").strip()
 
-TOKEN_ENV = "PAPEREAD_FEEDBACK_TOKEN"
 SETTINGS_NAME = "feedback-settings.json"
+
+
+class _RedactFeedbackToken(logging.Filter):
+    def filter(self, record: logging.LogRecord) -> bool:
+        message = record.getMessage()
+        if "access_token=" in message:
+            record.msg = re.sub(r"(?i)(access_token=)[^&\s\"']+", r"\1[redacted]", message)
+            record.args = ()
+        return True
+
+
+# Gitee v5's documented GET credential parameter must not appear in httpx INFO logs.
+logging.getLogger("httpx").addFilter(_RedactFeedbackToken())
 
 ATTACHMENT_DIR = "feedback-attachments"
 MAX_IMAGES = 6
@@ -82,17 +95,8 @@ class FeedbackSettings:
         tmp.replace(self.path)
 
     def resolve(self) -> tuple[str, str]:
-        """返回 (令牌, 来源)；来源用于界面上说明当前用的是哪一份令牌。
-
-        壳注入的环境变量对用户就是「内置提交通道」，故来源标为 builtin。
-        """
         user = self.user_token()
-        if user:
-            return user, "user"
-        env_token = os.getenv(TOKEN_ENV, "").strip()
-        if env_token:
-            return env_token, "builtin"
-        return "", "none"
+        return (user, "user") if user else ("", "none")
 
 
 class FeedbackImage(BaseModel):
@@ -135,7 +139,7 @@ def _decode_image(item: FeedbackImage, index: int) -> tuple[bytes, str]:
     return raw, mime
 
 
-def _gitee_error(response: httpx.Response, fallback: str) -> HTTPException:
+def _gitee_error(response: httpx.Response, fallback: str, token: str = "") -> HTTPException:
     message = ""
     try:
         payload = response.json()
@@ -143,6 +147,9 @@ def _gitee_error(response: httpx.Response, fallback: str) -> HTTPException:
         payload = None
     if isinstance(payload, dict):
         message = str(payload.get("message") or "").strip()
+    if token:
+        message = message.replace(token, "[已隐藏]")
+    message = message[:400]
     return HTTPException(
         status_code=502,
         detail=f"{fallback}：{message or f'HTTP {response.status_code}'}",
@@ -173,7 +180,7 @@ def _upload_image(
         },
     )
     if response.status_code not in (200, 201):
-        raise _gitee_error(response, "截图上传失败")
+        raise _gitee_error(response, "截图上传失败（个人账号可能没有附件仓库写入权限）", token)
     return f"https://gitee.com/{owner}/{repo}/raw/{branch}/{relative}"
 
 
@@ -197,7 +204,7 @@ def _create_issue(
         },
     )
     if response.status_code not in (200, 201):
-        raise _gitee_error(response, "创建 Issue 失败")
+        raise _gitee_error(response, "创建 Issue 失败", token)
     try:
         payload = response.json()
     except ValueError as error:
@@ -232,7 +239,7 @@ def build_feedback_router(
     def client() -> httpx.Client:
         return httpx.Client(
             timeout=httpx.Timeout(60.0, connect=15.0),
-            follow_redirects=True,
+            follow_redirects=False,
             transport=transport,
         )
 
@@ -270,7 +277,7 @@ def build_feedback_router(
         if not token:
             raise HTTPException(
                 status_code=503,
-                detail="尚未配置 Gitee 提交令牌，请先在下方填写借用你自己的令牌",
+                detail="尚未连接你自己的 Gitee 账号。请先配置个人令牌，或选择官方反馈渠道。",
             )
 
         decoded = [_decode_image(item, index) for index, item in enumerate(images, 1)]
@@ -327,7 +334,7 @@ def build_feedback_router(
         except httpx.RequestError as error:
             raise HTTPException(status_code=502, detail="连接 Gitee 出错，请稍后重试") from error
         if response.status_code != 200:
-            raise _gitee_error(response, "令牌无效或没有访问权限")
+            raise _gitee_error(response, "令牌无效或没有访问权限", token)
         settings.save_user_token(token)
         return snapshot()
 

@@ -1,4 +1,4 @@
-import { useSyncExternalStore, useEffect, useState, type ReactElement, type ReactNode } from 'react'
+import { useSyncExternalStore, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactElement, type ReactNode } from 'react'
 import {
   BrandMark,
   IconBook,
@@ -28,6 +28,7 @@ interface Props {
   count?: number
   onNav: (key: NavKey) => void
   onSettings: () => void
+  settingsOpen?: boolean
   /** 研究/写综述时用它替换“文件夹”分区 */
   projectSection?: ReactNode
   /** 文献库用它渲染文件夹分区 */
@@ -42,6 +43,13 @@ const NAV: { key: NavKey; label: string; icon: () => ReactElement }[] = [
   { key: 'notes', label: '笔记广场', icon: IconEdit },
   { key: 'search', label: '文献检索', icon: IconSearch },
 ]
+
+const COMPACT_NAV_QUERY = '(max-width: 819px)'
+const READING_TABS = ['library', 'notes', 'search'] as const
+// Reading pages own their shell instance. Preserve the visual pill's actual
+// position across route remounts so a fast second tap continues its motion.
+let lastDockPosition: number | undefined
+
 
 const COLLAPSE_KEY = 'paperead.sidebarCollapsed'
 
@@ -58,10 +66,23 @@ export function Sidebar({
   count,
   onNav,
   onSettings,
+  settingsOpen = false,
   projectSection,
   folderSection,
 }: Props) {
   const mobile = isMobileShell()
+  const [compact, setCompact] = useState(() => window.matchMedia(COMPACT_NAV_QUERY).matches)
+  useEffect(() => {
+    const query = window.matchMedia(COMPACT_NAV_QUERY)
+    const update = () => setCompact(query.matches)
+    query.addEventListener('change', update)
+    update()
+    return () => query.removeEventListener('change', update)
+  }, [])
+  // Compact library screens use the same reading-first dock, without
+  // changing the desktop data backend or interrupting an open agent workspace.
+  const compactNav = !mobile && compact && active !== 'research' && active !== 'review'
+  const useReadingNav = mobile || compactNav
   const [collapsed, setCollapsed] = useState(() => !mobile && readCollapsed())
   const update = useSyncExternalStore(
     subscribeUpdateCenter,
@@ -71,6 +92,51 @@ export function Sidebar({
   const updateReady = update.stage === 'ready' && Boolean(update.version)
   const updateBusy = update.stage === 'installing' || update.stage === 'launching'
   const updateVisible = updateReady || updateBusy
+
+  const activeDockIndex = settingsOpen ? READING_TABS.length : Math.max(0, READING_TABS.findIndex(key => key === active))
+  const [dockPosition, setDockPosition] = useState(() => lastDockPosition ?? activeDockIndex)
+  const readingNavRef = useRef<HTMLElement>(null)
+  const pillRef = useRef<HTMLSpanElement>(null)
+  const dockCount = updateVisible ? 5 : 4
+  const dockStyle = {
+    '--dock-position': dockPosition,
+    '--dock-slot-width': `calc((100% - ${(dockCount - 1) * 4}px) / ${dockCount})`,
+  } as CSSProperties
+
+  useLayoutEffect(() => {
+    if (!useReadingNav || !compact) {
+      lastDockPosition = activeDockIndex
+      setDockPosition(activeDockIndex)
+      return
+    }
+    lastDockPosition = activeDockIndex
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      setDockPosition(activeDockIndex)
+      return
+    }
+    // Paint the outgoing position before moving the compositor-only transform.
+    let secondFrame = 0
+    const firstFrame = requestAnimationFrame(() => {
+      secondFrame = requestAnimationFrame(() => setDockPosition(activeDockIndex))
+    })
+    return () => { cancelAnimationFrame(firstFrame); cancelAnimationFrame(secondFrame) }
+  }, [activeDockIndex, compact, useReadingNav])
+
+  const navigateReading = (key: NavKey) => {
+    if (key === active && !settingsOpen) return
+    if (compact && readingNavRef.current && pillRef.current) {
+      const buttons = readingNavRef.current.querySelectorAll('button[data-nav-key]')
+      if (buttons.length >= 2) {
+        const first = buttons[0].getBoundingClientRect().left
+        const stride = buttons[1].getBoundingClientRect().left - first
+        if (stride > 0) {
+          const offset = (pillRef.current.getBoundingClientRect().left - first) / stride
+          lastDockPosition = Math.max(0, Math.min(READING_TABS.length, offset))
+        }
+      }
+    }
+    onNav(key)
+  }
 
   const installPrepared = () => {
     if (!updateReady || updateBusy) return
@@ -83,12 +149,12 @@ export function Sidebar({
   }
 
   useEffect(() => {
-    if (mobile) {
+    if (useReadingNav) {
       document.documentElement.removeAttribute('data-sidebar')
       return
     }
     document.documentElement.dataset.sidebar = collapsed ? 'collapsed' : 'expanded'
-  }, [collapsed, mobile])
+  }, [collapsed, useReadingNav])
 
   const toggle = () => {
     const next = !collapsed
@@ -100,17 +166,18 @@ export function Sidebar({
     }
   }
 
-  if (mobile) return (
+  if (useReadingNav) return (
     <>
-      <aside className="mobile-library-nav" aria-label="移动端导航">
+      <aside className="mobile-library-nav" data-compact-nav={compactNav ? true : undefined} aria-label="移动端导航">
         <div className="mobile-nav-brand"><BrandMark /><b>Paperead</b></div>
-        <nav>
+        <nav ref={readingNavRef} style={dockStyle}>
+          <span className="mobile-dock-selection" ref={pillRef} aria-hidden="true" />
           {NAV.filter(item => item.key !== 'research' && item.key !== 'review').map(item => {
             const Icon = item.icon
-            return <button key={item.key} type="button" aria-current={active === item.key ? 'page' : undefined}
-              data-active={active === item.key} onClick={() => onNav(item.key)}><Icon /><span>{item.key === 'library' ? '文献' : item.key === 'notes' ? '笔记' : '检索'}</span></button>
+            return <button key={item.key} type="button" data-nav-key={item.key} data-tour={`nav-${item.key}`} aria-current={!settingsOpen && active === item.key ? 'page' : undefined}
+              data-active={!settingsOpen && active === item.key} onClick={() => navigateReading(item.key)}><Icon /><span>{item.key === 'library' ? '文献' : item.key === 'notes' ? '笔记' : '检索'}</span></button>
           })}
-          <button type="button" onClick={onSettings}><IconSettings /><span>设置</span></button>
+          <button type="button" data-nav-key="settings" data-tour="settings-entry" aria-current={settingsOpen ? 'page' : undefined} data-active={settingsOpen} onClick={onSettings}><IconSettings /><span>设置</span></button>
           {updateVisible && <button type="button" disabled={updateBusy} onClick={installPrepared}><IconUpdate /><span>更新</span></button>}
         </nav>
       </aside>
@@ -178,7 +245,7 @@ export function Sidebar({
 
       <button className="library-settings" data-tour="settings-entry" onClick={onSettings}>
         <IconSettings />
-        <span>模型与密钥</span>
+        <span>设置</span>
       </button>
     </aside>
   )

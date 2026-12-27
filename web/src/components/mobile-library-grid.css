@@ -70,3 +70,59 @@
 .mobile-folder-tile.is-list .mobile-folder-cover .mobile-folder-mini{inset:8px 0 0}
 .mobile-merge-preview{background:#e9f2fe}
 .mobile-library-dragging:has(.mobile-merge-preview) .mobile-library-drag-ghost{opacity:0}
+
+/* The preview must sit above the opaque metadata and the more button. */
+.mobile-merge-preview {z-index:6;}
+.mobile-drop-label {z-index:6;}
+.mobile-merge-preview .mobile-folder-mini img {width:100%;height:100%;max-width:100%;max-height:100%;object-fit:contain;box-shadow:none;}
+.paper-card[data-merge-ready=true] {outline:2px solid #8cb3db;outline-offset:2px;}
+
+/* The destination itself morphs into the folder, rather than showing a separate
+   tooltip. The same miniatures and folder tab are used in normal and hover states. */
+.mobile-merge-preview{inset:0;background:var(--bg,#f2f6fb);border:0;border-radius:16px;box-shadow:none;justify-content:flex-start;padding:8px 10px;gap:6px;animation:folder-morph-in .24s cubic-bezier(.18,.8,.22,1)}
+.mobile-merge-preview .mobile-folder-cover{width:100%;max-height:72%;aspect-ratio:1.12;min-height:0}
+.mobile-merge-preview .mobile-folder-cover .mobile-folder-mini{width:auto;height:auto;max-width:none;max-height:none}
+.mobile-merge-preview b{font-weight:600;color:#42688e}
+.mobile-merge-preview small{color:#7890aa}
+.mobile-home-grid.is-list .mobile-merge-preview .mobile-folder-cover,.paper-card.is-list .mobile-merge-preview .mobile-folder-cover{width:74px;height:64px;flex:none}
+.mobile-home-grid.is-list .mobile-merge-preview,.paper-card.is-list .mobile-merge-preview{flex-direction:row;align-items:center}
+.mobile-merge-preview .mobile-folder-mini>span{animation:folder-mini-arrive .23s cubic-bezier(.18,.8,.22,1) both}
+.mobile-folder-mini>span[data-incoming=true]{outline:2px dashed #6796c3;outline-offset:-2px;animation:folder-mini-arrive .23s ease both}
+.mobile-library-cell[data-hover=folder][data-armed=true]>.mobile-folder-tile{transform:scale(1.025);filter:none}
+.mobile-drop-label.integrated{position:absolute;bottom:7px;background:#edf4fc;color:#315f8c;box-shadow:none;border:0;font-weight:600}
+.mobile-library-dragging:has(.mobile-library-cell[data-hover=folder][data-armed=true]) .mobile-library-drag-ghost{opacity:.22;transition:opacity .18s}
+.mobile-library-dragging:has(.mobile-merge-preview) .mobile-library-drag-ghost{opacity:.12;transition:opacity .18s}
+.mobile-folder-preview-panel{animation:none}
+.mobile-folder-preview-backdrop{animation:folder-backdrop-in .25s ease both}
+.mobile-folder-preview-overlay[data-held=true] .mobile-folder-preview-backdrop{animation:none}
+.folder-card-status{position:absolute;left:8px;top:8px;z-index:8;background:#f0f7ffed;border:1px solid #afcae8;border-radius:8px;color:#275e94;padding:4px 7px;font-size:11px;pointer-events:none;box-shadow:0 2px 8px #25446b13}
+[data-folder-landing=preview]>.paper-card,[data-folder-landing=pending]>.paper-card,.paper-card[data-folder-landing=preview],.paper-card[data-folder-landing=pending]{opacity:.7;outline:1px dashed #85add3;outline-offset:-1px}
+.mobile-library-cell[data-folder-landing=preview]>.paper-card{opacity:.65!important;transform:none!important}
+[data-folder-landing=done]{animation:folder-landed .38s cubic-bezier(.18,.8,.22,1)}
+[data-folder-landing=done]>.folder-card-status{background:#eaf8f0;border-color:#b7dec8;color:#28704d}
+@keyframes folder-morph-in{from{opacity:.65;transform:scale(.94)}to{opacity:1;transform:none}}
+@keyframes folder-mini-arrive{from{opacity:0;transform:scale(.7)}to{opacity:1;transform:none}}
+@keyframes folder-backdrop-in{from{opacity:0}to{opacity:1}}
+@keyframes folder-landed{from{transform:scale(.96);filter:brightness(1.06)}to{transform:none;filter:none}}
+/* Only the currently hovered sidebar row gets a target highlight. */
+.folder-row[data-can-drop=true]:not([data-drop=true]){box-shadow:none}
+.folder-row[data-can-drop=true]:not([data-drop=true]):not([data-active=true]) .folder-icon{color:var(--faint)}
+.paper-card[data-merge-ready=true]{outline:none}
+@media(prefers-reduced-motion:reduce){.mobile-merge-preview,.mobile-folder-preview-backdrop,.mobile-folder-mini>span,[data-folder-landing=done]{animation:none!important;transition:none!important}}
+
+.mobile-folder-preview-panel[data-folder-preview=true]{transition:background .2s}
+.paper-card[data-folder-landing=preview]{opacity:.66!important}
+.paper-card[data-folder-landing=preview] .folder-card-status{opacity:1}
+.library-main[data-folder-preview=true] .workspace-library-heading p{color:#326393}
+
+/* When the live folder has received the drag preview, the floating full-size
+   drag image is no longer necessary. Returning outside restores it. */
+.mobile-library-dragging:has(.mobile-merge-preview) .mobile-library-drag-ghost,
+.mobile-library-dragging:has(.mobile-folder-preview-panel [data-folder-landing=preview]) .mobile-library-drag-ghost,
+.mobile-library-dragging:has(.mobile-library-cell[data-hover=folder][data-armed=true]) .mobile-library-drag-ghost{opacity:0!important;transition:opacity .14s ease}
+.mobile-library-cell[data-hover=merge][data-armed=true]>.paper-card,
+.mobile-library-cell[data-merge-landing=true]>.paper-card{visibility:hidden;transform:none!important;outline:0!important;box-shadow:none!important}
+.paper-card[data-merge-ready=true]>.paper-cover,.paper-card[data-merge-ready=true]>.paper-body,.paper-card[data-merge-ready=true]>.paper-actions{visibility:hidden}
+.paper-card[data-merge-ready=true]{background:transparent!important;border-color:transparent!important;box-shadow:none!important}
+.mobile-merge-preview{background:#f1f5fa!important}
+.mobile-drop-label.integrated{position:static;transform:none;display:inline;padding:0;background:none;font-size:11px;color:#2867a6}

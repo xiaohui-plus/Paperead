@@ -3,6 +3,9 @@ import { createPortal } from 'react-dom'
 import type { Folder, PaperRow } from '../lib/library'
 import { isMobileShell } from '../lib/mobile'
 import { readLocalMarkdown } from '../lib/offlineStore'
+import { DocumentCover } from './DocumentCover'
+import { MergeFolderPreview } from './MobileLibraryGrid'
+import './document-cover.css'
 import { isLocalLibraryDocument, isLocalMarkdown } from '../lib/localPdfState'
 import { IconBack, IconChevron, IconFolder, IconMore } from './icons'
 
@@ -19,6 +22,8 @@ interface Props {
   dragging?: boolean
   /** 拖动排序时，这张卡片要显示「插到它前面 / 后面」的落点线 */
   insertPosition?: 'before' | 'after' | null
+  mergeWith?: PaperRow | null
+  landing?: 'preview' | 'pending' | 'done'
   onDragStart?: (paper: PaperRow) => void
   onDragEnd?: () => void
   /** 可选的目标文件夹；传入后菜单里出现「移动到文件夹」 */
@@ -91,6 +96,8 @@ export function PaperCard({
   draggable = false,
   dragging = false,
   insertPosition = null,
+  mergeWith = null,
+  landing,
   onDragStart,
   onDragEnd,
   folders = [],
@@ -183,6 +190,8 @@ export function PaperCard({
       className={`paper-card ${view === 'list' ? 'is-list' : ''}`}
       data-paper-id={paper.id}
       data-insert={insertPosition ?? undefined}
+      data-merge-ready={mergeWith ? true : undefined}
+      data-folder-landing={landing}
       onClick={() => onOpen(paper.id)}
       tabIndex={0}
       aria-label={paper.title || paper.filename || '打开文献'}
@@ -213,19 +222,15 @@ export function PaperCard({
       onDragEnd={() => onDragEnd?.()}
     >
       <div className="paper-cover">
-        {paper.thumb_url ? (
-          <img src={paper.thumb_url} alt="" loading="lazy" />
-        ) : (
-          <div className="cover-fallback">{isLocalMarkdown(paper.id) ? 'MD' : 'PDF'}</div>
-        )}
+        <DocumentCover paper={paper} large={view==='grid'}/>
         {paper.status !== 'ready' && (failed || !hasPdf) && (
           <span className="paper-status" data-status={paper.status}>
             {STATUS_LABEL[paper.status] ?? paper.status}
           </span>
         )}
-        {paper.offline && (
+        {paper.offline && !isLocalLibraryDocument(paper.id) && (
           <span className="paper-local-badge">
-            {isLocalLibraryDocument(paper.id) ? '本机' : paper.local_source === 'storyreader' ? '导入' : '已下载'}
+            {paper.local_source === 'storyreader' ? '导入' : '已下载'}
           </span>
         )}
       </div>
@@ -378,6 +383,8 @@ export function PaperCard({
         </div>
       )}
       {busy && !hasPdf && <div className="paper-progress" />}
+      {landing && <span className="folder-card-status" role="status">{landing==='done'?'✓ 已移入':landing==='pending'?'正在移入…':'松手移入'}</span>}
+      {mergeWith && <MergeFolderPreview papers={[paper,mergeWith]}/>}
     </article>
   )
 }

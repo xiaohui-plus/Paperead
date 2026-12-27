@@ -2418,7 +2418,7 @@ export function ReaderView({ paperId, onBack, active = true, onTitle }: Props) {
     fullTranslating || translateStarting ? 'translating' : 'idle'
 
   const sampleImage = legacy.sample
-  const floatingPaperChrome = !isMobileShell()
+  const floatingPaperChrome = !narrowLayout
   const chromeLeft = !panelHidden && !(pdfMode && pdfExpanded) ? panelWidth + 6 : 0
   const chromeRight = comparingPdf && notesDockOpen && !narrowLayout
     ? 'clamp(180px, 14vw, 260px)' : '0px'
@@ -2428,7 +2428,7 @@ export function ReaderView({ paperId, onBack, active = true, onTitle }: Props) {
     translatedPdfReady && translationNotice.tone !== 'info'
 
   return (
-    <div className={'app' + (isMobileShell() ? ' mobile-reader-app' : '') + (floatingPaperChrome ? ' has-floating-paper-chrome' : '')}
+    <div className={'app' + (narrowLayout ? ' mobile-reader-app' : '') + (floatingPaperChrome ? ' has-floating-paper-chrome' : '')}
       style={{
         '--reader-chrome-left': chromeLeft + 'px',
         '--reader-chrome-right': chromeRight,

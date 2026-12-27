@@ -73,7 +73,6 @@ impl Sidecar {
             .stdin(Stdio::null())
             .stdout(Stdio::from(stdout))
             .stderr(Stdio::from(stderr));
-        // 反馈令牌在壳内解密后只经环境变量交给 sidecar，Python 侧不落明文。
         // Full package resources are independent of the user's library.
         // Use the same parent as the resolved sidecar executable.
         if let Some(resource_dir) = executable.parent().and_then(|dir| dir.parent()) {
@@ -82,9 +81,9 @@ impl Sidecar {
                 command.env("PAPEREAD_BUNDLED_DEPS", bundled);
             }
         }
-        if let Some(feedback_token) = super::feedback::builtin_token() {
-            command.env("PAPEREAD_FEEDBACK_TOKEN", feedback_token);
-        }
+        // Official submission is server-side only. Never inherit legacy embedded credentials.
+        command.env_remove("PAPEREAD_FEEDBACK_TOKEN");
+        command.env_remove("PAPEREAD_FEEDBACK_RELAY_TOKEN");
         if let Some((agent_port, agent_token)) = agent {
             command
                 .env("PAPEREAD_AGENT_PORT", agent_port.to_string())

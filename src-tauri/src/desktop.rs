@@ -7,8 +7,6 @@ mod agent_sidecar;
 mod api;
 #[path = "browser_ext.rs"]
 mod browser_ext;
-#[path = "feedback.rs"]
-mod feedback;
 #[path = "paths.rs"]
 mod paths;
 #[path = "sidecar.rs"]
@@ -64,7 +62,10 @@ pub fn run_desktop() {
             if let Some(path) = argv
                 .iter()
                 .skip(1)
-                .find(|arg| arg.to_ascii_lowercase().ends_with(".pdf"))
+                .find(|arg| {
+                    let lower = arg.to_ascii_lowercase();
+                    lower.ends_with(".pdf") || lower.ends_with(".docx")
+                })
             {
                 open_path(app.clone(), path.clone());
             }
@@ -404,7 +405,7 @@ fn spawn_sidecar(
 }
 
 fn setup_menu(app: &mut tauri::App) -> tauri::Result<()> {
-    let open = MenuItemBuilder::with_id("open", "打开 PDF...")
+    let open = MenuItemBuilder::with_id("open", "打开文章...")
         .accelerator("CmdOrCtrl+O")
         .build(app)?;
     let separator = PredefinedMenuItem::separator(app)?;
@@ -450,7 +451,7 @@ fn setup_menu(app: &mut tauri::App) -> tauri::Result<()> {
 fn pick_pdf(app: AppHandle) {
     app.dialog()
         .file()
-        .add_filter("PDF", &["pdf"])
+        .add_filter("PDF / Word", &["pdf", "docx"])
         .pick_file(move |file| {
             if let Some(path) = file.and_then(|file| file.into_path().ok()) {
                 open_path(app.clone(), path.to_string_lossy().to_string());
@@ -466,7 +467,7 @@ fn open_path(app: AppHandle, path: String) {
                 // 启动早期（双击 PDF 唤起第二实例）本地服务可能还没就绪。
                 app.dialog()
                     .message(&message)
-                    .title("导入 PDF")
+                    .title("导入文章")
                     .kind(MessageDialogKind::Info)
                     .show(|_| {});
                 return;
@@ -488,7 +489,7 @@ fn open_path(app: AppHandle, path: String) {
         Err(error) => {
             app.dialog()
                 .message(&error)
-                .title("导入 PDF 失败")
+                .title("导入文章失败")
                 .kind(MessageDialogKind::Error)
                 .show(|_| {});
         }

@@ -40,7 +40,7 @@ pptx_hidden = collect_submodules("pptx")
 docx_datas = collect_data_files("docx")
 docx_hidden = collect_submodules("docx")
 
-# 反馈令牌不再打进 sidecar：Rust 壳解密后经环境变量注入（见 src/feedback.rs），
+# 官方反馈令牌只属于独立官网中转服务，任何客户端构建都不得包含它。
 # Python 侧不保存明文。
 
 a = Analysis(

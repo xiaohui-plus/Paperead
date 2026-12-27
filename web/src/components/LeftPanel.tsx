@@ -5,7 +5,7 @@ import type { ModelKind } from '../lib/settings'
 import type { Annotation, AnnotationColor, ReadingHighlight } from '../lib/library'
 import { tourBus } from '../tour/tourBus'
 import { ChatPanel } from './ChatPanel'
-import { PaperAttachments } from './PaperAttachments'
+import { Network } from 'lucide-react'
 import { CommentsPanel } from './CommentsPanel'
 import { OutlinePanel } from './OutlinePanel'
 import { KeyPointsPanel } from './KeyPointsPanel'
@@ -17,7 +17,6 @@ import {
   IconBookOpenText,
   IconChat,
   IconComment,
-  IconFolder,
   IconImage,
   IconKey,
   IconList,
@@ -27,7 +26,6 @@ import {
 export type TabKey =
   | 'guide'
   | 'chat'
-  | 'files'
   | 'outline'
   | 'key'
   | 'comments'
@@ -77,9 +75,8 @@ export interface PanelProps {
 export const PANEL_TABS: { key: TabKey; label: string; icon: ReactNode }[] = [
   { key: 'chat', label: '提问', icon: <IconChat /> },
   { key: 'guide', label: '导读', icon: <IconBookOpen /> },
-  { key: 'files', label: '附件', icon: <IconFolder /> },
   { key: 'outline', label: '目录', icon: <IconList /> },
-  { key: 'lineage', label: '脉络', icon: <IconKey /> },
+  { key: 'lineage', label: '脉络', icon: <Network /> },
   { key: 'key', label: '阅读重点', icon: <IconKey /> },
   { key: 'comments', label: '批注', icon: <IconComment /> },
   { key: 'figures', label: '图表', icon: <IconImage /> },
@@ -136,10 +133,6 @@ export function PanelBody({
         quoteFocusAt={quoteFocus?.at ?? 0}
       />
     )
-  }
-
-  if (tab === 'files') {
-    return <PaperAttachments paperId={paperId} />
   }
 
   if (tab === 'comments') {

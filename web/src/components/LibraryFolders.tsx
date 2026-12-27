@@ -12,6 +12,7 @@ interface Props {
   loading: boolean
   error: string | null
   dragPaperId: string | null
+  canDropFolder: (id:string)=>boolean
   /** 正在拖拽的文献当前是否归属于某个文件夹（决定「未归档」行是否可接收） */
   dragPaperInFolder: boolean
   dragOverFolderId: string | null
@@ -19,7 +20,6 @@ interface Props {
   springOpenFolderId: string | null
   onSelect: (folderId: string | null) => void
   onCreate: (name: string) => Promise<boolean>
-  onCreateLocal?: (name:string)=>Promise<boolean>
   onRename: (folderId: string, name: string) => Promise<boolean>
   onDelete: (folder: Folder) => void
   onDragEnterFolder: (folderId: string) => void
@@ -40,12 +40,12 @@ export function LibraryFolders({
   loading,
   error,
   dragPaperId,
+  canDropFolder,
   dragPaperInFolder,
   dragOverFolderId,
   springOpenFolderId,
   onSelect,
   onCreate,
-  onCreateLocal,
   onRename,
   onDelete,
   onDragEnterFolder,
@@ -55,7 +55,6 @@ export function LibraryFolders({
   onSpringOpen,
 }: Props) {
   const [creating, setCreating] = useState(false)
-  const [creatingLocal,setCreatingLocal] = useState(false)
   const [draft, setDraft] = useState('')
   const [renamingId, setRenamingId] = useState<string | null>(null)
   const [renameDraft, setRenameDraft] = useState('')
@@ -137,8 +136,7 @@ export function LibraryFolders({
     [activeFolderId, clearArm, onSpringOpen],
   )
 
-  const beginCreate = (local=false) => {
-    setCreatingLocal(local)
+  const beginCreate = () => {
     setMenuId(null)
     setMenuPos(null)
     setCreating(true)
@@ -151,7 +149,7 @@ export function LibraryFolders({
       setCreating(false)
       return
     }
-    const ok = await (creatingLocal&&onCreateLocal?onCreateLocal(name):onCreate(name))
+    const ok = await onCreate(name)
     if (ok) {
       setCreating(false)
       setDraft('')
@@ -176,11 +174,11 @@ export function LibraryFolders({
   }
 
   const onRowDragOver = (event: DragEvent<HTMLDivElement>, folder: Folder) => {
-    if (!dragPaperId) return
+    if (!dragPaperId || !canDropFolder(folder.id)) return
     event.preventDefault()
     event.stopPropagation()
     event.dataTransfer.dropEffect = 'move'
-    if (dragOverFolderId !== folder.id) onDragEnterFolder(folder.id)
+    if (activeFolderId!==folder.id && dragOverFolderId !== folder.id) onDragEnterFolder(folder.id)
     armSpringOpen(folder)
   }
 
@@ -196,7 +194,7 @@ export function LibraryFolders({
     event.preventDefault()
     event.stopPropagation()
     clearArm()
-    onDropFolder(folder.id)
+    if(canDropFolder(folder.id))onDropFolder(folder.id)
   }
 
   const onAllDragOver = (event: DragEvent<HTMLDivElement>) => {
@@ -241,7 +239,6 @@ export function LibraryFolders({
         >
           <IconPlus />
         </button>
-        {onCreateLocal&&<button className="icon-btn" style={{width:'auto',padding:'0 3px',fontSize:'10px'}} title="新建本机文件夹（Markdown）" aria-label="新建本机文件夹" onClick={()=>beginCreate(true)} disabled={creating}>本机+</button>}
       </div>
 
       {creating && (
@@ -310,9 +307,9 @@ export function LibraryFolders({
                   tabIndex={0}
                   data-active={folder.id === activeFolderId}
                   data-empty={folder.paper_count === 0}
-                  data-can-drop={Boolean(dragPaperId)}
-                  data-drop={folder.id === dragOverFolderId}
-                  data-springing={armId === folder.id || folder.id === springOpenFolderId}
+                  data-can-drop={Boolean(dragPaperId&&canDropFolder(folder.id))}
+                  data-drop={folder.id === dragOverFolderId && folder.id!==springOpenFolderId}
+                  data-springing={armId === folder.id}
                   onClick={() => {
                     if (renamingId === folder.id) return
                     onSelect(folder.id)
@@ -352,12 +349,12 @@ export function LibraryFolders({
                       }}
                     />
                   ) : (
-                    <span className="folder-name">{folder.name}{folder.id.startsWith('localfolder-')&&<small title="仅保存在本机"> · 本机</small>}</span>
+                    <span className="folder-name">{folder.name}</span>
                   )}
 
                   {renamingId !== folder.id &&
                     dragPaperId &&
-                    dragOverFolderId === folder.id && (
+                    dragOverFolderId === folder.id && folder.id!==springOpenFolderId && (
                       <span className="folder-drop-label">松开移入</span>
                     )}
 

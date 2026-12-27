@@ -345,7 +345,7 @@ export function ExtensionInstaller({
         <PluginNotice tone="busy" title="正在检测电脑上的浏览器…" />
       ) : setup === null ? (
         <PluginNotice tone="warn" title="网页版无法读取本机浏览器">
-          请在桌面客户端里打开「设置 → 插件与连接」完成安装，下面仍是完整的手动步骤。
+          请在桌面客户端里打开「设置 → 同步与连接 → 浏览器插件」完成安装，下面仍是完整的手动步骤。
         </PluginNotice>
       ) : browsers.length === 0 ? (
         <div className="ext-empty">

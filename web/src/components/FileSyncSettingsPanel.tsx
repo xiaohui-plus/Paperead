@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react'
+import { ChevronDown } from 'lucide-react'
 import type { FileSyncTarget } from './FileSyncDialog'
 import zoteroIcon from '../assets/zotero.png'
 import scholareadIcon from '../assets/scholaread.png'
@@ -43,22 +44,28 @@ const TARGETS: Array<{
 
 export function FileSyncSettingsPanel({
   onOpen,
+  mobile = false,
 }: {
+  mobile?: boolean
   onOpen: (target: FileSyncTarget) => void
 }) {
+  const targets = TARGETS.map(item => mobile && item.id === 'phone' ? {
+    ...item, name: '从电脑导入', badge: '电脑 → 本机',
+    description: '导入电脑生成的 .paperead 同步包，文献可离线阅读；手机笔记与进度暂不回传电脑。',
+    action: '导入或连接电脑',
+  } : item)
   return (
     <div className="modal-body file-sync-settings">
       <section className="model-section">
         <div className="section-head">
-          <h3>文件同步</h3>
-          <span>Zotero、学术阅读与手机统一入口</span>
+          <h3>文献同步</h3>
+          <span>选择同步目标 · 先预览，再操作</span>
         </div>
         <p className="model-empty">
-          点开任意目标，会打开一个同步窗口：先查看目标里有哪些论文，再勾选拉取，
-          或在支持的方向上推送本地论文。同步只在本机与你选择的软件之间进行。
+          选择目标，查看可同步的文献后再决定导入或推送。不同服务支持的方向和数据范围不同。
         </p>
         <div className="file-sync-target-grid">
-          {TARGETS.map((item) => (
+          {targets.map((item) => (
             <article className="file-sync-target" key={item.id}>
               <div className="file-sync-target-head">
                 <span className="file-sync-target-icon">{item.icon}</span>
@@ -80,17 +87,15 @@ export function FileSyncSettingsPanel({
         </div>
       </section>
 
-      <section className="model-section">
-        <div className="section-head">
-          <h3>同步范围与限制</h3>
-        </div>
-        <ul className="file-sync-limits">
+      <details className="model-section settings-disclosure">
+        <summary><span><b>同步范围与限制</b><small>了解同步方向、覆盖和读取限制</small></span><ChevronDown size={18} strokeWidth={1.7} /></summary>
+        <ul className="file-sync-limits settings-disclosure-content">
           <li>Zotero：按条目选择拉取；推送会执行双向同步，把本地新增论文和分类推到 Zotero 云端。</li>
           <li>学术阅读：按论文选择拉取；写回阅读进度是整批执行，学术阅读运行中只能拉取，写回前会自动备份。</li>
           <li>手机：电脑 → 手机单向同步；手机上的笔记和阅读进度不会回传电脑。</li>
           <li>同名论文在目标端会覆盖旧副本；同步不会删除另一端的论文。</li>
         </ul>
-      </section>
+      </details>
     </div>
   )
 }

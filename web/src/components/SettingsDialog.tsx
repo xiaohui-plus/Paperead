@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import './settings-mobile.css'
+import { BookOpenText, Cpu, Database, FileSearch, FolderSync, LayoutTemplate, LifeBuoy, ChevronDown, type LucideIcon } from 'lucide-react'
 import {
   BUNDLED_VERSION,
   canInstallInApp,
@@ -67,17 +68,9 @@ import { tourBus } from '../tour/tourBus'
 import type { ViewMode } from '../types'
 import {
   IconBack,
-  IconBook,
   IconCheck,
   IconChevron,
-  IconFeedback,
-  IconLayoutTemplate,
-  IconPlug,
   IconPlus,
-  IconRefresh,
-  IconReward,
-  IconSearch,
-  IconSettings,
 
 } from './icons'
 import {
@@ -113,25 +106,47 @@ interface Props {
   initialKind?: ModelKind
 }
 
-type SettingsTab = 'models' | 'reading' | 'scholar' | 'review' | 'sync' | 'plugins' | 'general' | 'feedback' | 'reward'
+type SettingsTab = 'models' | 'reading' | 'scholar' | 'sync' | 'storage' | 'review' | 'about'
+type ConnectionSection = 'files' | 'connection'
+type AboutSection = 'version' | 'feedback' | 'support'
 
-const SETTINGS_SECTIONS = [
-  { title: '阅读与研究', entries: [
-    { id: 'models', label: '配置模型', subtitle: '回答模型、识图模型与密钥', icon: IconSettings, tone: 'blue' },
-    { id: 'reading', label: '阅读界面', subtitle: '译文语言、字体、字号与阅读重点', icon: IconBook, tone: 'teal' },
-    { id: 'scholar', label: '文献检索', subtitle: '检索数据源与 API Key', icon: IconSearch, tone: 'purple' },
+interface SettingsEntry {
+  id: SettingsTab
+  label: string
+  subtitle: string
+  mobileSubtitle?: string
+  icon: LucideIcon
+  tone: string
+  desktopOnly?: boolean
+  hint: string
+}
+const SETTINGS_SECTIONS: Array<{ title: string; entries: SettingsEntry[] }> = [
+  { title: '阅读体验', entries: [
+    { id: 'models', label: 'AI 模型', subtitle: '回答模型、识图模型、API Key', icon: Cpu, tone: 'blue', hint: '选择用于问答、翻译和图片识别的 AI 模型。密钥保存在本机，可分别配置和测试。' },
+    { id: 'reading', label: '阅读与翻译', subtitle: '默认视图、翻译、字体字号、阅读重点', icon: BookOpenText, tone: 'teal', hint: '设置打开论文时的阅读方式、翻译语言与排版，并管理自动标记阅读重点。' },
   ] },
-  { title: '资料与工具', entries: [
-    { id: 'sync', label: '文件同步', subtitle: 'Zotero、学术阅读与手机', icon: IconRefresh, tone: 'blue' },
-    { id: 'plugins', label: '插件与连接', subtitle: '浏览器扩展与配对', icon: IconPlug, tone: 'teal', desktopOnly: true },
-    { id: 'review', label: '模板', subtitle: '论文写作与汇报版式', icon: IconLayoutTemplate, tone: 'purple', desktopOnly: true },
+  { title: '文献管理', entries: [
+    { id: 'scholar', label: '检索数据源', subtitle: 'Semantic Scholar、CORE 与检索密钥', icon: FileSearch, tone: 'purple', hint: '管理文献检索服务。免密钥来源仍可直接使用；所填的密钥只用于相关检索服务。' },
+    { id: 'sync', label: '同步与连接', subtitle: 'Zotero、学术阅读、手机同步、浏览器插件', mobileSubtitle: 'Zotero、学术阅读、离线同步包、服务器连接', icon: FolderSync, tone: 'blue', hint: '在其他软件和设备之间导入或同步文献。每个入口会说明支持的方向与内容。' },
+    { id: 'storage', label: '存储与数据', subtitle: '文献库位置、运行依赖', mobileSubtitle: '本机离线文献与存储空间', icon: Database, tone: 'slate', hint: '管理文献数据的保存位置与本机空间。运行依赖收进高级设置。' },
   ] },
   { title: '应用', entries: [
-    { id: 'general', label: '常规设置', subtitle: '版本更新、存储与运行环境', icon: IconSettings, tone: 'slate' },
-    { id: 'feedback', label: '问题反馈', subtitle: '报告问题或提出建议', icon: IconFeedback, tone: 'orange' },
-    { id: 'reward', label: '打赏支持', subtitle: '自愿支持 Paperead', icon: IconReward, tone: 'rose' },
+    { id: 'review', label: '写作与导出', subtitle: '论文、综述与 PPT 模板', icon: LayoutTemplate, tone: 'purple', desktopOnly: true, hint: '设置论文、综述章节骨架及 PPT 汇报版式，供后续写作与导出使用。' },
+    { id: 'about', label: '关于与支持', subtitle: '版本更新、问题反馈、支持开发者', icon: LifeBuoy, tone: 'orange', hint: '查看 Paperead 版本与更新，提交问题反馈，或自愿支持开源项目。' },
   ] },
-] satisfies Array<{ title: string; entries: Array<{ id: SettingsTab; label: string; subtitle: string; icon: typeof IconSettings; tone: string; desktopOnly?: boolean }> }>
+]
+const SETTINGS_ENTRIES = SETTINGS_SECTIONS.flatMap(section => section.entries)
+
+function SettingsSubnav<T extends string>({ label, value, options, onChange }: {
+  label: string; value: T; options: Array<{ id: T; label: string }>; onChange: (value: T) => void
+}) {
+  return <div className="settings-subnav" role="group" aria-label={label}>
+    {options.map(option => <button key={option.id} type="button" data-settings-section={option.id}
+      aria-pressed={value === option.id} data-active={value === option.id} onClick={() => onChange(option.id)}>
+      {option.label}
+    </button>)}
+  </div>
+}
 
 const SETTINGS_COMPACT_QUERY = '(max-width: 760px), (max-width: 1000px) and (orientation: landscape) and (pointer: coarse) and (max-height: 540px)'
 const SETTINGS_TABLET_QUERY = '(max-width: 1100px)'
@@ -326,6 +341,8 @@ export function SettingsDialog({
   const [settings, setSettings] = useState<ModelSettings>(loadModelSettings)
   const [kind, setKind] = useState<ModelKind>(initialKind)
   const [tab, setTab] = useState<SettingsTab>('models')
+  const [connectionSection, setConnectionSection] = useState<ConnectionSection>('files')
+  const [aboutSection, setAboutSection] = useState<AboutSection>('version')
   const [editor, setEditor] = useState<EditorState | null>(null)
   const [saving, setSaving] = useState(false)
   const [test, setTest] = useState<TestState>({ kind: 'idle' })
@@ -360,7 +377,7 @@ export function SettingsDialog({
 
   // 安卓端不显示论文模板入口，误入时回到配置模型
   useEffect(() => {
-    if (mobile && (tab === 'review' || tab === 'plugins')) {
+    if (mobile && tab === 'review') {
       setTab('models')
     }
   }, [mobile, tab])
@@ -431,7 +448,7 @@ export function SettingsDialog({
       el.scrollTo({ top: restore ? listScrollTop.current : 0 })
     }
     previousEditor.current = Boolean(editor)
-  }, [open, tab, kind, editor?.mode, editor?.id, compact, compactDetail])
+  }, [open, tab, kind, editor?.mode, editor?.id, compact, compactDetail, connectionSection, aboutSection])
 
   useEffect(() => {
     if (!open || !compact) return
@@ -451,6 +468,8 @@ export function SettingsDialog({
     setSettings(loadModelSettings())
     setKind(initialKind)
     setTab('models')
+    setConnectionSection('files')
+    setAboutSection('version')
     setCompactDetail(Boolean(requestedKind))
     setSyncTarget(null)
     indexScrollTop.current = 0
@@ -568,6 +587,8 @@ export function SettingsDialog({
     indexScrollTop.current = indexScrollRef.current?.scrollTop ?? indexScrollTop.current
     listScrollTop.current = 0
     setTab(next)
+    setConnectionSection('files')
+    setAboutSection('version')
     setCompactDetail(true)
     setEditor(null)
     setTest({ kind: 'idle' })
@@ -923,42 +944,9 @@ export function SettingsDialog({
     }
   }
 
-  const pageTitle =
-    tab === 'models'
-      ? '配置模型与密钥'
-      : tab === 'reading'
-        ? '阅读界面'
-        : tab === 'scholar'
-          ? '文献检索'
-          : tab === 'review'
-            ? '模板'
-            : tab === 'sync'
-              ? '文件同步'
-              : tab === 'plugins'
-                ? '插件与连接'
-                : tab === 'feedback'
-                  ? '问题反馈'
-                  : tab === 'reward'
-                    ? '打赏支持'
-                    : '常规设置'
-  const pageHint =
-    tab === 'models'
-      ? '回答模型负责问答与翻译，识图模型负责论文里的图片识别；两者可以分开配置，修改会自动保存在本机。'
-      : tab === 'reading'
-        ? '调整目标译文语种、自动翻译、正文字体、原文/译文字号与默认视图；改动会立即作用到当前打开的论文。'
-        : tab === 'scholar'
-          ? '配置 Semantic Scholar 和 CORE 的检索密钥。留空保留已保存的密钥。'
-          : tab === 'review'
-            ? '论文模板决定章节骨架与写作约束；PPT 模板决定汇报幻灯片的版式与配色，做 PPT 时默认套用这里选中的模板。模板不会上传文献或密钥。'
-            : tab === 'sync'
-              ? 'Zotero、学术阅读与手机的文件同步都收在这里；打开同步窗口后可以先查看目标里的论文，再选择拉取或推送。'
-              : tab === 'plugins'
-                ? '浏览器插件把网页上的论文和 PDF 送进本地文献库；配对码一次性有效，可随时撤销已连接的插件。'
-                : tab === 'feedback'
-                  ? '遇到问题或有建议可以直接提交；截图支持 Ctrl+V 粘贴，内容会同步到 Gitee Issue。'
-                  : tab === 'reward'
-                    ? '给仓库一颗星，或扫码送一朵小花、请作者喝杯咖啡；所有支持都出于自愿，不影响任何功能。'
-                    : '应用更新、离线库、服务器连接与写作工具等设置都收在这里。'
+  const pageEntry = SETTINGS_ENTRIES.find(entry => entry.id === tab) ?? SETTINGS_ENTRIES[0]
+  const pageTitle = pageEntry.label
+  const pageHint = tab === 'storage' && mobile ? '查看本机保存的离线文献与空间占用，管理已下载的副本。' : pageEntry.hint
 
   return (
     <div
@@ -983,17 +971,17 @@ export function SettingsDialog({
             <div className="settings-index-scroll" ref={indexScrollRef}>
               <div className="settings-index-content">
                 {SETTINGS_SECTIONS.map(section => {
-                  const rows = section.entries.filter(entry => !mobile || !('desktopOnly' in entry && entry.desktopOnly))
+                  const rows = section.entries.filter(entry => !mobile || !entry.desktopOnly)
                   if (!rows.length) return null
                   return <section className="settings-index-section" key={section.title}>
                     <h2>{section.title}</h2>
                     <div className="settings-index-group">
                       {rows.map(entry => <button type="button" className="settings-index-row"
                         key={entry.id} data-category={entry.id} onClick={() => openCategory(entry.id)}>
-                        <span className="settings-index-icon" data-tone={entry.tone}><entry.icon /></span>
+                        <span className="settings-index-icon" data-tone={entry.tone}><entry.icon size={20} strokeWidth={1.8} aria-hidden="true" /></span>
                         <span className="settings-index-copy">
                           <b>{entry.label}</b>
-                          <small>{entry.id === 'general' && mobile ? '版本更新、服务器连接与离线库' : entry.subtitle}</small>
+                          <small>{mobile && entry.mobileSubtitle ? entry.mobileSubtitle : entry.subtitle}</small>
                         </span>
                         <span className="settings-index-chevron" aria-hidden="true"><IconChevron /></span>
                       </button>)}
@@ -1017,84 +1005,21 @@ export function SettingsDialog({
             </button>
             <span className="brand-name">设置</span>
           </div>
-          <nav className="library-nav" aria-label="设置分类">
-            <button
-              className="library-nav-item"
-              data-active={tab === 'models'}
-              onClick={() => setTab('models')}
-            >
-              <IconSettings />
-              <span>配置模型</span>
-            </button>
-            <button
-              className="library-nav-item"
-              data-active={tab === 'reading'}
-              onClick={() => setTab('reading')}
-            >
-              <IconBook />
-              <span>阅读界面</span>
-            </button>
-            <button
-              className="library-nav-item"
-              data-active={tab === 'scholar'}
-              onClick={() => setTab('scholar')}
-            >
-              <IconSearch />
-              <span>文献检索</span>
-            </button>
-            <button
-              className="library-nav-item"
-              data-active={tab === 'sync'}
-              onClick={() => setTab('sync')}
-            >
-              <IconRefresh />
-              <span>文件同步</span>
-            </button>
-            {!mobile && (
-              <button
-                className="library-nav-item"
-                data-active={tab === 'plugins'}
-                onClick={() => setTab('plugins')}
-              >
-                <IconPlug />
-                <span>插件与连接</span>
-              </button>
-            )}
-            {!mobile && (
-              <button
-                className="library-nav-item"
-                data-active={tab === 'review'}
-                onClick={() => setTab('review')}
-              >
-                <IconLayoutTemplate />
-                <span>模板</span>
-              </button>
-            )}
-            <button
-              className="library-nav-item"
-              data-active={tab === 'general'}
-              onClick={() => setTab('general')}
-            >
-              <IconRefresh />
-              <span>常规设置</span>
-
-            </button>
-            <button
-              className="library-nav-item"
-              data-active={tab === 'feedback'}
-              onClick={() => setTab('feedback')}
-            >
-              <IconFeedback />
-              <span>问题反馈</span>
-            </button>
-            <button
-              className="library-nav-item"
-              data-active={tab === 'reward'}
-              onClick={() => setTab('reward')}
-            >
-              <IconReward />
-              <span>打赏</span>
-            </button>
+          <nav className="library-nav settings-grouped-nav" aria-label="设置分类">
+            {SETTINGS_SECTIONS.map(section => {
+              const rows = section.entries.filter(entry => !mobile || !entry.desktopOnly)
+              if (!rows.length) return null
+              return <div className="settings-nav-group" key={section.title}>
+                <h2>{section.title}</h2>
+                {rows.map(entry => <button key={entry.id} className="library-nav-item" data-category={entry.id}
+                  data-active={tab === entry.id} aria-current={tab === entry.id ? 'page' : undefined}
+                  title={mobile && entry.mobileSubtitle ? entry.mobileSubtitle : entry.subtitle}
+                  onClick={() => openCategory(entry.id)}>
+                  <entry.icon size={18} strokeWidth={1.8} aria-hidden="true" />
+                  <span>{entry.label}</span>
+                </button>)}
+              </div>
+            })}
           </nav>
           <div className="settings-sidebar-foot">
             <span className="settings-nav-version">
@@ -1329,11 +1254,82 @@ export function SettingsDialog({
                 {test.kind !== 'idle' && <TestBox test={test} />}
               </div>
 
-              <section className="model-section" data-model-section="presets">
+              <section className="model-section" data-model-section="saved">
                 <div className="section-head">
-                  <h3>推荐服务商</h3>
-                  <span>先选服务商和模型，再点「使用」粘贴 API Key</span>
+                  <h3>我的模型</h3>
+                  <button className="btn small" onClick={openCustom}>
+                    <IconPlus /> 自定义模型
+                  </button>
                 </div>
+                {list.length === 0 ? (
+                  <p className="model-empty">
+                    还没有添加{KIND_LABEL[kind]}。添加后可以在对话框里随时切换。
+                  </p>
+                ) : (
+                  <div className="model-list">
+                    {list.map((model) => {
+                      const active = settings.active[kind]
+                        ? settings.active[kind] === model.id
+                        : current?.id === model.id
+                      return (
+                        <div
+                          className="model-row"
+                          key={model.id}
+                          data-active={active}
+                        >
+                          <button
+                            className="model-pick"
+                            onClick={() => selectModel(model)}
+                            title={isModelReady(model) ? '设为当前模型' : '补全 API Key'}
+                          >
+                            <span className="model-dot" />
+                            <span className="model-info">
+                              <b>
+                                {model.label}
+                                {model.linkedFrom === 'answer' && (
+                                  <em className="model-synced">随回答模型同步</em>
+                                )}
+                                {!isModelReady(model) && (
+                                  <em className="model-bad">缺 Key</em>
+                                )}
+                              </b>
+                              <span>
+                                {providerName(model)} · <code>{model.model}</code>
+                                {' · '}{keyStatus(model, mobile)}
+                              </span>
+                            </span>
+                          </button>
+                          <div className="model-row-actions">
+                            {model.keyUrl && (
+                              <a
+                                className="icon-link"
+                                href={model.keyUrl}
+                                target="_blank"
+                                rel="noreferrer"
+                                title="获取 API Key"
+                              >
+                                ↗
+                              </a>
+                            )}
+                            <button className="link-btn" onClick={() => openEdit(model)}>
+                              编辑
+                            </button>
+                            <button
+                              className="link-btn danger"
+                              onClick={() => removeModel(model)}
+                            >
+                              删除
+                            </button>
+                          </div>
+                        </div>
+                      )
+                    })}
+                  </div>
+                )}
+              </section>
+
+              <details className="model-section settings-disclosure settings-provider-list" data-model-section="presets" open={list.length === 0}>
+                <summary><span><b>推荐服务商</b><small>选择服务商和模型，添加 API Key</small></span><ChevronDown size={18} strokeWidth={1.7} /></summary>
                 <div className="preset-grid">
                   {presets.map((preset) => {
                     const saved = savedForProvider(preset)
@@ -1410,81 +1406,7 @@ export function SettingsDialog({
                     )
                   })}
                 </div>
-              </section>
-
-              <section className="model-section" data-model-section="saved">
-                <div className="section-head">
-                  <h3>我的模型</h3>
-                  <button className="btn small" onClick={openCustom}>
-                    <IconPlus /> 自定义模型
-                  </button>
-                </div>
-                {list.length === 0 ? (
-                  <p className="model-empty">
-                    还没有添加{KIND_LABEL[kind]}。添加后可以在对话框里随时切换。
-                  </p>
-                ) : (
-                  <div className="model-list">
-                    {list.map((model) => {
-                      const active = settings.active[kind]
-                        ? settings.active[kind] === model.id
-                        : current?.id === model.id
-                      return (
-                        <div
-                          className="model-row"
-                          key={model.id}
-                          data-active={active}
-                        >
-                          <button
-                            className="model-pick"
-                            onClick={() => selectModel(model)}
-                            title={isModelReady(model) ? '设为当前模型' : '补全 API Key'}
-                          >
-                            <span className="model-dot" />
-                            <span className="model-info">
-                              <b>
-                                {model.label}
-                                {model.linkedFrom === 'answer' && (
-                                  <em className="model-synced">随回答模型同步</em>
-                                )}
-                                {!isModelReady(model) && (
-                                  <em className="model-bad">缺 Key</em>
-                                )}
-                              </b>
-                              <span>
-                                {providerName(model)} · <code>{model.model}</code>
-                                {' · '}{keyStatus(model, mobile)}
-                              </span>
-                            </span>
-                          </button>
-                          <div className="model-row-actions">
-                            {model.keyUrl && (
-                              <a
-                                className="icon-link"
-                                href={model.keyUrl}
-                                target="_blank"
-                                rel="noreferrer"
-                                title="获取 API Key"
-                              >
-                                ↗
-                              </a>
-                            )}
-                            <button className="link-btn" onClick={() => openEdit(model)}>
-                              编辑
-                            </button>
-                            <button
-                              className="link-btn danger"
-                              onClick={() => removeModel(model)}
-                            >
-                              删除
-                            </button>
-                          </div>
-                        </div>
-                      )
-                    })}
-                  </div>
-                )}
-              </section>
+              </details>
             </>
           )}
         </div>
@@ -1513,16 +1435,27 @@ export function SettingsDialog({
     ) : tab === 'review' ? (
       <ReviewTemplatePanel />
     ) : tab === 'sync' ? (
-      <FileSyncSettingsPanel onOpen={setSyncTarget} />
-    ) : tab === 'plugins' ? (
-      <PluginSettingsPanel />
-    ) : tab === 'feedback' ? (
-      <FeedbackPanel />
-    ) : tab === 'reward' ? (
-      <RewardPanel />
+      <>
+        <SettingsSubnav<ConnectionSection> label="同步与连接方式" value={connectionSection} onChange={setConnectionSection}
+          options={[{ id: 'files', label: '文献同步' }, { id: 'connection', label: mobile ? '服务器连接' : '浏览器插件' }]} />
+        {connectionSection === 'files' ? <FileSyncSettingsPanel onOpen={setSyncTarget} mobile={mobile} /> :
+          mobile ? <MobileServerPanel /> : <PluginSettingsPanel />}
+      </>
+    ) : tab === 'storage' ? (
+      <div className="modal-body settings-general settings-storage" ref={bodyRef}>
+        {mobile ? <div className="general-section"><OfflineLibraryPanel /></div> :
+          <>
+            <div className="general-section"><StoragePathPanel /></div>
+            <AdvancedRuntime />
+          </>}
+      </div>
     ) : (
-      <div className="modal-body settings-general" ref={bodyRef}>
-        <div className="general-section">
+      <>
+        <SettingsSubnav<AboutSection> label="关于与支持" value={aboutSection} onChange={setAboutSection}
+          options={[{ id: 'version', label: '版本更新' }, { id: 'feedback', label: '问题反馈' }, { id: 'support', label: '支持开发者' }]} />
+        {aboutSection === 'feedback' ? <FeedbackPanel /> : aboutSection === 'support' ? <RewardPanel /> :
+        <div className="modal-body settings-general settings-about" ref={bodyRef}>
+          <div className="general-section">
           <div className="modal-body update-panel">
             <section className="update-current">
               <div className="update-current-info">
@@ -1674,26 +1607,8 @@ export function SettingsDialog({
         </div>
 
 
-        {mobile ? (
-          <>
-            <div className="general-section">
-              <MobileServerPanel />
-            </div>
-            <div className="general-section">
-              <OfflineLibraryPanel />
-            </div>
-          </>
-        ) : (
-          <>
-            <div className="general-section">
-              <StoragePathPanel />
-            </div>
-            <div className="general-section">
-              <ToolchainPanel />
-            </div>
-          </>
-        )}
-      </div>
+        </div>}
+      </>
     )}
         </main>
         </>}
@@ -2000,7 +1915,42 @@ function ReadingPanel() {
       <section className="reading-card">
         <header className="reading-card-head">
           <div>
-            <h3>译文语言</h3>
+            <h3>默认阅读方式</h3>
+            <p>新打开一篇论文时默认显示的阅读模式。</p>
+          </div>
+        </header>
+        <div className="reading-row">
+          <div className="reading-row-label">
+            <b>打开论文时</b>
+            <span>没有译文的论文会自动按原文显示。</span>
+          </div>
+          <div className="reading-segment" role="radiogroup" aria-label="默认阅读模式">
+            {READING_MODES.map((option) => (
+              <button
+                key={option.value}
+                type="button"
+                role="radio"
+                aria-checked={mode === option.value}
+                data-active={mode === option.value}
+                onClick={() => {
+                  setMode(option.value)
+                  saveDefaultReadingMode(option.value)
+                }}
+              >
+                {option.label}
+              </button>
+            ))}
+          </div>
+        </div>
+        <p className="reading-note">
+          阅读页顶栏仍可随时切换，这里只决定初始状态。
+        </p>
+      </section>
+
+      <section className="reading-card">
+        <header className="reading-card-head">
+          <div>
+            <h3>翻译设置</h3>
             <p>外文论文翻译成这里选择的语言；原文与目标译文语种一致时不会自动翻译。</p>
           </div>
           <span className="reading-badge">即时生效</span>
@@ -2060,8 +2010,8 @@ function ReadingPanel() {
       <section className="reading-card">
         <header className="reading-card-head">
           <div>
-            <h3>正文字体</h3>
-            <p>只作用于重排正文与译文；原版 PDF 的字体由文件本身决定。</p>
+            <h3>字体与字号</h3>
+            <p>调整重排阅读中的原文与译文排版；原版 PDF 不改变。</p>
           </div>
           <span className="reading-badge">即时生效</span>
         </header>
@@ -2103,36 +2053,6 @@ function ReadingPanel() {
             ))}
           </select>
         </div>
-        <div className="reading-preview">
-          <span className="reading-preview-label">
-            字体预览 · {sample.sourceLabel} / {sample.targetLabel}
-          </span>
-          <span
-            className="reading-preview-en"
-            style={{ fontFamily: readerFontStack(readerFonts.source) }}
-          >
-            {sample.source}
-          </span>
-          <span
-            className="reading-preview-zh"
-            style={{ fontFamily: readerFontStack(readerFonts.target) }}
-          >
-            {sample.target}
-          </span>
-        </div>
-        <p className="reading-note">
-          默认 Georgia（英文报刊）负责英文与数字，中文使用宋体；另提供 Times New Roman + 宋体组合。原版 PDF 字体由文件本身决定。
-        </p>
-      </section>
-
-      <section className="reading-card">
-        <header className="reading-card-head">
-          <div>
-            <h3>正文字号</h3>
-            <p>原文和译文分别缩放；顶栏的「+ / −」会在此基础上继续缩放整页。</p>
-          </div>
-          <span className="reading-badge">即时生效</span>
-        </header>
         <FontSizeStepper
           title="原文字号"
           hint="影响双栏对照里的原文段落。"
@@ -2147,62 +2067,28 @@ function ReadingPanel() {
         />
         <div className="reading-preview">
           <span className="reading-preview-label">
-            字号预览 · {sample.sourceLabel} / {sample.targetLabel}
+            排版预览 · {sample.sourceLabel} / {sample.targetLabel}
           </span>
           <span
             className="reading-preview-en"
-            style={{ fontSize: `${15 * fonts.en}px` }}
+            style={{ fontFamily: readerFontStack(readerFonts.source), fontSize: `${15 * fonts.en}px` }}
           >
             {sample.source}
           </span>
           <span
             className="reading-preview-zh"
-            style={{ fontSize: `${15 * fonts.zh}px` }}
+            style={{ fontFamily: readerFontStack(readerFonts.target), fontSize: `${15 * fonts.zh}px` }}
           >
             {sample.target}
           </span>
         </div>
+        <p className="reading-note">默认 Georgia + 宋体；可分别调整原文和译文字体、字号。原版 PDF 字体由文件本身决定。</p>
       </section>
 
       <section className="reading-card">
         <header className="reading-card-head">
           <div>
-            <h3>默认视图</h3>
-            <p>新打开一篇论文时默认显示的阅读模式。</p>
-          </div>
-        </header>
-        <div className="reading-row">
-          <div className="reading-row-label">
-            <b>打开论文时</b>
-            <span>没有译文的论文会自动按原文显示。</span>
-          </div>
-          <div className="reading-segment" role="radiogroup" aria-label="默认阅读模式">
-            {READING_MODES.map((option) => (
-              <button
-                key={option.value}
-                type="button"
-                role="radio"
-                aria-checked={mode === option.value}
-                data-active={mode === option.value}
-                onClick={() => {
-                  setMode(option.value)
-                  saveDefaultReadingMode(option.value)
-                }}
-              >
-                {option.label}
-              </button>
-            ))}
-          </div>
-        </div>
-        <p className="reading-note">
-          阅读页顶栏仍可随时切换，这里只决定初始状态。
-        </p>
-      </section>
-
-      <section className="reading-card">
-        <header className="reading-card-head">
-          <div>
-            <h3>阅读重点</h3>
+            <h3>智能阅读</h3>
             <p>自动识别每一页里的研究目标、研究方法和主要结论。</p>
           </div>
         </header>
@@ -2233,6 +2119,15 @@ function ReadingPanel() {
       </section>
     </div>
   )
+}
+
+function AdvancedRuntime() {
+  const [mounted, setMounted] = useState(false)
+  return <details className="settings-disclosure settings-advanced" data-settings-advanced
+    onToggle={event => { if (event.currentTarget.open) setMounted(true) }}>
+    <summary><span><b>高级设置：运行依赖</b><small>翻译、公式与写作导出工具的检测和管理</small></span><ChevronDown size={18} strokeWidth={1.7} /></summary>
+    {mounted && <div className="settings-disclosure-content"><ToolchainPanel /></div>}
+  </details>
 }
 
 /** 设置 → 离线库：查看占用、删除本机副本。 */

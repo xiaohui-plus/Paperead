@@ -60,7 +60,7 @@ from starlette.background import BackgroundTask
 from paperead import __version__
 from paperead import llm as llm_mod
 from paperead.env import env, resolve_model_key
-from server import model_settings
+from server import model_settings, docx_import
 from paperead.formula import (
     read_cached_latex,
     recognize_equations,
@@ -1425,6 +1425,65 @@ async def list_papers() -> dict:
     return {"papers": papers, "mock": MOCK}
 
 
+async def _import_library_document(
+    name: str, data: bytes, folder_id: str | None, cfg: LLMConfig | None,
+) -> dict:
+    suffix = Path(name).suffix.lower()
+    meta = {"folder_id": folder_id} if folder_id else {}
+    if suffix == ".docx":
+        digest = hashlib.sha256(data).hexdigest()
+        def find_docx():
+            return next((row for row in store.list()
+                         if row.get("docx_sha256") == digest
+                         and (row.get("folder_id") or None) == (folder_id or None)), None)
+        existing = find_docx()
+        if existing is None:
+            data = await asyncio.to_thread(docx_import.convert_docx, data)
+            # Another upload may have finished while the converter was running.
+            existing = find_docx()
+        meta["docx_sha256"] = digest
+        name = Path(name.replace(chr(92), "/")).stem + ".pdf"
+    elif suffix == ".pdf":
+        if len(data) < 1024:
+            raise docx_import.DocxImportError("文件太小，可能不是有效 PDF")
+        existing = None
+    else:
+        raise docx_import.DocxImportError("仅支持 PDF / DOCX")
+    existing = existing or store.find_by_pdf_hash(data, folder_id=folder_id)
+    if existing is not None:
+        if existing.get("status") != "ready":
+            asyncio.create_task(_parse_task(existing["id"], cfg))
+        return _public(existing)
+    row = store.add(name, data, meta)
+    asyncio.create_task(_parse_task(row["id"], cfg))
+    return _public(row)
+
+
+async def _read_import_file(file: UploadFile) -> bytes:
+    if Path(file.filename or "").suffix.lower() == ".docx":
+        data = await file.read(docx_import.MAX_DOCX_BYTES + 1)
+        if len(data) > docx_import.MAX_DOCX_BYTES:
+            raise docx_import.DocxImportError("DOCX 文件超过 50 MB")
+        return data
+    return await file.read()
+
+
+@app.post("/api/papers/convert-docx")
+async def convert_library_docx(file: UploadFile = File(...)) -> Response:
+    """Convert on the connected computer, then return PDF without adding a library row."""
+    if Path(file.filename or "").suffix.lower() != ".docx":
+        raise HTTPException(status_code=400, detail="仅支持 DOCX")
+    try:
+        data = await _read_import_file(file)
+        pdf = await asyncio.to_thread(docx_import.convert_docx, data)
+    except docx_import.DocxImportError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+    finally:
+        await file.close()
+    return Response(content=pdf, media_type="application/pdf",
+                    headers={"Cache-Control": "no-store"})
+
+
 @app.post("/api/papers/upload")
 async def upload_papers(
     files: list[UploadFile] = File(...),
@@ -1433,37 +1492,24 @@ async def upload_papers(
 ) -> dict:
     if folder_id and store.get_folder(folder_id) is None:
         raise HTTPException(status_code=404, detail="文件夹不存在")
-
     cfg: LLMConfig | None = None
     if vision_config:
         try:
             cfg = _to_llm_config(LLMConfigIn.model_validate_json(vision_config))
         except Exception:
-            log.warning("上传时携带的识图配置无法解析，改用服务端已同步配置")
-
+            log.warning("上传时携带的识图配置无法解析")
     added, failed = [], []
     for f in files:
         name = f.filename or "paper.pdf"
-        if not name.lower().endswith(".pdf"):
-            failed.append({"filename": name, "error": "只支持 PDF"})
-            continue
-        data = await f.read()
-        if len(data) < 1024:
-            failed.append({"filename": name, "error": "文件过小，可能不是有效 PDF"})
-            continue
-        # 同一份 PDF 在同一文件夹里只保留一份；否则会生成两个副本，
-        # 其中一个永远停在旧解析结果（用户打不开新版公式的常见原因）。
-        existing = store.find_by_pdf_hash(data, folder_id=folder_id)
-        if existing is not None:
-            added.append(_public(existing))
-            if existing.get("status") != "ready":
-                asyncio.create_task(_parse_task(existing["id"], cfg))
-            continue
-        meta = {"folder_id": folder_id} if folder_id else None
-        row = store.add(name, data, meta)
-        added.append(_public(row))
-        # 上传后立刻后台解析（布局 + 图表 + 公式裁图），不阻塞上传响应
-        asyncio.create_task(_parse_task(row["id"], cfg))
+        try:
+            if Path(name).suffix.lower() not in {".pdf", ".docx"}:
+                raise docx_import.DocxImportError("仅支持 PDF / DOCX")
+            data = await _read_import_file(f)
+            added.append(await _import_library_document(name, data, folder_id, cfg))
+        except docx_import.DocxImportError as error:
+            failed.append({"filename": name, "error": str(error)})
+        finally:
+            await f.close()
     return {"added": added, "failed": failed}
 
 
@@ -1514,33 +1560,27 @@ async def get_attachment(paper_id: str, name: str) -> FileResponse:
 
 @app.post("/api/papers/import")
 async def import_paper(req: ImportReq) -> dict:
-    """从本机路径导入 PDF（桌面壳的原生“打开 PDF”走这里，避免大文件再走 multipart）。"""
+    """Import a local PDF or convert a local DOCX before saving to the library."""
     try:
         path = Path(req.path).expanduser().resolve(strict=True)
-    except OSError as e:
-        raise HTTPException(status_code=404, detail=f"文件不存在：{e}") from e
+    except OSError as error:
+        raise HTTPException(status_code=404, detail="文件不存在") from error
     if not path.is_file():
         raise HTTPException(status_code=400, detail="不是文件")
-    if path.suffix.lower() != ".pdf":
-        raise HTTPException(status_code=400, detail="只支持 PDF")
-    if path.stat().st_size < 1024:
-        raise HTTPException(status_code=400, detail="文件过小，可能不是有效 PDF")
+    if path.suffix.lower() not in {".pdf", ".docx"}:
+        raise HTTPException(status_code=400, detail="仅支持 PDF / DOCX")
     if req.folder_id and store.get_folder(req.folder_id) is None:
         raise HTTPException(status_code=404, detail="文件夹不存在")
-
-    data = path.read_bytes()
-    existing = store.find_by_pdf_hash(data, folder_id=req.folder_id)
-    if existing is not None:
-        if existing.get("status") != "ready":
-            asyncio.create_task(
-                _parse_task(existing["id"], _to_llm_config(req.vision_config))
-            )
-        return {"added": [_public(existing)], "failed": []}
-
-    meta = {"folder_id": req.folder_id} if req.folder_id else None
-    row = store.add(path.name, data, meta)
-    asyncio.create_task(_parse_task(row["id"], _to_llm_config(req.vision_config)))
-    return {"added": [_public(row)], "failed": []}
+    try:
+        if path.suffix.lower() == ".docx" and path.stat().st_size > docx_import.MAX_DOCX_BYTES:
+            raise docx_import.DocxImportError("DOCX 文件超过 50 MB")
+        data = await asyncio.to_thread(path.read_bytes)
+        row = await _import_library_document(path.name, data, req.folder_id, _to_llm_config(req.vision_config))
+    except docx_import.DocxImportError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+    except OSError as error:
+        raise HTTPException(status_code=400, detail="无法读取文件") from error
+    return {"added": [row], "failed": []}
 
 
 @app.delete("/api/papers/{paper_id}")
