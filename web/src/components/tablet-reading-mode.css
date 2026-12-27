@@ -1,0 +1,60 @@
+/* Tablet reading modes float over the document; the phone's inline row stays unchanged. */
+.app.mobile-reader-app .mobile-reader-topbar .tablet-reading-mode {
+  position:fixed;z-index:4;visibility:hidden;display:flex;align-items:center;
+  gap:3px;padding:3px;box-sizing:border-box;min-height:40px;width:max-content;
+  max-width:calc(100vw - 16px);overflow:visible;border:1px solid rgba(255,255,255,.96);
+  border-radius:24px;color:#305676;
+  background:linear-gradient(140deg,rgba(255,255,255,.94),rgba(232,242,254,.76));
+  -webkit-backdrop-filter:blur(22px) saturate(155%);backdrop-filter:blur(22px) saturate(155%);
+  box-shadow:0 6px 20px -8px #24496855,0 1px 4px #2449681e,inset 0 1px 1px #fff;
+  user-select:none;-webkit-user-select:none;touch-action:none;will-change:transform;
+}
+.app.mobile-reader-app .tablet-reading-mode[data-active=false],
+.app.mobile-reader-app:has(.mobile-sheet:not([data-sheet-hidden='true'])) .tablet-reading-mode,
+.app.mobile-reader-app:has(.settings-page[role=dialog]) .tablet-reading-mode,
+.app.mobile-reader-app:has(.tablet-pen-settings) .tablet-reading-mode {display:none;}
+.app.mobile-reader-app .tablet-reading-mode-handle {
+  display:flex;align-items:center;justify-content:center;gap:4px;flex:none;
+  min-height:34px;min-width:34px;padding:0 7px;border:0;border-radius:18px;background:transparent;
+  color:#245b91;font-size:12px;font-weight:650;white-space:nowrap;cursor:grab;touch-action:none;
+}
+.app.mobile-reader-app .tablet-reading-mode-handle svg {width:16px;height:16px;flex:none;stroke-width:1.8;}
+.app.mobile-reader-app .tablet-reading-mode[data-dragging=true] {
+  cursor:grabbing;transition:none!important;
+  -webkit-backdrop-filter:none;backdrop-filter:none;background:rgba(242,248,255,.97);
+}
+.app.mobile-reader-app .tablet-reading-mode[data-dragging=true] * {cursor:grabbing;transition:none!important;}
+.app.mobile-reader-app .tablet-reading-mode[data-dragging=true] .tablet-reading-mode-handle {cursor:grabbing;background:#dce9fa;}
+.app.mobile-reader-app .tablet-reading-mode-content {display:flex;align-items:center;gap:3px;min-width:0;}
+.app.mobile-reader-app .tablet-reading-mode .mobile-reader-modes {flex:none;padding:2px;gap:2px;border-radius:18px;background:#e8eff8a8;}
+.app.mobile-reader-app .tablet-reading-mode .mobile-reader-modes button {
+  flex:none;min-height:30px;padding:3px 12px;border-radius:15px;font-size:12px;white-space:nowrap;
+}
+.app.mobile-reader-app .tablet-reading-mode .mobile-mode-extra,
+.app.mobile-reader-app .tablet-reading-mode select {
+  height:34px;min-height:34px;max-width:118px;border:1px solid #dfe6ef;
+  border-radius:17px;padding:0 8px;background:#fff;color:#345a81;font-size:12px;
+}
+.app.mobile-reader-app .tablet-reading-mode .mobile-local-hint {display:none;}
+/* A side rail stacks its buttons instead of covering the page width. */
+.app.mobile-reader-app .tablet-reading-mode[data-orientation=vertical] {
+  flex-direction:column;align-items:stretch;border-radius:19px;gap:3px;
+}
+.app.mobile-reader-app .tablet-reading-mode[data-orientation=vertical] .tablet-reading-mode-handle {
+  width:100%;min-height:34px;
+}
+.app.mobile-reader-app .tablet-reading-mode[data-orientation=vertical] .tablet-reading-mode-content {
+  flex-direction:column;align-items:stretch;gap:3px;
+}
+.app.mobile-reader-app .tablet-reading-mode[data-orientation=vertical] .mobile-reader-modes {
+  flex-direction:column;align-items:stretch;padding:2px;border-radius:15px;
+}
+.app.mobile-reader-app .tablet-reading-mode[data-orientation=vertical] .mobile-reader-modes button {
+  width:100%;min-height:34px;padding:4px 9px;border-radius:12px;
+}
+.app.mobile-reader-app .tablet-reading-mode[data-orientation=vertical] :is(.mobile-mode-extra,select) {
+  width:100%;min-height:34px;max-width:112px;padding-inline:5px;border-radius:12px;text-align:center;
+}
+@media(prefers-reduced-motion:reduce) {
+  .app.mobile-reader-app .tablet-reading-mode * {transition:none!important;}
+}

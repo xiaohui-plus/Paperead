@@ -958,6 +958,7 @@ async def run(
     qps: int = 16,
     save_pdf: Path | None = None,
     pages: list[int] | None = None,
+    private_home: Path | None = None,
 ) -> tuple[dict, dict[str, int]]:
     """用引擎翻译一篇 PDF，返回 ``(il, stats)``。
 
@@ -977,8 +978,19 @@ async def run(
     if not str(cfg.get("api_key") or "").strip():
         raise EngineError("缺少模型 API Key", code="auth", user_message="请先配置模型 API Key。")
 
-    cache = cache_dir(home)
+    shared_cache = cache_dir(home)
+    cache = private_home / ".cache" / "babeldoc" if private_home is not None else shared_cache
     cache.mkdir(parents=True, exist_ok=True)
+    if private_home is not None:
+        # BabelDOC's cache.v1.db contains source and translated paragraphs.
+        # Copy only verified static asset directories; never share that DB
+        # with the desktop library or other temporary mobile jobs.
+        def seed_private():
+            for name in ("fonts", "models", "tiktoken", "cmap"):
+                source = shared_cache / name
+                if source.is_dir():
+                    shutil.copytree(source, cache / name, dirs_exist_ok=True)
+        await asyncio.to_thread(seed_private)
     # 迁移旧版缓存的模型/字体（一次性）；放线程里做，不阻塞事件循环。
     await asyncio.to_thread(_seed_engine_cache, cache)
 
@@ -998,7 +1010,7 @@ async def run(
     out_dir.mkdir(parents=True, exist_ok=True)
     work_dir.mkdir(parents=True, exist_ok=True)
 
-    engine_user_home = engine_cache_home(home)
+    engine_user_home = private_home if private_home is not None else engine_cache_home(home)
     env = {
         **os.environ,
         "PYTHONIOENCODING": "utf-8",

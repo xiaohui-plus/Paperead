@@ -9,6 +9,8 @@ import {
   type SearchParams,
 } from './scholar'
 
+import { useOfficialDiscovery } from './discovery'
+
 const DEFAULT_PER_PAGE = 20
 
 function isSource(value: string | null): value is ScholarSource {
@@ -32,13 +34,13 @@ export function readParams(search = window.location.search): SearchParams {
     q: sp.get('q') ?? '',
     source: isSource(sp.get('src')) ? (sp.get('src') as ScholarSource) : 'arxiv',
     sort: pick(sp.get('sort'), SORT_META, 'rel'),
-    page: Math.max(0, Number(sp.get('page')) || 0),
+    page: Math.max(0, Math.min(useOfficialDiscovery() ? 49 : Number.MAX_SAFE_INTEGER, Number(sp.get('page')) || 0)),
     field: pick(sp.get('field'), FIELD_META, 'all'),
     phrase: sp.get('phrase') === '1',
     category: sp.get('cat') ?? '',
     fromYear: year(sp.get('from')),
     toYear: year(sp.get('to')),
-    perPage: (PER_PAGE as readonly number[]).includes(perPage) ? perPage : DEFAULT_PER_PAGE,
+    perPage: (PER_PAGE as readonly number[]).includes(perPage) ? (useOfficialDiscovery() ? Math.min(perPage,30) : perPage) : DEFAULT_PER_PAGE,
   }
 }
 

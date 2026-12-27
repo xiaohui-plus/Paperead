@@ -76,6 +76,14 @@ export interface ReaderContextItem {
   imageUrl?: string
 }
 
+/** Bibliographic facts explicitly present in the owned document, not inferred from references. */
+export interface PaperBibliography {
+  doi?: string
+  year?: string
+  venue?: string
+  keywords?: string[]
+}
+
 export interface Paper {
   paper_id: string
   title: string
@@ -83,6 +91,7 @@ export interface Paper {
   title_zh?: string
   authors: string
   affiliation: string
+  bibliography?: PaperBibliography
   page_count: number
   /** 每页 [宽, 高]（PDF 点），原版 PDF 视图用它给页图占位，跳转才不会错位 */
   page_sizes?: [number, number][]

@@ -1,0 +1,49 @@
+/* Touch translation is a small anchored reading accessory, not a dialog.
+ * Keep the result at native UI size at every PDF magnification. */
+.app .hl-translate[data-compact=true] {
+  box-sizing:border-box;
+  padding:7px 9px 5px;
+  border:1px solid rgba(219,230,241,.9);
+  border-radius:15px;
+  background:rgba(252,253,255,.97);
+  box-shadow:0 7px 23px -9px #203c6552,0 1px 4px #233c6017,inset 0 1px 0 #fff;
+  backdrop-filter:blur(14px) saturate(135%);
+  overflow:hidden;
+}
+.app .hl-translate[data-compact=true] .hl-translate-head {
+  flex:none; min-height:32px; gap:4px; margin-bottom:4px;
+}
+.app .hl-translate[data-compact=true] .hl-translate-lang {
+  padding:0; box-shadow:none; border:0; background:none; color:#627a96;
+  font-size:11px; line-height:1.25; white-space:nowrap; overflow:hidden;
+  text-overflow:ellipsis; min-width:0; font-weight:600;
+}
+.app .hl-translate[data-compact=true] .hl-translate-head-actions {flex:none;gap:0;}
+.app .hl-translate[data-compact=true] .hl-translate-head .icon-btn {
+  width:34px;height:34px;min-width:34px;min-height:34px;padding:3px;
+  border-radius:9px;color:#587089;font-size:19px;
+}
+.app .hl-translate[data-compact=true] .hl-translate-head .icon-btn svg {width:16px;height:16px;}
+.app .hl-translate[data-compact=true] .hl-translate-text {
+  min-height:0; overscroll-behavior:contain; touch-action:pan-y;
+  -webkit-overflow-scrolling:touch; font-size:13px; line-height:1.56;
+  scrollbar-width:thin; padding-inline:1px 3px;
+}
+.app .hl-translate[data-compact=true] .hl-translate-actions {
+  flex:none; min-height:30px;margin-top:5px;padding:0 12px 0 0;
+  border-top:1px solid #e7edf4;
+}
+.app .hl-translate[data-compact=true] .hl-translate-note {font-size:10px;white-space:nowrap;}
+.app .hl-translate[data-compact=true] .hl-translate-actions .link-btn {
+  min-height:30px;font-size:12px; white-space:nowrap;padding:0 3px;
+}
+.app .hl-translate[data-compact=true] .hl-translate-error {
+  min-height:0;overflow:auto;overscroll-behavior:contain;touch-action:pan-y;
+  font-size:12px;line-height:1.5;
+}
+.app .hl-translate[data-compact=true] .hl-translate-error .link-btn {min-height:32px;}
+.app .hl-translate[data-compact=true] .hl-translate-skeleton {gap:6px;padding:4px 1px 8px;}
+.app .hl-translate[data-compact=true] .hl-translate-skeleton span {height:6px;border-radius:6px;}
+.app .hl-translate[data-compact=true] .hl-translate-resize {width:16px;height:16px;right:2px;bottom:2px;}
+.app .hl-translate[data-compact=true].is-collapsed {height:42px;padding:3px;border-radius:50%;}
+.app .hl-translate[data-compact=true] .hl-translate-badge {height:34px;width:34px;border-radius:50%;}

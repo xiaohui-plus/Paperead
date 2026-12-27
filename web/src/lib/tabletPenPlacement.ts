@@ -33,15 +33,19 @@ export function tabletPenRect(bounds: TabletPenBounds, placement: TabletPenPlace
     w, h,
   }
 }
-export function snapTabletPen(bounds: TabletPenBounds, placement: TabletPenPlacement, x: number, y: number, zoom: number, textOnly: boolean): TabletPenPlacement {
-  const px = tabletClamp(x, bounds.left, bounds.right), py = tabletClamp(y, bounds.top, bounds.bottom)
-  const distances: Record<TabletPenEdge, number> = { top: py - bounds.top, right: bounds.right - px, bottom: bounds.bottom - py, left: px - bounds.left }
-  // Prefer the previous edge for exact corner ties, avoiding orientation jitter.
+/** Use the visual rect, not the finger. Grabbing a long tray by its end must
+ * not jump half a tray when released along the same edge. */
+export function snapTabletPenRect(bounds: TabletPenBounds, placement: TabletPenPlacement, dragged: TabletPenRect, zoom: number, textOnly: boolean): TabletPenPlacement {
+  const distances: Record<TabletPenEdge, number> = {
+    top: Math.abs(dragged.y - bounds.top), right: Math.abs(bounds.right - dragged.x - dragged.w),
+    bottom: Math.abs(bounds.bottom - dragged.y - dragged.h), left: Math.abs(dragged.x - bounds.left),
+  }
   const dock = [...edges].sort((a, b) => distances[a] - distances[b] || Number(b === placement.dock) - Number(a === placement.dock))[0]
   const target = tabletPenRect(bounds, { ...placement, dock }, zoom, textOnly)
   const vertical = tabletVertical(dock), length = vertical ? target.h : target.w
   const start = vertical ? bounds.top : bounds.left, end = vertical ? bounds.bottom : bounds.right
+  const center = vertical ? dragged.y + dragged.h / 2 : dragged.x + dragged.w / 2
   const free = end - start - length
-  const position = free > .5 ? tabletClamp(((vertical ? py : px) - start - length / 2) / free, 0, 1) : .5
+  const position = free > .5 ? tabletClamp((center - start - length / 2) / free, 0, 1) : .5
   return { ...placement, dock, position }
 }

@@ -1,0 +1,30 @@
+[Unit]
+Description=Paperead authenticated STUN/TURN traversal
+After=network.target
+
+[Service]
+Type=simple
+User=paperead-turn
+Group=paperead-turn
+RuntimeDirectory=paperead-turn
+RuntimeDirectoryMode=0750
+ExecStart=/usr/bin/turnserver -c /etc/paperead/coturn.conf
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+UMask=0077
+MemoryMax=192M
+TasksMax=64
+CPUQuota=55%
+LimitNOFILE=1024
+
+[Install]
+WantedBy=multi-user.target

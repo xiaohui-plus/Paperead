@@ -1,0 +1,51 @@
+import time, secrets
+from fastapi.testclient import TestClient
+from server.hosted_pdf_translation import make_app, PREFIX, HOSTED_BYTES
+from test_mobile_pdf_translation import Engine, pdf, KEY
+
+SECRET="a"*64
+def headers(**extra):
+    return {"X-Paperead-Local-Action":"pdf-translate","X-Paperead-Worker-Relay":SECRET,
+        "X-Paperead-Client-IP":"203.0.113.3","X-Paperead-Request-Id":secrets.token_hex(16),
+        "X-Paperead-Job-Token":secrets.token_hex(32),"Content-Type":"application/pdf",
+        "X-Paperead-Model-Key":KEY,"X-Paperead-Model-Base":"https://api.deepseek.com/v1",
+        "X-Paperead-Model-Name":"deepseek-flash",**extra}
+def test_official_byok_secure_lifecycle(tmp_path):
+    engine=Engine()
+    with TestClient(make_app(tmp_path,SECRET,engine=engine,ready=lambda: True)) as c:
+        h=headers();id=h["X-Paperead-Request-Id"]
+        assert c.get(PREFIX).status_code==403
+        probe=c.get(PREFIX,headers={k:v for k,v in h.items() if not k.startswith("X-Paperead-Model")}).json()
+        assert probe["ready"] and probe["worker"]=="official-compute" and probe["max_pages"]==20
+        bad={**h,"X-Paperead-Model-Base":"http://127.0.0.1:1234"}
+        assert c.post(PREFIX,headers=bad,content=pdf()).status_code==400
+        bad={**h,"X-Paperead-Model-Key":"stored:model:secret"}
+        assert c.post(PREFIX,headers=bad,content=pdf()).status_code==400
+        assert c.post(PREFIX,headers={**h,"X-Paperead-Worker-Relay":"b"*64},content=pdf()).status_code==403
+        assert not list(tmp_path.iterdir())
+        assert c.post(PREFIX,headers=h,content=pdf()).status_code==202
+        status_headers={k:v for k,v in h.items() if not k.startswith("X-Paperead-Model")}
+        for _ in range(100):
+            row=c.get(PREFIX+"/"+id,headers=status_headers).json()
+            if row["status"]=="ready":break
+            time.sleep(.02)
+        assert row["status"]=="ready" and KEY not in str(row)
+        assert KEY not in (tmp_path/id/"status.json").read_text()
+        assert not (tmp_path/id/"source.pdf").exists()
+        assert not (tmp_path/id/"engine-home").exists()
+        assert c.get(PREFIX+"/"+id+"/pdf",headers={**status_headers,"X-Paperead-Job-Token":"0"*64}).status_code==404
+        assert c.get(PREFIX+"/"+id+"/pdf",headers=status_headers).content.startswith(b"%PDF")
+        assert c.delete(PREFIX+"/"+id,headers=status_headers).json()["status"]=="canceled"
+        assert c.delete(PREFIX+"/"+secrets.token_hex(16),headers=h).status_code==404
+def test_official_resource_limit_and_provider_strictness(tmp_path):
+    engine=Engine()
+    with TestClient(make_app(tmp_path,SECRET,engine=engine,ready=lambda: False)) as c:
+        h=headers()
+        assert c.get(PREFIX,headers=h).json()["reason"]=="insufficient_resources"
+        assert c.post(PREFIX,headers=h,content=pdf()).status_code==503
+        assert engine.calls==0
+    with TestClient(make_app(tmp_path,SECRET,engine=Engine(),ready=lambda:True)) as c:
+        h=headers()
+        for url in ["https://api.deepseek.com.evil.example/v1","https://api.deepseek.com/v1?x=1","https://api.deepseek.com:444/v1","https://a@api.deepseek.com/v1"]:
+            assert c.post(PREFIX,headers={**h,"X-Paperead-Model-Base":url},content=pdf()).status_code==400
+        assert c.post(PREFIX,headers={**h,"Content-Length":str(HOSTED_BYTES+1)},content=b"").status_code==413

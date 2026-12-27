@@ -627,6 +627,8 @@ class LibraryStore:
             "line_style",
             "url",
             "link_page",
+            "rects",
+            "strokes",
         }
         with self._lock:
             rows = self.list_annotations(paper_id)

@@ -394,6 +394,8 @@ def test_pdf_ink_annotation_api(monkeypatch, tmp_path: Path):
             "opacity": 0.38,
         }
     ]
+    pressure_strokes = [{**strokes[0], "ink": {"version": 1, "width": 600, "height": 800,
+                                              "mode": "pressure", "pressure": [0.1, 0.5, 0.9]}}]
     with TestClient(main.app) as client:
         # 手写笔迹：kind=ink + strokes 持久化
         pen = client.post(
@@ -404,7 +406,8 @@ def test_pdf_ink_annotation_api(monkeypatch, tmp_path: Path):
                 "kind": "ink",
                 "page": 1,
                 "rects": bbox,
-                "strokes": strokes,
+                "block_id": "__draw_stroke__",
+                "strokes": pressure_strokes,
                 "pdf_side": "zh",
             },
         )
@@ -413,6 +416,9 @@ def test_pdf_ink_annotation_api(monkeypatch, tmp_path: Path):
         assert row["kind"] == "ink"
         assert row["strokes"][0]["color"] == "#f2c200"
         assert len(row["strokes"][0]["points"]) == 3
+        assert row["strokes"][0]["ink"] == pressure_strokes[0]["ink"]
+        bad = {**pressure_strokes[0], "ink": {**pressure_strokes[0]["ink"], "pressure": [0.1]}}
+        assert client.post("/api/papers/p1/annotations", json={"page":1,"kind":"ink","rects":bbox,"strokes":[bad]}).status_code == 422
 
         # 荧光笔自由涂抹：仍按 kind=highlight 存，带 strokes
         marker = client.post(
@@ -434,6 +440,15 @@ def test_pdf_ink_annotation_api(monkeypatch, tmp_path: Path):
         listed = client.get("/api/papers/p1/annotations").json()["annotations"]
         assert [item["kind"] for item in listed] == ["ink", "highlight"]
         assert all(item["strokes"] for item in listed)
+        assert listed[0]["strokes"][0]["ink"]["pressure"] == [0.1, 0.5, 0.9]
+        assert listed[1]["strokes"][0].get("ink") is None
+        split = {**pressure_strokes[0], "points": [[0.2, 0.3], [0.25, 0.32]], "ink": {**pressure_strokes[0]["ink"], "pressure": [0.1,0.3]}}
+        patch = client.patch(f"/api/papers/p1/annotations/{row['id']}",json={"strokes":[split],"rects":bbox})
+        assert patch.status_code == 200, patch.text
+        assert patch.json()["id"] == row["id"] and patch.json()["strokes"][0]["ink"]["pressure"] == [0.1,0.3]
+        listed_after = client.get("/api/papers/p1/annotations").json()["annotations"]
+        assert len(listed_after)==2 and listed_after[0]["id"]==row["id"]
+        assert client.patch(f"/api/papers/p1/annotations/{marker.json()['id']}",json={"strokes":[split],"rects":bbox}).status_code==400
 
 
 def test_annotation_line_style_persists(tmp_path: Path):

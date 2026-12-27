@@ -33,10 +33,10 @@ const TARGETS: Array<{
   },
   {
     id: 'phone',
-    name: '手机',
-    badge: '推送到手机',
+    name: '手机 / 平板',
+    badge: '自动双向',
     description:
-      '把文献导出成不依赖网络的 .paperead 同步包，发到手机后导入离线库。建议一次 5–10 篇。',
+      '首次扫码配对，之后自动同步目录、批注和进度；同网直传，异网加密中转。',
     action: '打开手机同步',
     icon: <img className="file-sync-target-logo" src={phoneIcon} alt="" />,
   },
@@ -50,9 +50,9 @@ export function FileSyncSettingsPanel({
   onOpen: (target: FileSyncTarget) => void
 }) {
   const targets = TARGETS.map(item => mobile && item.id === 'phone' ? {
-    ...item, name: '从电脑导入', badge: '电脑 → 本机',
-    description: '导入电脑生成的 .paperead 同步包，文献可离线阅读；手机笔记与进度暂不回传电脑。',
-    action: '导入或连接电脑',
+    ...item, name: '设备同步', badge: '自动双向',
+    description: '配对电脑后，文献目录、批注、阅读进度双向增量同步；原件按需下载。',
+    action: '打开设备同步',
   } : item)
   return (
     <div className="modal-body file-sync-settings">
@@ -92,8 +92,8 @@ export function FileSyncSettingsPanel({
         <ul className="file-sync-limits settings-disclosure-content">
           <li>Zotero：按条目选择拉取；推送会执行双向同步，把本地新增论文和分类推到 Zotero 云端。</li>
           <li>学术阅读：按论文选择拉取；写回阅读进度是整批执行，学术阅读运行中只能拉取，写回前会自动备份。</li>
-          <li>手机：电脑 → 手机单向同步；手机上的笔记和阅读进度不会回传电脑。</li>
-          <li>同名论文在目标端会覆盖旧副本；同步不会删除另一端的论文。</li>
+          <li>手机：配对后自动双向同步，手动导入同步包仍可使用。</li>
+          <li>设备同步按稳定 ID 与内容校验，不凭同名覆盖论文；移除记录可恢复。</li>
         </ul>
       </details>
     </div>

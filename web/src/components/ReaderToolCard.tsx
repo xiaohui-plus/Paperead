@@ -45,6 +45,8 @@ function HitRow({
       <a className="tool-hit" href={item.url} target="_blank" rel="noreferrer">
         {label}
         {title}
+        {item.engine && <span className="reader-web-source">{item.engine}</span>}
+        <span className="reader-web-url">{item.url}</span>
         {snippet}
       </a>
     )
@@ -102,15 +104,10 @@ export function ReaderToolCard({
         </span>
       </summary>
       <div className="tool-body">
-        <div className="tool-io">
-          <span className="tool-io-label">IN</span>
-          <pre className="tool-io-text">
-            {JSON.stringify(tool.input ?? {}, null, 2)}
-          </pre>
-        </div>
+        {tool.input?.query && <div className="reader-web-query">搜索：{tool.input.query}</div>}
         {items.length > 0 && (
           <div className="tool-io" data-result="true">
-            <span className="tool-io-label">OUT</span>
+            <span className="tool-io-label">来源</span>
             <ul className="tool-hits">
               {items.map((item, index) => (
                 <li key={`${item.label}-${index}`}>
@@ -122,7 +119,7 @@ export function ReaderToolCard({
         )}
         {failed && tool.error && (
           <div className="tool-io" data-error="true">
-            <span className="tool-io-label">OUT</span>
+            <span className="tool-io-label">提示</span>
             <pre className="tool-io-text">{tool.error}</pre>
           </div>
         )}

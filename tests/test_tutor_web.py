@@ -229,8 +229,10 @@ def test_needs_external_covers_concept_questions():
 
 
 def test_answer_prompt_allows_web_and_common_sense():
-    assert "论文确实没写" in qa_engine.ANSWER_SYS
-    assert "（通识）" in qa_engine.ANSWER_SYS
+    assert "一般知识可以补充" in qa_engine.ANSWER_SYS
+    assert "须与论文事实和网络证据区分" in qa_engine.ANSWER_SYS
+    assert "没有匹配证据就明确说明" in qa_engine.ANSWER_SYS
+    assert "不能把未载入的内容当作事实" in qa_engine.ANSWER_SYS
     messages = qa_engine._answer_messages(
         "问题", "【材料】", web_empty=True
     )

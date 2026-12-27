@@ -947,6 +947,7 @@ export interface AskSource {
 /** 联网过程的结构化结果，用于告诉用户「搜了没有 / 搜到几条」。 */
 export interface AskWebStatus {
   attempted: boolean
+  coverage?: 'web' | 'public-knowledge'
   engines?: string[]
   engine?: string
   count: number
@@ -1109,13 +1110,14 @@ export async function askPaperStream(
     source?: string
   }[] = [],
 ): Promise<void> {
-  const res = await fetch(`/api/papers/${id}/ask/stream`, {
+  const res = await fetch(`/api/papers/${id}/ask/direct/stream`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       config,
       question,
       web,
+      direct_context:true,
       attachments,
       block_ids: blockIds,
       quotes: quotes.map((q) => ({
@@ -1128,21 +1130,7 @@ export async function askPaperStream(
     }),
     signal,
   })
-  if (res.status === 404) {
-    // 兼容旧服务 / 旧桌面 sidecar：没有流式端点时退回一次性接口，
-    // 前端仍然按 Markdown 渲染，只是不再逐字出现。
-    const legacy = await askPaper(id, config, question, web)
-    onEvent({
-      type: 'sources',
-      sources: legacy.sources,
-      usedWeb: legacy.usedWeb,
-      webStatus: legacy.webStatus,
-      tools: legacy.tools,
-    })
-    if (legacy.answer) onEvent({ type: 'delta', text: legacy.answer })
-    onEvent({ type: 'done', latency: legacy.latency })
-    return
-  }
+  if (res.status === 404) throw new Error('电脑端尚未支持全文阅读问答，请更新电脑端后重试。')
   if (!res.ok) {
     const data = await res.json().catch(() => ({}))
     throw new Error((data as any).detail || `HTTP ${res.status}`)
@@ -1328,6 +1316,8 @@ export interface PdfStroke {
   color: string
   width: number
   opacity: number
+  /** Optional page-relative smooth/pressure geometry; legacy strokes unchanged. */
+  ink?: import('./pdfInkGeometry').InkMetadata | null
 }
 
 export interface Annotation {
@@ -1406,6 +1396,8 @@ export async function updateAnnotation(
   paperId: string,
   annotationId: string,
   patch: {
+    rects?: PdfRect[]
+    strokes?: PdfStroke[]
     color?: AnnotationColor
     note?: string
     start?: number
@@ -1420,21 +1412,30 @@ export async function updateAnnotation(
   },
 ): Promise<Annotation> {
   if(await useLocalAnnotations(paperId))return updateLocalAnnotation(paperId,annotationId,patch)
-  return jsonFetch(`/api/papers/${paperId}/annotations/${annotationId}`, {
+  const row = await jsonFetch<Annotation>(`/api/papers/${paperId}/annotations/${annotationId}`, {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(patch),
   })
+  if(patch.strokes){
+    const signature=(strokes:PdfStroke[]|null|undefined)=>JSON.stringify((strokes??[]).map(x=>[x.points,x.color,x.width,x.opacity,x.ink?[x.ink.version,x.ink.width,x.ink.height,x.ink.mode,x.ink.pressure??null]:null]))
+    if(signature(row.strokes)!==signature(patch.strokes))throw new Error('电脑端版本暂不支持原位修改笔迹，原笔迹已保留。')
+  }
+  return row
 }
 
 export async function deleteAnnotation(
   paperId: string,
   annotationId: string,
 ): Promise<void> {
-  if(await useLocalAnnotations(paperId))return deleteLocalAnnotation(paperId,annotationId)
+  if(await useLocalAnnotations(paperId)){
+    await deleteLocalAnnotation(paperId,annotationId)
+    void import('./syncV2').then(m=>m.noteSyncV2Deletion('mark',paperId,annotationId));return
+  }
   await jsonFetch(`/api/papers/${paperId}/annotations/${annotationId}`, {
     method: 'DELETE',
   })
+  void import('./syncV2').then(m=>m.noteSyncV2Deletion('mark',paperId,annotationId))
 }
 
 export interface ReadingProgress {

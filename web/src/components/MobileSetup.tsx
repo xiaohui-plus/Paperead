@@ -1,3 +1,4 @@
+import { AutoDeviceSyncPanel } from './AutoDeviceSyncPanel'
 import { useState } from 'react'
 import {
   loadMobileServer,
@@ -63,28 +64,8 @@ export function MobileSetupScreen() {
           </p>
         </div>
 
-        <ol className="mobile-setup-steps">
-          <li>
-            <b>电脑导出同步包</b>
-            <span>打开 Paperead → 设置 → 同步与连接 → 文献同步</span>
-          </li>
-          <li>
-            <b>把 .paperead 发到手机</b>
-            <span>微信文件传输助手、数据线或网盘都可以</span>
-          </li>
-          <li>
-            <b>在下方选择文件导入</b>
-            <span>导入后回到文献库即可离线阅读</span>
-          </li>
-        </ol>
-
-        <MobileDeviceSyncPanel
-          bare
-          onDone={() => {
-            setOfflineMode()
-            window.location.reload()
-          }}
-        />
+        <AutoDeviceSyncPanel onDone={()=>{setOfflineMode();window.location.reload()}}/>
+        <details className="sync-advanced"><summary>手动导入同步包</summary><MobileDeviceSyncPanel bare onDone={()=>{setOfflineMode();window.location.reload()}}/></details>
 
         <button
           className="btn ghost mobile-setup-skip"

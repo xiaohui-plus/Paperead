@@ -41,3 +41,9 @@
   cursor: pointer;
   white-space: nowrap;
 }
+
+/* The selection itself stays on the PDF; only the resize handle adds chrome. */
+.pdf-ink-selection{position:absolute;z-index:7;pointer-events:none;box-sizing:border-box;outline:1.5px dashed #2b6cac;background:rgba(43,108,172,.045);border-radius:3px}
+.pdf-ink-selection-handle{position:absolute;right:-7px;bottom:-7px;width:14px;height:14px;border:2px solid #2b6cac;background:#fff;border-radius:5px;box-shadow:0 1px 5px #1f4b7840}
+.pdf-view[data-tool="lasso"] .pdf-page-frame{cursor:crosshair}
+.pdf-annot-tool-btn[data-tool="lasso"] svg{width:22px;height:22px;margin:auto;color:currentColor}

@@ -34,11 +34,14 @@ import {
   type PinnedTranslate,
 } from './Annotations'
 import { matchMarkers, markerMatches } from '../lib/citationMark'
-import { Katex } from './Katex'
+import { OriginalMedia } from './OriginalMedia'
+import { ReflowTable } from './ReflowTable'
+import { mediaUrl } from '../lib/mobile'
+import './reflow-media.css'
 import { IconCheck, IconClose, IconCopy, IconPlus } from './icons'
 import { configBody, visionModel } from '../lib/settings'
 import { mapRangeToOther } from '../lib/align'
-import { mapInlineMathToTranslation } from '../lib/math'
+import { conservativeEquationTex, mapInlineMathToTranslation, renderMathHtml } from '../lib/math'
 import { stripDotLeaders, stripUnrenderable } from '../lib/text'
 import { penPrefs } from '../lib/annotationPrefs'
 import { FormulaQueue } from '../lib/formulaQueue'
@@ -211,7 +214,7 @@ function BlockViewImpl({
       if (!para.contains(range.startContainer)) return
       const rect = range.getBoundingClientRect()
       if (!rect.width && !rect.height) return
-      const full = para.textContent ?? ''
+      const full = readerText(para)
       const start = offsetIn(para, range.startContainer, range.startOffset)
       const end = offsetIn(para, range.endContainer, range.endOffset)
       if (end <= start) return
@@ -352,13 +355,13 @@ function BlockViewImpl({
                   label: floatLabel(b),
                   page: b.page,
                   caption: rb.captionEn || b.caption,
-                  imageUrl: b.image_path ?? undefined,
+                  imageUrl: mediaUrl(b.image_path) || undefined,
                 })
               }
             />
           )}
           <div className="figure-frame">
-            <img src={b.image_path ?? ''} alt={rb.captionEn ?? ''} loading="lazy" />
+            <OriginalMedia path={b.image_path} alt={rb.captionEn || "原文插图"} />
           </div>
         </div>
         <Caption zh={rb.captionZh} en={rb.captionEn} />
@@ -382,17 +385,13 @@ function BlockViewImpl({
                   label: floatLabel(b),
                   page: b.page,
                   caption: rb.captionEn || b.caption,
-                  imageUrl: b.image_path ?? undefined,
+                  imageUrl: mediaUrl(b.image_path) || undefined,
                 })
               }
             />
           )}
           <div className="table-frame">
-            {b.image_path ? (
-              <img src={b.image_path} alt={rb.captionEn ?? 'table'} loading="lazy" />
-            ) : (
-              <p style={{ margin: 0, fontSize: 12, color: 'var(--faint)' }}>表格切片缺失</p>
-            )}
+            <ReflowTable html={b.table_html} path={b.image_path} caption={rb.captionEn || b.caption || "原文表格"} />
           </div>
         </div>
         <Caption zh={rb.captionZh} en={rb.captionEn} />
@@ -441,7 +440,7 @@ function BlockViewImpl({
   // 用同一份 latex / 裁图渲染，中文里也能显示专业排版的公式。
   const zhInlineMath = mapInlineMathToTranslation(
     b.text,
-    stripDotLeaders(b.translated ?? ''),
+    b.translated ?? '',
     b.inline_math,
   )
   return (
@@ -594,11 +593,22 @@ function BlockViewImpl({
 }
 
 /** 选区相对段落文本的字符偏移。 */
+function readerText(root: ParentNode): string {
+  // KaTeX has both MathML and visual glyphs. Count its underlying PDF text
+  // exactly once, including the source of an inline crop.
+  const copy = root.cloneNode(true) as ParentNode
+  for (const formula of copy.querySelectorAll<HTMLElement>('[data-math-source]'))
+    formula.replaceWith(document.createTextNode(formula.dataset.mathSource ?? ''))
+  return copy.textContent ?? ''
+}
+
 function offsetIn(root: HTMLElement, node: Node, offset: number): number {
   const range = document.createRange()
   range.selectNodeContents(root)
-  range.setEnd(node, offset)
-  return range.toString().length
+  const formula = (node.nodeType === Node.ELEMENT_NODE ? node as HTMLElement : node.parentElement)?.closest('[data-math-source]')
+  if (formula && root.contains(formula)) range.setEndBefore(formula)
+  else range.setEnd(node, offset)
+  return readerText(range.cloneContents()).length
 }
 
 
@@ -911,7 +921,7 @@ export const BlockView = memo(BlockViewImpl, (before, after) => {
   return true
 })
 
-/** 公式的原始截图始终可读；只有进入当前重排阅读视野后才尝试识别。 */
+/** 原图是可信来源。只在用户主动选择时调用视觉识别，保留原图切换。 */
 function EquationBody({
   block,
   paperId,
@@ -931,16 +941,15 @@ function EquationBody({
   attached: boolean
   onAttach?: (item: ReaderContextItem) => void
 }) {
-  const cacheKey = JSON.stringify([paperId, block.id, block.image_path])
+  const cacheKey = JSON.stringify([paperId, block.id, block.image_path?.length, block.image_path?.slice(-64)])
   const [tex, setTex] = useState(block.latex ?? '')
-  const [imgMode, setImgMode] = useState(!block.latex)
+  const [imgMode, setImgMode] = useState(false)
   const [failed, setFailed] = useState(false)
   const [manualBusy, setManualBusy] = useState(false)
   const hostRef = useRef<HTMLDivElement>(null)
   const liveRef = useRef(true)
   const activeRef = useRef(active)
   activeRef.current = active
-  const fallback = useCallback(() => { setImgMode(true); setFailed(true) }, [])
 
   useEffect(() => {
     liveRef.current = true
@@ -962,7 +971,7 @@ function EquationBody({
     const generation = JSON.stringify([cfg.id, cfg.updatedAt, revision])
     if (manual) setManualBusy(true)
     const result = await formulaQueue.request(cacheKey, generation, async () => {
-      const res = await fetch(block.image_path as string, { signal: AbortSignal.timeout(12000) })
+      const res = await fetch(mediaUrl(block.image_path), { signal: AbortSignal.timeout(12000) })
       if (!res.ok) throw new Error('formula image unavailable')
       const blob = await res.blob()
       const b64 = await new Promise<string>((resolve, reject) => {
@@ -996,32 +1005,8 @@ function EquationBody({
     setImgMode(false)
   }, [cacheKey, block.id, block.image_path, paperId, revision])
 
-  useEffect(() => {
-    if (tex || !block.image_path || !active || !configured) return
-    const cached = formulaQueue.get(cacheKey)
-    if (cached) { setTex(cached); setImgMode(false); return }
-    const el = hostRef.current
-    if (!el) return
-    let alive = true
-    let visible = false
-    let timer = 0
-    const isLive = () => alive && visible && liveRef.current && activeRef.current
-    const io = new IntersectionObserver(entries => {
-      visible = entries.some(entry => entry.isIntersecting)
-      if (timer) window.clearTimeout(timer)
-      // Fast scrolling over a long paper should not launch formula calls.
-      if (visible) timer = window.setTimeout(() => {
-        if (isLive()) void recognize(false, isLive)
-      }, 250)
-    }, { rootMargin: '80px' })
-    io.observe(el)
-    return () => {
-      alive = false
-      if (timer) window.clearTimeout(timer)
-      io.disconnect()
-    }
-  }, [active, configured, cacheKey, block.image_path, tex, recognize])
-
+  const usableTex = tex || (!block.image_path ? conservativeEquationTex(block.text) || '' : '')
+  const html = !imgMode ? renderMathHtml(usableTex, true) : null
   const label = block.eq_number ? `公式 (${block.eq_number})` : '公式'
   const attach = onAttach ? (
     <AttachButton
@@ -1033,66 +1018,48 @@ function EquationBody({
           kind: 'equation',
           label,
           page: block.page,
-          latex: tex || block.latex,
+          latex: usableTex || block.latex,
+          imageUrl: mediaUrl(block.image_path) || undefined,
           caption: block.text.slice(0, 160),
         })
       }
     />
   ) : null
 
-  if (!imgMode && tex) {
-    return (
-      <div className="equation-body" ref={hostRef}>
-        <div className="equation-row">
-          <Katex tex={tex} onError={fallback} />
-          {block.eq_number && <span className="eq-number">({block.eq_number})</span>}
-        </div>
-        <button
-          className="eq-copy"
-          title="复制 LaTeX"
-          onClick={() => navigator.clipboard?.writeText(tex)}
-        >
-          TeX
-        </button>
-        {attach}
-      </div>
-    )
-  }
-
-  // 裁图分辨率变了，但显示宽度要按 PDF 里的实际宽度算（约 2.8px/pt，
-  // 与原来的 200dpi 观感一致），否则窄公式会被放大成巨幅。
   const bbox = block.bbox
   const pts = bbox && bbox.length >= 4 ? bbox[2] - bbox[0] : 0
-  const width = Number.isFinite(pts) && pts > 0 ? Math.round(pts * 2.8) : 0
-
+  // Render the source crop at a natural reading size, not its raster resolution.
+  const width = Number.isFinite(pts) && pts > 0 ? Math.round(pts * 1.9) : 0
   return (
-    <div className="equation-body" ref={hostRef}>
-      {block.image_path ? (
-        <div className="equation-row is-image">
-          <img
-            src={block.image_path}
-            alt="equation"
-            loading="lazy"
-            style={width ? { width: `min(100%, ${width}px)` } : undefined}
-          />
-          {block.eq_number && <span className="eq-number">({block.eq_number})</span>}
+    <div className="equation-body reader-equation-body" ref={hostRef}>
+      <div className={html ? 'equation-row' : 'equation-row is-image'}>
+        <div className="reader-equation-content">
+          {html ? <div className="reader-equation-tex" dangerouslySetInnerHTML={{ __html: html }} /> :
+            block.image_path ? <OriginalMedia path={block.image_path}
+              alt={stripUnrenderable(block.text) || '原文公式'}
+              width={width || undefined} fallback={stripUnrenderable(block.text)} /> :
+            <pre>{stripUnrenderable(block.text) || '公式未能提取，请查看原版 PDF'}</pre>}
         </div>
-      ) : (
-        <pre>{stripUnrenderable(block.text)}</pre>
-      )}
-      {block.image_path && (
-        <button type="button" className="eq-copy eq-retry"
-          title={!configured ? '配置识图模型' : failed ? '识别未成功，保留原截图。点击重试 LaTeX 识别' : '尝试转换为 LaTeX'}
-          aria-label={!configured ? '配置识图模型' : failed ? '重试公式识别' : '识别公式'}
-          disabled={manualBusy}
-          onClick={() => {
-            if (!configured) { onOpenSettings?.(); return }
-            void recognize(true, () => liveRef.current && activeRef.current)
-          }}>{manualBusy ? '…' : failed ? '重试' : 'TeX'}</button>
-      )}
+        {block.eq_number && <span className="eq-number">({block.eq_number})</span>}
+      </div>
+      <div className="reader-equation-actions">
+        {html && <button type="button" title="复制 LaTeX"
+          onClick={() => navigator.clipboard?.writeText(usableTex)}>TeX</button>}
+        {block.image_path && html && <button type="button" onClick={() => setImgMode(true)}>原图</button>}
+        {block.image_path && imgMode && renderMathHtml(usableTex, true) &&
+          <button type="button" onClick={() => setImgMode(false)}>排版公式</button>}
+        {block.image_path && !html && !renderMathHtml(usableTex, true) && (
+          <button type="button" title="可选的公式识别，结果需与原图核对" disabled={manualBusy}
+            onClick={() => {
+              if (!configured) { onOpenSettings?.(); return }
+              void recognize(true, () => liveRef.current && activeRef.current)
+            }}>{manualBusy ? '识别中…' : failed ? '重试识别' : '尝试识别'}</button>
+        )}
+      </div>
       {attach}
     </div>
   )
+
 }
 
 function Caption({ zh, en }: { zh?: string; en?: string }) {

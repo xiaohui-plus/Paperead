@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { useOfficialDiscovery } from '../lib/discovery'
+import './public-discovery.css'
 import { Sidebar } from './Sidebar'
 import type { NavKey } from './Sidebar'
 import { SettingsDialog } from './SettingsDialog'
@@ -33,7 +35,7 @@ type Toast = { text: string; kind: 'ok' | 'err' } | null
 
 function errorText(error: unknown): string {
   if (error instanceof TypeError) {
-    return '连不上本地服务，请先运行 python -m server.main（或确认桌面版已启动）。'
+    return useOfficialDiscovery() ? '公共发现服务暂时不可用，请检查网络后重试。' : '连不上本地服务，请先运行 python -m server.main（或确认桌面版已启动）。'
   }
   return error instanceof Error ? error.message : '请求失败，请稍后重试。'
 }
@@ -182,7 +184,9 @@ export function ScholarPage({ onOpenPaper, onNav }: Props) {
       })
       .catch((error) => {
         if (alive) {
-          setDaily({ papers: [], date: '', pool_size: 0, error: errorText(error) })
+          setDaily(current=>current?.papers.length && useOfficialDiscovery()
+            ? {...current,discovery_cache:true,error:null}
+            : { papers: [], date: '', pool_size: 0, error: errorText(error) })
         }
       })
       .finally(() => {
@@ -209,7 +213,7 @@ export function ScholarPage({ onOpenPaper, onNav }: Props) {
       })
       .catch((error) => {
         if (alive) {
-          setDetail(null)
+          setDetail(current=>current?.id===pid && useOfficialDiscovery() ? current : null)
           setDetailError(errorText(error))
         }
       })
@@ -364,7 +368,10 @@ export function ScholarPage({ onOpenPaper, onNav }: Props) {
                   )}
                 </div>
 
-                {data?.error && <p className="scholar-empty">{data.error}</p>}
+                {data?.discovery_cache && <div className="public-discovery-notice" role="status">
+                  <span>当前网络不可用，正在展示已缓存的检索结果</span><button type="button" onClick={()=>runSearch(params)}>重试</button>
+                </div>}
+                {data?.error && <div className="public-discovery-notice" role="status"><span>{data.error}</span><button type="button" onClick={()=>runSearch(params)}>重试</button></div>}
                 {!data && searching && <p className="scholar-empty">正在检索…</p>}
                 {data && !data.error && data.papers.length === 0 && (
                   <p className="scholar-empty">没有找到相关文献，换个关键词试试。</p>

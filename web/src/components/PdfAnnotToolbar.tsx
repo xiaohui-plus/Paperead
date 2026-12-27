@@ -1,8 +1,9 @@
+import { smoothInkPath } from '../lib/pdfInkGeometry'
 import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react'
 import { PenTool, Minus, Plus } from 'lucide-react'
 import {
   ERASER_SIZE_MAX, ERASER_SIZE_MIN, eraserPrefs, rememberEraserPrefs, type EraserPrefs,
-  penPrefs, rememberPenPrefs, resetPenPrefs, subscribePenPrefs, penPrefsRevision, type PenPrefs, type PenToolKey,
+  penPrefs, rememberPenPrefs, resetPenPrefs, subscribePenPrefs, penPrefsRevision, type PenPrefs, type PenToolKey, isTabletInkBrush, isWritingPen, TABLET_INK_NAMES, TABLET_INK_COLORS,
 } from '../lib/annotationPrefs'
 import { ANNOTATION_COLOR_HEX, type AnnotationColor } from '../lib/library'
 import { PDF_TOOLS, PdfToolIcon, type PdfAnnotTool, type PdfTool } from './Annotations'
@@ -13,7 +14,7 @@ import '../reflow-pen.css'
 type Dock = 'top' | 'left' | 'right' | 'bottom'
 type Placement = { dock: Dock; position: number; collapsed: boolean }
 const DOCK_KEY = 'paperead.penDock'
-const ORDER: PdfAnnotTool[] = ['highlight', 'underline', 'wavy', 'marker', 'pen', 'rect', 'laser', 'eraser']
+const ORDER: PdfAnnotTool[] = ['highlight', 'underline', 'wavy', 'marker', 'pen', 'lasso', 'rect', 'laser', 'eraser']
 const TEXT_ORDER: PdfAnnotTool[] = ['highlight', 'underline', 'wavy', 'eraser']
 const COLORS: { key: AnnotationColor; label: string }[] = [
   { key: 'yellow', label: '黄色' }, { key: 'green', label: '绿色' },
@@ -82,16 +83,18 @@ export function EraserSettings() {
 export function PenSettings({ tool }: { tool: PenToolKey }) {
   useSyncExternalStore(subscribePenPrefs, penPrefsRevision)
   const prefs = penPrefs(tool)
-  const draw = tool === 'pen' || tool === 'marker' || tool === 'rect' || tool === 'laser'
-  const canStraight = tool === 'pen' || tool === 'marker'
+  const handwriting = isWritingPen(tool)
+  const tabletBrush = isTabletInkBrush(tool)
+  const draw = handwriting || tool === 'marker' || tool === 'rect' || tool === 'laser'
+  const canStraight = handwriting || tool === 'marker'
   const update = (patch: Partial<PenPrefs>) => rememberPenPrefs(tool, { ...prefs, ...patch })
-  const ink = ANNOTATION_COLOR_HEX[prefs.color]
+  const ink = prefs.inkHex ?? ANNOTATION_COLOR_HEX[prefs.color]
   const preview = tool === 'highlight' || tool === 'marker'
   return <>
-    <div className="pen-panel-title"><button type="button" onClick={() => resetPenPrefs(tool)}>重置</button><strong>{nameOf(tool)}</strong><span /></div>
+    <div className="pen-panel-title"><button type="button" onClick={() => resetPenPrefs(tool)}>重置</button><strong>{tabletBrush ? TABLET_INK_NAMES[tool] : nameOf(tool as PdfTool)}</strong><span /></div>
     <div className="pen-stroke-preview" aria-hidden="true">
       <svg viewBox="0 0 240 54" width="100%" height="54">
-        {tool === 'rect' ? <rect x="54" y="9" width="132" height="36" rx="1" fill="none" stroke={ink} strokeWidth={prefs.width} opacity={prefs.opacity} /> :
+        {handwriting && !prefs.straight ? <path transform="scale(240 54)" d={smoothInkPath(Array.from({length:40},(_,i)=>{const t=i/39;return {x:.06+t*.88,y:.55+Math.sin(t*Math.PI*3)*.23,p:.18+Math.sin(t*Math.PI)*.75}}),prefs.width,{width:240,height:54,mode:prefs.pressure===false?'uniform':'pressure'})} fill={ink} opacity={prefs.opacity}/> : tool === 'rect' ? <rect x="54" y="9" width="132" height="36" rx="1" fill="none" stroke={ink} strokeWidth={prefs.width} opacity={prefs.opacity} /> :
           <path d={tool === 'wavy' ? 'M12 28q12 -8 24 0t24 0t24 0t24 0t24 0t24 0t24 0t24 0t24 0' :
             tool === 'underline' || tool === 'highlight' || prefs.straight ? 'M14 28H226' : 'M15 36C55 36 64 7 105 22S165 48 225 16'}
             stroke={ink} strokeWidth={draw ? prefs.width : preview ? 16 : 2.5} strokeOpacity={draw ? prefs.opacity : preview ? .42 : 1}
@@ -105,11 +108,21 @@ export function PenSettings({ tool }: { tool: PenToolKey }) {
     {canStraight && <div className="pen-setting-line"><label>直线绘制</label>
       <button type="button" role="switch" aria-label="直线绘制" aria-checked={prefs.straight} className="pen-switch" onClick={() => update({ straight: !prefs.straight })}><i /></button>
     </div>}
+    {handwriting && !prefs.straight && <div className="pen-setting-line"><label>压感笔锋</label><button type="button" role="switch" aria-label="压感笔锋" aria-checked={prefs.pressure !== false} className="pen-switch" onClick={() => update({pressure:prefs.pressure===false})}><i /></button></div>}
+    {handwriting && <div className="pen-setting-line"><label>仅手写笔落墨</label><button type="button" role="switch" aria-label="仅手写笔落墨" aria-checked={prefs.stylusOnly===true} className="pen-switch" onClick={() => update({stylusOnly:!prefs.stylusOnly})}><i /></button></div>}
+    {handwriting && !prefs.straight && <div className="pen-setting-line"><label>停笔吸附形状</label><button type="button" role="switch" title="画完几何形状后保持笔尖约半秒，再抬笔" aria-label="停笔吸附形状" aria-checked={prefs.snapShape===true} className="pen-switch" onClick={() => update({snapShape:!prefs.snapShape})}><i /></button></div>}
     <div className="pen-setting-line"><label>颜色</label></div>
     <div className="pen-color-palette" role="group" aria-label="画笔颜色">
-      {COLORS.map(color => <button key={color.key} type="button" aria-label={color.label} aria-pressed={prefs.color === color.key}
-        style={{ '--ink': ANNOTATION_COLOR_HEX[color.key] } as CSSProperties} onClick={() => update({ color: color.key })} />)}
+      {COLORS.map(color => <button key={color.key} type="button" aria-label={color.label} aria-pressed={!prefs.inkHex && prefs.color === color.key}
+        style={{ '--ink': ANNOTATION_COLOR_HEX[color.key] } as CSSProperties} onClick={() => update({ color: color.key, inkHex: undefined })} />)}
     </div>
+    {tabletBrush && <div className="pen-color-palette tablet-extra-inks" role="group" aria-label="手写墨水颜色">
+      {TABLET_INK_COLORS.map(color => <button key={color.hex} type="button" aria-label={color.name} aria-pressed={prefs.inkHex === color.hex}
+        style={{ '--ink': color.hex } as CSSProperties} onClick={() => update({inkHex:color.hex})} />)}
+      <label className="tablet-ink-custom" title="自定义墨水颜色" style={{'--ink':ink} as CSSProperties}>
+        <input type="color" aria-label="自定义墨水颜色" value={ink} onChange={event=>update({inkHex:event.target.value})}/><Plus aria-hidden="true"/>
+      </label>
+    </div>}
     {!draw && <small>选中文字时使用此颜色，线型由当前工具决定。</small>}
   </>
 }
@@ -299,13 +312,14 @@ export function PdfAnnotToolbar({ activeTool, onPick, active = true, textOnly = 
             {(textOnly ? TEXT_ORDER : ORDER).map(key => (
               <button key={key} type="button" className="pdf-annot-tool-btn" data-tool={key}
                 aria-pressed={key === activeTool} aria-label={nameOf(key)} aria-expanded={editing === key}
-                aria-haspopup="dialog" title={textOnly && key === 'eraser' ? '橡皮：点击已有高亮或划线即可删除' : nameOf(key) + ' · 再次点击或右键编辑'}
+                aria-haspopup={key === 'lasso' ? undefined : "dialog"} title={key === 'lasso' ? "套索：圈选后拖动，右下角缩放" : textOnly && key === 'eraser' ? '橡皮：点击已有高亮或划线即可删除' : nameOf(key) + ' · 再次点击或右键编辑'}
                 onClick={e => {
-                  if (activeTool === key) edit(key, e.currentTarget)
+                  if (key === 'lasso') { setEditing(null); onPick(key) }
+                  else if (activeTool === key) edit(key, e.currentTarget)
                   else { setEditing(null); onPick(key) }
                 }}
-                onContextMenu={e => { e.preventDefault(); edit(key, e.currentTarget) }}>
-                <span className="pdf-pen-slot"><PdfPen tool={key} ink={key === 'eraser' ? '#fa8087' : ANNOTATION_COLOR_HEX[penPrefs(key).color]} /></span>
+                onContextMenu={e => { e.preventDefault(); key !== 'lasso' && edit(key, e.currentTarget) }}>
+                <span className="pdf-pen-slot">{key === 'lasso' ? <PdfToolIcon tool={key} /> : <PdfPen tool={key} ink={key === 'eraser' ? '#fa8087' : ANNOTATION_COLOR_HEX[penPrefs(key).color]} />}</span>
               </button>
             ))}
           </ReaderScrollStrip>
@@ -315,7 +329,7 @@ export function PdfAnnotToolbar({ activeTool, onPick, active = true, textOnly = 
         {editing === 'eraser' ? (textOnly ? <>
           <div className="pen-panel-title"><span /><strong>文本橡皮</strong><span /></div>
           <p className="reflow-eraser-tip">点击已有的高亮、下划线或波浪线即可整条擦除。原文和译文的关联标注会同步更新，可通过撤销恢复。</p>
-        </> : <EraserSettings />) : <PenSettings tool={editing} />}
+        </> : <EraserSettings />) : editing !== 'lasso' ? <PenSettings tool={editing} /> : null}
       </div>}
     </div>
   )

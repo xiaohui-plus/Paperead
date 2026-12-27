@@ -5,9 +5,13 @@ import type { Annotation, ReadingHighlight } from '../lib/library'
 import type { AnnotationActions, PdfTool } from './Annotations'
 import { BlockView } from './BlockView'
 import { WordCommentMargin } from './WordCommentMargin'
+import { ReaderMetadata } from './ReaderMetadata'
 
 interface Props {
   paper: Paper
+  compactMetadata?: boolean
+  sourceNotice?: string
+  onOpenOriginal?: () => void
   reviewMode?: boolean
   focusAnnotation?: { id: string; at: number } | null
   tool?: PdfTool | null
@@ -57,6 +61,9 @@ function byBlock<T extends { block_id: string }>(items: T[]): Map<string, T[]> {
 
 export const Reader = memo(function Reader({
   paper,
+  compactMetadata = false,
+  sourceNotice,
+  onOpenOriginal,
   reviewMode = false,
   focusAnnotation,
   tool = null,
@@ -132,7 +139,7 @@ export const Reader = memo(function Reader({
         className={`reader mode-${effectiveMode}`}
         style={{ '--read-scale': String(scale) } as CSSProperties}
       >
-        <header className="hero">
+        {compactMetadata ? <ReaderMetadata paper={paper} mode={effectiveMode} /> : <header className="hero">
           <h1>{paper.title}</h1>
           {paper.title_zh && <p className="hero-title-zh">{paper.title_zh}</p>}
 
@@ -159,7 +166,11 @@ export const Reader = memo(function Reader({
               <b>{Object.keys(terms).length}</b> 术语
             </span>
           </div>
-        </header>
+        </header>}
+        {sourceNotice && <aside className="reader-source-notice" role="note">
+          <span>{sourceNotice}，原版 PDF 保持完整。</span>
+          {onOpenOriginal && <button type="button" onClick={onOpenOriginal}>查看原文</button>}
+        </aside>}
 
         {(!hasTranslation || !canTranslate || !autoTranslate) && hint && (
           <div className="reader-banner">

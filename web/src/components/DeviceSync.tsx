@@ -929,9 +929,9 @@ export function MobileDeviceSyncPanel({
 
               {confirmFull && (
                 <div className="sync-confirm">
-                  <b>全部拉取会覆盖手机上的论文副本</b>
+                  <b>全部拉取仅补缺少的论文，保留本机内容</b>
                   <p>
-                    电脑端 {remote.length} 篇都会重新下载到本机；手机上有、电脑上没有的论文副本会被删除
+                    电脑端 {remote.length} 篇会检查缺少的论文；手机独有文献和已下载副本均保留
                     （从 StoryReader 导入的书保留）。
                   </p>
                   <div className="sync-scan-actions">

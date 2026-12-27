@@ -1,3 +1,4 @@
+import { SYNC_V2_CHANGED, SYNC_V2_STATUS, syncV2Status, syncV2Managed, syncV2Catalog, syncV2Enabled, isSyncV2Placeholder, syncV2Hidden, moveSyncV2Placeholder, downloadSyncV2, trashSyncV2Doc, noteSyncV2Deletion } from '../lib/syncV2'
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent as ReactDragEvent } from 'react'
 import {
   DEMO_PAPER,
@@ -120,6 +121,8 @@ interface Props {
 }
 
 export function LibraryPage({ onOpenPaper, onNav }: Props) {
+  const [syncCatalog,setSyncCatalog]=useState(syncV2Catalog)
+  useEffect(()=>{const update=()=>setSyncCatalog(syncV2Catalog());window.addEventListener(SYNC_V2_CHANGED,update);return()=>window.removeEventListener(SYNC_V2_CHANGED,update)},[])
   const [papers, setPapers] = useState<PaperRow[]>([])
   const [loading, setLoading] = useState(true)
   const [demoMode, setDemoMode] = useState(false)
@@ -163,6 +166,9 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
   // 设置只由用户点齿轮/侧栏打开；刷新页面不自动弹
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [zoteroSyncOpen, setZoteroSyncOpen] = useState(false)
+  const [deviceSyncOpen,setDeviceSyncOpen]=useState(false)
+  const [autoSyncStatus,setAutoSyncStatus]=useState(syncV2Status)
+  useEffect(()=>{const update=()=>setAutoSyncStatus(syncV2Status());window.addEventListener(SYNC_V2_STATUS,update);return()=>window.removeEventListener(SYNC_V2_STATUS,update)},[])
   const [uploading, setUploading] = useState(false)
   const [folders, setFolders] = useState<Folder[]>([])
   const foldersRef = useRef(folders)
@@ -227,6 +233,7 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
       try {setOfflineItems(await listOffline());localReady=true;setFolders(prev=>[...listLocalFolders(),...prev.filter(f=>!isLocalFolder(f.id))]);setLoading(false)}catch{}
     }
     try {
+      if(isMobileShell()&&syncV2Enabled())throw new Error("v2 local-first")
       const rows = await listPapers(isMobileShell()?AbortSignal.timeout(5000):undefined)
       setPapers(rows)
       setDemoMode(false)
@@ -264,7 +271,8 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
   useEffect(() => {
     const onSynced = () => void refresh()
     window.addEventListener(SCHOLAREAD_SYNCED, onSynced)
-    return () => window.removeEventListener(SCHOLAREAD_SYNCED, onSynced)
+    window.addEventListener(SYNC_V2_CHANGED,onSynced)
+    return () => {window.removeEventListener(SCHOLAREAD_SYNCED,onSynced);window.removeEventListener(SYNC_V2_CHANGED,onSynced)}
   }, [refresh])
 
   // 有解析/翻译中的任务时轮询
@@ -339,8 +347,8 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
           }catch(error){errors.push(errorText(error))}
         }
         await refresh()
-        const notice='已导入 '+added.length+' 篇'+(importedLocal?'（'+importedLocal+' 篇保存在本机）':'')+(remoteCount?'，PDF 正在解析':'')+
-          (mobile&&importedLocal&&activeFolderId&&!isLocalFolder(activeFolderId)?'；本机文献位于未归档':'')
+        const notice='已导入 '+added.length+' 篇'+(importedLocal&&!mobile?'（'+importedLocal+' 篇保存在本机）':'')+(remoteCount?'，PDF 正在解析':'')+
+          (mobile&&importedLocal&&activeFolderId&&!isLocalFolder(activeFolderId)?'；已放入未归档':'')
         notify(errors.length?notice+'；'+errors[0]:notice,errors.length?'err':'ok')
         if((added.length===1&&!errors.length)||(remoteCount>0&&!importedLocal))onOpenPaper(added[0])
       }finally{setUploading(false)}
@@ -487,6 +495,10 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
   }, [doUpload, uploading, notify, settingsOpen])
 
   const onDelete = async (paper: PaperRow) => {
+    if(syncV2Managed(paper.id)){
+      if(!window.confirm('从已配对设备的文献库移除《'+paper.title+'》？保留原件，可在同步设置恢复。'))return
+      if(await trashSyncV2Doc(paper.id)){await refresh();notify('已移入可恢复的文献记录');return}
+    }
     // 本机副本：只删手机上的，服务器上的论文不受影响
     if (paper.offline && (offlineMode || isLocalLibraryDocument(paper.id))) {
       const label = paper.local_source === 'storyreader' ? '导入的书' : '本机副本'
@@ -672,8 +684,8 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
         local_source: item.source,
       })
     }
-    return rows
-  }, [papers, offlineItems, mobile, folders])
+    return [...rows.filter(row=>!syncV2Hidden(row.id)),...syncCatalog]
+  }, [papers, offlineItems, mobile, folders,syncCatalog])
 
   const folderCounts = useMemo(() => {
     const counts = new Map<string, number>()
@@ -794,6 +806,7 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
         if(localIds.length){await moveLocalPdfs(localIds,null);result.moved+=localIds.length}
       }
       setOfflineItems(prev=>prev.map(item=>item.folderId===folder.id?{...item,folderId:null}:item))
+      noteSyncV2Deletion('folder',folder.id)
       notify(
         `已删除「${folder.name}」${
           result.moved ? `，${result.moved} 篇论文回到未归档` : ''
@@ -809,6 +822,7 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
 
   const movePaper = useCallback(
     async (paperId: string, folderId: string | null, quiet=false) => {
+      if(isSyncV2Placeholder(paperId))return moveSyncV2Placeholder(paperId,folderId)
       if (isLocalLibraryDocument(paperId)) {
         try{if(folderId&&!folders.some(f=>f.id===folderId))throw new Error('文件夹不存在');await moveLocalPdf(paperId,folderId,true);setOfflineItems(prev=>prev.map(item=>item.id===paperId?{...item,folderId}:item));if(!quiet)notify(folderId?'已移入文件夹':'已移出到未归档');return true}catch(e){notify(errorText(e),'err');return false}
       }
@@ -943,8 +957,11 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
     })
   }
 
+  const requestedPaper=useRef<string|null>(null)
+  useEffect(()=>{const ready=(event:Event)=>{const {doc,id}=(event as CustomEvent<{doc:string;id:string}>).detail;if(requestedPaper.current==='syncv2-'+doc){requestedPaper.current=null;onOpenPaper(id)}};window.addEventListener('paperead:sync-v2-ready',ready);return()=>window.removeEventListener('paperead:sync-v2-ready',ready)},[onOpenPaper])
   const openPaper = (id: string) => {
     if (suppressClick.current) return
+    if(isSyncV2Placeholder(id)){requestedPaper.current=id;void downloadSyncV2(id).then(localId=>{if(localId){requestedPaper.current=null;onOpenPaper(localId)}else notify('正在获取文献，来源设备上线后自动打开')}).catch(e=>notify(errorText(e),'err'));return}
     onOpenPaper(id)
   }
 
@@ -1099,6 +1116,7 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
   }, [activeFolderId,visible,allPapers,query,sort,manualOrder])
 
   const canMobileMove = (paper: PaperRow, folderId: string | null) =>
+    isSyncV2Placeholder(paper.id)?(!folderId||folders.some(f=>f.id===folderId)):
     isLocalLibraryDocument(paper.id) ? (!folderId || folders.some(f=>f.id===folderId)) :
       !offlineMode && papers.some(p=>p.id===paper.id) && !isLocalFolder(folderId)
 
@@ -1108,6 +1126,7 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
     if (order.kind === 'paper') setSort('manual')
   }
   const mobileMerge = async (source: PaperRow, target: PaperRow): Promise<string|null> => {
+    if(isSyncV2Placeholder(source.id)||isSyncV2Placeholder(target.id)){notify('请先下载文献原件后合并','err');return null}
     if(source.id===target.id||!canMobileMove(source,null)||!canMobileMove(target,null)){
       notify('当前文献暂时无法合并，请连接后重试','err');return null
     }
@@ -1164,6 +1183,54 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
       void refresh();notify('合并失败：'+errorText(error),'err');return null
     }
   }
+
+  const syncLabel=autoSyncStatus.paused?'同步暂停':autoSyncStatus.downloads.length?'同步中':autoSyncStatus.route?'设备已连接':'等待联机'
+  const libraryToolbar=(
+        <div className="library-toolbar">
+          <label className="tool">
+            <span>筛选</span>
+            <select aria-label="筛选" value={filter} onChange={(e) => setFilter(e.target.value as Filter)}>
+              <option value="all">全部</option>
+              <option value="reading">在读</option>
+              <option value="unread">未读</option>
+              <option value="finished">已读完</option>
+              <option value="ready">已就绪</option>
+              <option value="untranslated">未翻译</option>
+              <option value="failed">解析失败</option>
+            </select>
+          </label>
+          <label className="tool">
+            <span>排序</span>
+            <select aria-label="排序" value={sort} onChange={(e) => setSort(e.target.value as Sort)}>
+              <option value="recent">最近添加</option>
+              <option value="read">最近阅读</option>
+              <option value="title">标题</option>
+              <option value="pages">页数</option>
+              <option value="manual">自定义</option>
+            </select>
+          </label>
+          <div className="tool view-toggle" role="group" aria-label="视图">
+            <button data-active={view === 'grid'} onClick={() => setView('grid')} title="网格" aria-label="网格" aria-pressed={view === 'grid'}>
+              <IconGrid />
+            </button>
+            <button data-active={view === 'list'} onClick={() => setView('list')} title="列表" aria-label="列表" aria-pressed={view === 'list'}>
+              <IconRows />
+            </button>
+          </div>
+          <button className="tool icon-only" onClick={() => setSettingsOpen(true)} title="设置">
+            <IconSettings />
+          </button>
+          {mobile && (
+            <button
+              className="tool icon-only"
+              onClick={() => setZoteroSyncOpen(true)}
+              title="Zotero 双向同步"
+            >
+              <IconRefresh />
+            </button>
+          )}
+        </div>
+  )
 
   return (
     <div className="library workspace-glass workspace-library">
@@ -1224,7 +1291,11 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
           <div className="library-title">
             <div className="workspace-library-heading">
               <h1>{mobile ? '文献库' : selectedFolder?.name ?? '文献库'}</h1>
+              {mobile ? <span className="mobile-library-count">{loading?'…':allPapers.length+' 篇'}</span> : (
               <p>{!mobile && mainDropFolderId ? '预览 · 松手移入此文件夹' : !mobile && folderLanding?.folderId===activeFolderId ? (folderLanding.pending?'正在移入…':'✓ 已移入 '+folderLanding.paperIds.length+' 篇文献') : !mobile && selectedFolder ? '文件夹中的文献' : '把每一次阅读，沉淀为知识'} · {loading ? '加载中' : (mobile ? allPapers.length : folderPapers.length) + ' 篇'}</p>
+              )}
+              {autoSyncStatus.enabled&&<button type="button" className="sync-v2-library-indicator" title={autoSyncStatus.message} aria-label={syncLabel} onClick={()=>setDeviceSyncOpen(true)}>{mobile&&<IconRefresh/>}<i data-active={Boolean(autoSyncStatus.route&&!autoSyncStatus.paused)}/>{!mobile&&<span>{syncLabel}</span>}</button>}
+
             </div>
           </div>
           <div className="library-head-actions">
@@ -1294,11 +1365,12 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
             <button
               className="btn primary"
               data-tour="library-upload"
+              aria-label={mobile?'导入文献':undefined}
               onClick={() => inputRef.current?.click()}
               disabled={uploading}
               title={mobile ? 'PDF / Markdown 本机导入；DOCX 经电脑转换后本机保存' : offlineMode ? '连上电脑端后才能上传新论文' : undefined}
             >
-              {mobile ? <IconPlus /> : <IconUpload />} {uploading ? '导入中…' : mobile ? '导入文献' : '添加文章'}
+              {mobile ? <IconPlus /> : <IconUpload />} {uploading ? '导入中…' : mobile ? '导入' : '添加文章'}
             </button>
             <input
               ref={inputRef}
@@ -1318,13 +1390,13 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
 
 
         {demoMode && (
-          <div className="library-notice">
+          <div className="library-notice">{mobile?'当前为演示文献':<>
             本地服务未启动，当前展示内置示例。
             启动方式：<code>python -m server.main</code>（另开终端）
-          </div>
+          </>}</div>
         )}
 
-        {offlineMode && (
+        {offlineMode && !mobile && (
           <div className="library-notice">
             {mobile ? '本机模式 · PDF、标注和文件夹保存在此设备。连接电脑后可使用完整翻译与同步。' : '已进入本机模式：连不上电脑端，这里显示已下载和导入的内容。'}
           </div>
@@ -1337,62 +1409,19 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
             aria-label="搜索文献"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="搜索标题、作者或文件名…"
+            placeholder={mobile?"搜索文献":"搜索标题、作者或文件名…"}
           />
-          <span className="search-count">{visible.length} 篇</span>
+          {!mobile&&<span className="search-count">{visible.length} 篇</span>}
         </div>
 
-        <div className="library-toolbar">
-          <label className="tool">
-            <span>筛选</span>
-            <select value={filter} onChange={(e) => setFilter(e.target.value as Filter)}>
-              <option value="all">全部</option>
-              <option value="reading">在读</option>
-              <option value="unread">未读</option>
-              <option value="finished">已读完</option>
-              <option value="ready">已就绪</option>
-              <option value="untranslated">未翻译</option>
-              <option value="failed">解析失败</option>
-            </select>
-          </label>
-          <label className="tool">
-            <span>排序</span>
-            <select value={sort} onChange={(e) => setSort(e.target.value as Sort)}>
-              <option value="recent">最近添加</option>
-              <option value="read">最近阅读</option>
-              <option value="title">标题</option>
-              <option value="pages">页数</option>
-              <option value="manual">自定义</option>
-            </select>
-          </label>
-          <div className="tool view-toggle" role="group" aria-label="视图">
-            <button data-active={view === 'grid'} onClick={() => setView('grid')} title="网格">
-              <IconGrid />
-            </button>
-            <button data-active={view === 'list'} onClick={() => setView('list')} title="列表">
-              <IconRows />
-            </button>
-          </div>
-          <button className="tool icon-only" onClick={() => setSettingsOpen(true)} title="设置">
-            <IconSettings />
-          </button>
-          {mobile && (
-            <button
-              className="tool icon-only"
-              onClick={() => setZoteroSyncOpen(true)}
-              title="Zotero 双向同步"
-            >
-              <IconRefresh />
-            </button>
-          )}
-        </div>
+        {!mobile && libraryToolbar}
 
         </div>
 
         {loading ? (
           <div className="library-empty" role="status">正在加载…</div>
          ) : mobile ? (
-          <MobileLibraryGrid folders={folderRows} allPapers={allPapers} rootPapers={mobileRootPapers} folderPapers={visible}
+          <MobileLibraryGrid toolbar={libraryToolbar} folders={folderRows} allPapers={allPapers} rootPapers={mobileRootPapers} folderPapers={visible}
             activeFolderId={activeFolderId} view={view} canArrange={!uploading} canReorder={filter==='all'&&!query.trim()} folderOrder={manualOrder['mobile:folders']??[]}
             onOpenFolder={setActiveFolderId} onDragBegin={()=>setToast(null)} onImport={()=>inputRef.current?.click()} onCreate={handleCreateFolder}
             onRename={handleRenameFolder} onDelete={folder=>void handleDeleteFolder(folder)} onReorder={mobileReorder}
@@ -1486,6 +1515,7 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
         {!mobile && visible.length > 0 && <p className="library-end">- 没有更多文章了 -</p>}
       </main>
 
+      <FileSyncDialog open={deviceSyncOpen} initialTarget="phone" onClose={()=>setDeviceSyncOpen(false)} onSynced={()=>void refresh()}/>
       {dragOver && (
         <div className="drop-overlay">
           <div className="drop-overlay-card">

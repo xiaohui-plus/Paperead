@@ -9,6 +9,7 @@ for i in range(3):
  p=doc.new_page(width=595,height=842)
  p.insert_text((65,90),f'PAPEREAD MOBILE STUDY FIXTURE - PAGE {i+1}',fontsize=19)
  for y in range(125,760,40):p.insert_text((65,y),'An original test paragraph for reading, highlighting and annotation.',fontsize=12)
+doc.set_toc([[1,"Introduction",1],[1,"Methods",2],[1,"Conclusion",3]])
 doc.save(pdf);doc.close()
 def wait(fn,sec=30):
  end=time.monotonic()+sec;err=None
@@ -116,7 +117,11 @@ class Handler(http.server.SimpleHTTPRequestHandler):
    cover_folders[:]=[f for f in cover_folders if f['id']!='testshared']
    return self.send_json({'ok':True,'moved':0})
   if path=='/api/folders':return self.send_json({'folders':[dict(id='testfolder',name='Computer folder',created_at=100,paper_count=0)]})
-  if path.endswith('/blocks'):return self.send_json(dict(paper_id='testpaper',title='Research reading fixture',authors='Test Author',affiliation='',page_count=3,page_sizes=[[595,842]]*3,columns=1,glossary={},translation_lang='zh-Hans',blocks=[block(i) for i in range(1,4)]))
+  if path.endswith('/blocks'):
+   result=dict(paper_id='testpaper',title='Research reading fixture',authors='Test Author',affiliation='',page_count=3,page_sizes=[[595,842]]*3,columns=1,glossary={},translation_lang='zh-Hans',blocks=[block(i) for i in range(1,4)])
+   if '--reader-metadata-only' in sys.argv:
+    result.update(title_zh='合成论文标题',authors='Test Author; Second Author',affiliation='Fixture University',bibliography={'doi':'10.5555/fixture','year':'2026','venue':'Fixture Proceedings','keywords':['Synthetic','Metadata']})
+   return self.send_json(result)
   if path.endswith('/annotations'):return self.send_json({'annotations':[]})
   if path.endswith('/highlights'):return self.send_json({'highlights':[],'pages':{}})
   if path.endswith('/translated-pdf') or path.endswith('/file'):
@@ -161,6 +166,9 @@ try:
   if 'exceptionDetails' in r:raise RuntimeError(r['exceptionDetails'])
   return r['result'].get('value')
  def click(sel):
+  if 'data-reader-dock-key' in sel:
+   if js("!!document.querySelector('.reader-dock-reveal')"):js("document.querySelector('.reader-dock-reveal').click()")
+   assert not js("!!document.querySelector('.mobile-dock[data-assistant-hidden=true]')"),"assistant sheet must be closed before the dock can be clicked"
   assert js("(()=>{const n=document.querySelector("+json.dumps(sel)+");if(!n)return false;n.click();return true})()"),sel
  def clicktext(sel,phrase):
   assert js("(()=>{const n=[...document.querySelectorAll("+json.dumps(sel)+")].find(n=>n.textContent.includes("+json.dumps(phrase)+"));if(!n)return false;n.click();return true})()"),(sel,phrase)
@@ -422,6 +430,136 @@ try:
   print('PASS mobile DOCX conversion returns local PDF; persisted in IndexedDB and opened with PDF reader',saved)
   assert not errors,errors
   sys.exit(0)
+ if '--reader-reflow-public-only' in sys.argv or '--reader-reflow-quality-v4' in sys.argv:
+  online=False
+  public_file=root/'.tmp'/'mobile-reflow-quality'/'acl-public-test.pdf'
+  assert public_file.is_file()
+  size(390,844)
+  cdp('Page.navigate',{'url':f'http://127.0.0.1:{port}/?edition=mobile'})
+  wait(lambda:js("!!document.querySelector('[data-library-file-import]')"))
+  root_node=cdp('DOM.getDocument')['root']['nodeId']
+  node=cdp('DOM.querySelector',{'nodeId':root_node,'selector':'input[data-library-file-import]'})['nodeId']
+  cdp('DOM.setFileInputFiles',{'nodeId':node,'files':[str(public_file)]})
+  wait(lambda:js("!!document.querySelector('.pdf-page-frame canvas') && (new URLSearchParams(location.search).get('p')||'').startsWith('localpdf-')"),60)
+  paperid=js("new URLSearchParams(location.search).get('p')")
+  payload=wait(lambda:js("""(async()=>{const db=await new Promise((resolve,reject)=>{const r=indexedDB.open('paperead-offline');r.onsuccess=()=>resolve(r.result);r.onerror=reject});const r=await new Promise((resolve,reject)=>{const q=db.transaction('papers').objectStore('papers').get(PAPER_ID);q.onsuccess=()=>resolve(q.result);q.onerror=reject});db.close();if(!r?.payload?.text_index_ready||Number(r.payload.text_index_version||0)<3)return null;const p=r.payload,bs=p.blocks;return {title:p.title,authors:p.authors,affiliation:p.affiliation,bibliography:p.bibliography,indexed:p.text_index_pages,artworkIncomplete:p.text_index_artwork_incomplete,counts:bs.reduce((m,b)=>(m[b.kind]=(m[b.kind]||0)+1,m),{}),images:bs.filter(b=>b.image_path).map(b=>({id:b.id,page:b.page,kind:b.kind,caption:b.caption||''})),inline:bs.flatMap(b=>(b.inline_math||[]).map(m=>({page:b.page,crop:!!m.image_path}))).length,sha:[...new Uint8Array(await crypto.subtle.digest('SHA-256',await r.pdf.arrayBuffer()))].map(x=>x.toString(16).padStart(2,'0')).join('')} })()""".replace('PAPER_ID',json.dumps(paperid)),True),160)
+  if '--reader-reflow-quality-v4' in sys.argv:
+   quality=wait(lambda:js("""(async()=>{const db=await new Promise((resolve,reject)=>{const r=indexedDB.open('paperead-offline');r.onsuccess=()=>resolve(r.result);r.onerror=reject});const r=await new Promise((resolve,reject)=>{const q=db.transaction('papers').objectStore('papers').get(PAPER_ID);q.onsuccess=()=>resolve(q.result);q.onerror=reject});db.close();const p=r?.payload;if(!p||p.text_index_version<4)return null;const bs=p.blocks;const math=bs.find(b=>b.kind==='para'&&b.page===3&&b.text.includes('semantic similarity')&&b.text.includes('precision'));const related=bs.find(b=>b.kind==='para'&&b.text.includes('documents containing information needed'));return {version:p.text_index_version,math:{id:math?.id,records:math?.inline_math??[],text:math?.text},related:{id:related?.id,text:related?.text,bboxes:related?.bboxes},tables:bs.filter(b=>b.kind==='table').map(b=>({id:b.id,caption:b.caption,structured:!!b.table_html,text:b.text,bbox:b.bbox})),stray:bs.filter(b=>b.kind==='para'&&(/^ments containing information/.test(b.text)||b.text.includes('Runx2 mutation can cause bone deformities'))).length}})()""".replace('PAPER_ID',json.dumps(paperid)),True),160)
+   assert quality['version']>=4 and quality['stray']==0,quality
+   assert 'documents containing information needed' in quality['related']['text'] and len(quality['related']['bboxes'])>=2,quality['related']
+   real_math=quality['math']['records']
+   assert len(real_math)>=15 and sum(bool(m.get('latex')) and not m.get('fallback') for m in real_math)>=15,real_math
+   assert any('frac' in m.get('latex','') and 'm}' in m.get('latex','') for m in real_math),real_math
+   assert any('frac' in m.get('latex','') and 'n}' in m.get('latex','') for m in real_math),real_math
+   table1=next(t for t in quality['tables'] if t['caption'].startswith('Table 1:'))
+   assert 'Query:' in table1['text'] and 'Manually Extracted Nuggets' in table1['text'] and 'LLM' in table1['text'] and 'dental problems' in table1['text'],table1
+   print('READER V4',json.dumps({'version':quality['version'],'mathCount':len(real_math),'tables':[(t['caption'],t['structured']) for t in quality['tables']],'continuationPages':[b[0] for b in quality['related']['bboxes']]},ensure_ascii=True),flush=True)
+  print('PUBLIC READING INDEX',json.dumps(payload,ensure_ascii=True),flush=True)
+  assert payload['indexed']==15 and payload['sha']=='ce38e37231da72d40c73211a2011b3ca111d595a8e8b8fee175615c2ad995976'
+  assert payload['counts'].get('para',0)>10 and payload['counts'].get('heading',0)>2
+  assert any(x['kind']=='figure' and x['page']==4 for x in payload['images']),payload
+  assert any(x['kind']=='table' for x in payload['images']),payload
+  assert payload['counts'].get('equation',0)>0 or payload['inline']>0,payload
+  clicktext('.mobile-reader-modes button','重排翻译')
+  wait(lambda:js("!!document.querySelector('.reader-mobile-hero') && !!document.querySelector('.reader .para-en')"),45)
+  assert not js("!!document.querySelector('.reader-bibliography[open]') || !!document.querySelector('.reader-mobile-hero .hero-meta')")
+  assert js("!!document.querySelector('.reader-bibliography')")
+  snap('public-reflow-top-collapsed.png')
+  click('.reader-bibliography summary')
+  wait(lambda:js("!!document.querySelector('.reader-bibliography[open]')"))
+  metadata=js("document.querySelector('.bibliography-fields').innerText")
+  assert 'Davis Bartles' in metadata and 'Dina Demner-Fushman' in metadata and 'National Library of Medicine' in metadata,metadata
+  snap('public-reflow-metadata.png')
+  click('.reader-bibliography summary')
+  figure=next(x for x in payload['images'] if x['kind']=='figure' and x['page']==4)
+  js("document.getElementById("+json.dumps(figure['id'])+").scrollIntoView({block:'center'})")
+  wait(lambda:js("(()=>{const n=document.getElementById(FIG).querySelector('img');return n&&n.complete&&n.naturalWidth>0})()".replace('FIG',json.dumps(figure['id']))),35)
+  snap('public-reflow-figure.png')
+  if '--reader-reflow-quality-v4' in sys.argv:
+   mathid=quality['math']['id']
+   js("document.getElementById("+json.dumps(mathid)+").scrollIntoView({block:'center'})")
+   rendered=wait(lambda:js("(()=>{let n=document.getElementById(MATH_ID);return n&&n.querySelectorAll('.reader-inline-math .katex').length>=15?{tex:n.querySelectorAll('.reader-inline-math .katex').length,crops:n.querySelectorAll('.reader-inline-math img').length,fractions:n.querySelectorAll('.reader-inline-math .mfrac').length}:null})()".replace('MATH_ID',json.dumps(mathid))),35)
+   assert rendered['fractions']>=2 and rendered['crops']==0,rendered
+   snap('public-reflow-v4-formulas.png')
+   js("document.getElementById("+json.dumps(table1['id'])+").scrollIntoView({block:'center'})")
+   wait(lambda:js("(()=>{let n=document.getElementById(TABLE_ID);return n&&(n.querySelector('.reflow-table-scroll table')||n.querySelector('img')?.naturalWidth>0)?true:false})()".replace('TABLE_ID',json.dumps(table1['id']))),35)
+   snap('public-reflow-v4-table1.png')
+   if table1['structured']:
+    assert js("document.getElementById(TABLE_ID).querySelector('.reflow-table-scroll').innerText.includes('Runx2')".replace('TABLE_ID',json.dumps(table1['id'])))
+    click('#'+table1['id']+' .reflow-table-source')
+    wait(lambda:js("document.getElementById(TABLE_ID).querySelector('img')?.naturalWidth>0".replace('TABLE_ID',json.dumps(table1['id']))),35)
+    click('#'+table1['id']+' .reflow-table-source')
+   table2=next(t for t in quality['tables'] if t['caption'].startswith('Table 2:'))
+   assert table1['structured'] and table2['structured'],quality['tables'][:2]
+   js("document.getElementById("+json.dumps(table2['id'])+").scrollIntoView({block:'center'})")
+   t2=wait(lambda:js("(()=>{const n=document.getElementById(TABLE_ID)?.querySelector('table');const wrap=n?.closest('.reflow-table-scroll');return n&&wrap?{rows:n.rows.length,firstData:[...n.rows[2].cells].map(c=>c.textContent),spans:[...n.rows[0].cells].map(c=>c.colSpan),overflow:wrap.scrollWidth>wrap.clientWidth}:null})()".replace('TABLE_ID',json.dumps(table2['id']))),35)
+   assert t2['rows']==19 and len(t2['firstData'])==13 and 'DeepSeek-R1' in t2['firstData'][0] and t2['firstData'][1]=='17.28' and t2['firstData'][-1]=='5.61',t2
+   assert t2['spans']==[1,2,2,4,4] and t2['overflow'],t2
+   snap('public-reflow-v4-table2.png')
+   print('PASS formula math typeset (not screenshots), tables 1–2 including numeric cells and source toggle',rendered,flush=True)
+   # On this isolated browser only, emulate a v3 cache with an existing v1
+   # archive, an unchanged translated paragraph and math that was mistranslated.
+   seed=js("""(async()=>{const db=await new Promise((resolve,reject)=>{const r=indexedDB.open('paperead-offline');r.onsuccess=()=>resolve(r.result);r.onerror=reject});const tx=db.transaction('papers','readwrite');const store=tx.objectStore('papers');const r=await new Promise((resolve,reject)=>{const q=store.get(PAPER_ID);q.onsuccess=()=>resolve(q.result);q.onerror=reject});r.payload.text_index_version=3;r.payload.legacy_text_index={version:1,blocks:[{text:'Previous migration snapshot'}]};const math=r.payload.blocks.find(b=>b.id===MATH_ID),unchanged=r.payload.blocks.find(b=>b.kind==='para'&&b.page===1&&!b.inline_math?.length&&b.text.length>80);math.id='local-v3-qa-formula';math.translated='Old mistranslated fraction QA';math.inline_math=math.inline_math.map(m=>({...m,latex:'',fallback:true}));unchanged.id='local-v3-qa-unchanged';unchanged.translated='Existing unchanged translation QA';store.put(r);await new Promise((resolve,reject)=>{tx.oncomplete=resolve;tx.onerror=reject});db.close();return true})()""".replace('PAPER_ID',json.dumps(paperid)).replace('MATH_ID',json.dumps(mathid)),True)
+   assert seed
+   cdp('Page.reload',{'ignoreCache':True})
+   migrated=wait(lambda:js("""(async()=>{const db=await new Promise((resolve,reject)=>{const r=indexedDB.open('paperead-offline');r.onsuccess=()=>resolve(r.result);r.onerror=reject});const r=await new Promise((resolve,reject)=>{const q=db.transaction('papers').objectStore('papers').get(PAPER_ID);q.onsuccess=()=>resolve(q.result);q.onerror=reject});db.close();let p=r?.payload;if(p?.text_index_version!==4)return null;return {unchanged:p.blocks.find(b=>b.id==='local-v3-qa-unchanged')?.translated,oldFormulaOnPage:p.blocks.some(b=>b.translated==='Old mistranslated fraction QA'),archived:p.legacy_text_index?.blocks?.some(b=>b.translated==='Old mistranslated fraction QA'),previousArchive:p.legacy_text_index_history?.some(x=>x.version===1)}})()""".replace('PAPER_ID',json.dumps(paperid)),True),160)
+   assert migrated=={'unchanged':'Existing unchanged translation QA','oldFormulaOnPage':False,'archived':True,'previousArchive':True},migrated
+   print('PASS reindex preserves unchanged translation and both old archives, rejects outdated math translation',flush=True)
+   assert not errors,errors
+   sys.exit(0)
+  eq=next((x for x in payload['images'] if x['kind']=='equation'),None)
+  if eq:
+   js("document.getElementById("+json.dumps(eq['id'])+").scrollIntoView({block:'center'})")
+   wait(lambda:js("(()=>{const n=document.getElementById(EQ).querySelector('img,.katex');return n&&(n.tagName!=='IMG'||(n.complete&&n.naturalWidth>0))})()".replace('EQ',json.dumps(eq['id']))),35)
+   snap('public-reflow-equation.png')
+  assert js("document.documentElement.scrollWidth <= innerWidth+1")
+  print('PASS actual ACL public local PDF: source identical, real visual assets, bibliography collapse, reflow',flush=True)
+  assert not errors,errors
+  sys.exit(0)
+ if '--reader-metadata-only' in sys.argv:
+  online=True
+  for w,h in [(360,792),(820,1180)]:
+   size(w,h)
+   cdp('Page.navigate',{'url':f'http://127.0.0.1:{port}/?edition=mobile&p=testpaper&view=reflow'})
+   wait(lambda:js("!!document.querySelector('.reader-mobile-hero .reader-bibliography')"),45)
+   assert js("document.querySelector('.reader-mobile-hero h1').innerText")== 'Research reading fixture'
+   assert js("document.querySelector('.hero-title-zh').innerText")=='合成论文标题'
+   assert not js("!!document.querySelector('.reader-mobile-hero .hero-meta') || document.querySelector('.reader-bibliography').open")
+   snap('reader-metadata-collapsed-'+str(w)+'.png')
+   click('.reader-bibliography summary')
+   wait(lambda:js("document.querySelector('.reader-bibliography').open"))
+   meta=js("document.querySelector('.bibliography-fields').innerText")
+   assert 'Test Author; Second Author' in meta and 'Fixture University' in meta and '10.5555/fixture' in meta and '2026' in meta and 'Fixture Proceedings' in meta
+   assert js("document.documentElement.scrollWidth<=innerWidth+1")
+   snap('reader-metadata-expanded-'+str(w)+'.png')
+   click('.reader-bibliography summary')
+   assert not js("document.querySelector('.reader-bibliography').open")
+   print('PASS foldable bibliographic metadata',w,h)
+  assert not errors,errors
+  sys.exit(0)
+ if '--reader-directory-only' in sys.argv:
+  online=False
+  size(390,844)
+  cdp('Page.navigate',{'url':f'http://127.0.0.1:{port}/?edition=mobile'})
+  wait(lambda:js("!!document.querySelector('[data-library-file-import]')"))
+  upload()
+  wait(lambda:js("!!document.querySelector('.mobile-reader-topbar') && !!document.querySelector('.pdf-page-frame canvas')"),90)
+  assert js("(new URLSearchParams(location.search).get('p')||'').startsWith('localpdf-')")
+  assert not js("!!document.querySelector('.mobile-reader-title small,.mobile-reader-page-link')")
+  click('[data-reader-dock-key=outline]')
+  wait(lambda:js("document.querySelectorAll('.mobile-document-outline-item').length===3"),40)
+  assert js("[...document.querySelectorAll('.mobile-document-outline-item')].map(e=>[e.innerText,Number(e.dataset.outlinePage)])")==[['Introduction',1],['Methods',2],['Conclusion',3]]
+  snap('local-pdf-real-directory.png')
+  click('[data-outline-page="2"]')
+  wait(lambda:js("""(()=>{const p=document.querySelector('.pdf-view [data-page="2"]'),v=document.querySelector('.pdf-view');return p&&v&&Math.abs(p.getBoundingClientRect().top-v.getBoundingClientRect().top)<120})()"""),20)
+  click('[data-reader-dock-key=chat]')
+  wait(lambda:js("!!document.querySelector('.mobile-assistant-tabs')"))
+  assert js("[...document.querySelectorAll('.mobile-assistant-tabs button')].map(e=>e.dataset.readerAssistantKey)")==['chat','guide','key','lineage']
+  assert not js("!!document.querySelector('.mobile-local-pages')")
+  snap('local-pdf-assistant.png')
+  print('PASS actual offline local PDF bookmark tree, section jump and separate guide tab')
+  assert not errors,errors
+  sys.exit(0)
  if '--reader-dock-only' in sys.argv:
   online=True
   def open_fixture(w,h,edition):
@@ -436,20 +574,21 @@ try:
   for name,w,h,edition,has_pen in [('phone',390,844,'mobile',False),('narrow-desktop',600,915,'desktop',False),('small-phone',320,720,'mobile',False),('tablet',1024,768,'mobile',True)]:
    open_fixture(w,h,edition)
    assert js("!!document.querySelector('.mobile-reader-topbar') && !!document.querySelector('.mobile-dock')")
+   assert not js("!!document.querySelector('.mobile-reader-page-link,.mobile-reader-title small,.mobile-local-pages')")
    assert js("!!document.querySelector('.tablet-pen-tray')")==has_pen
    assert not js("!!document.querySelector('.pdf-annot-toolbar,.paper-files,[data-tour=reader-tab-files]')")
-   assert js("[...document.querySelectorAll('.mobile-dock button')].map(x=>x.dataset.readerDockKey)")==['chat','guide','comments','figures']
+   assert js("[...document.querySelectorAll('.mobile-dock button')].map(x=>x.dataset.readerDockKey)")==['chat','outline','comments','figures']
    box=element_box('.mobile-dock')
    assert 49<=box['h']<=55 and abs(box['x']-8)<2 and abs(w-box['right']-8)<2,box
    assert js("getComputedStyle(document.querySelector('.mobile-dock')).backdropFilter.includes('blur')")
    snap('reader-dock-'+name+'.png')
-   click('[data-reader-dock-key=chat]');wait(lambda:js("!!document.querySelector('.mobile-chat-slot textarea')"));check_selection('chat')
+   click('[data-reader-dock-key=chat]');wait(lambda:js("!!document.querySelector('.mobile-chat-slot textarea')"));wait(lambda:js("document.querySelector('.mobile-dock').dataset.assistantHidden==='true' && getComputedStyle(document.querySelector('.mobile-dock')).display==='none'"))
    js("document.querySelector('.mobile-chat-slot textarea').focus()")
    cdp('Input.insertText',{'text':'Fixture draft'})
-   click('[data-reader-assistant-key=outline]')
-   wait(lambda:js("document.querySelector('.mobile-sheet').dataset.panel==='outline'"))
-   check_selection('chat')
-   assert js("[...document.querySelectorAll('.mobile-assistant-tabs button')].map(e=>e.dataset.readerAssistantKey)")==['chat','outline','key','lineage']
+   click('[data-reader-assistant-key=guide]')
+   wait(lambda:js("document.querySelector('.mobile-sheet').dataset.panel==='guide'"))
+   assert js("getComputedStyle(document.querySelector('.mobile-dock')).display==='none'")
+   assert js("[...document.querySelectorAll('.mobile-assistant-tabs button')].map(e=>e.dataset.readerAssistantKey)")==['chat','guide','key','lineage']
    click('[data-reader-assistant-key=chat]')
    wait(lambda:js("document.querySelector('.mobile-chat-slot textarea').value==='Fixture draft'"))
    snap('reader-dock-'+name+'-assistant.png')
@@ -460,21 +599,23 @@ try:
     assert js("(()=>{const r=document.querySelector('.mobile-chat-slot .send').getBoundingClientRect();return r.bottom<=visualViewport.height+2 && r.top>=0})()")
     snap('reader-dock-phone-keyboard.png')
     size(390,844)
-    wait(lambda:js("getComputedStyle(document.querySelector('.mobile-dock')).display!=='none'"))
+    wait(lambda:js("document.querySelector('.mobile-dock').dataset.assistantHidden==='true' && getComputedStyle(document.querySelector('.mobile-dock')).display==='none'"))
     click('.mobile-chat-slot .model-select.is-empty')
     wait(lambda:js("!!document.querySelector('.settings-page[data-layout=compact]')"))
     wait(lambda:js("(()=>{const e=document.querySelector('.settings-page .settings-compact-back'),r=e.getBoundingClientRect();return e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))})()"))
     click('.settings-page .settings-compact-back')
     wait(lambda:js("!document.querySelector('.settings-page') && document.querySelector('.mobile-chat-slot textarea').value==='Fixture draft'"))
-    check_selection('chat')
+    assert js("getComputedStyle(document.querySelector('.mobile-dock')).display==='none'")
+   click('.mobile-sheet-close');wait(lambda:js("getComputedStyle(document.querySelector('.mobile-dock')).display!=='none'"))
+   click('[data-reader-dock-key=outline]');check_selection('outline')
    motion=js("""(async()=>{const p=document.querySelector('.reader-dock-selection'),b=document.querySelector('[data-reader-dock-key=comments]');const mid=e=>{let r=e.getBoundingClientRect();return(r.left+r.right)/2};const start=mid(p),end=mid(b),frames=[];if(!b.contains(document.elementFromPoint(end,b.getBoundingClientRect().y+20)))return {blocked:true};b.click();const t=performance.now();await new Promise(resolve=>{function frame(){frames.push(mid(p));performance.now()-t>500?resolve():requestAnimationFrame(frame)}requestAnimationFrame(frame)});return {start,end,frames,final:mid(p)}})()""",True)
    assert not motion.get('blocked') and abs(motion['end']-motion['final'])<2 and any(motion['start']+2<m<motion['end']-2 for m in motion['frames']),motion
    check_selection('comments')
    click('[data-reader-dock-key=figures]');check_selection('figures')
-   click('[data-reader-dock-key=guide]');check_selection('guide')
-   assert js("document.querySelector('.mobile-sheet').dataset.panel==='guide' && !document.querySelector('.mobile-assistant-tabs')")
-   snap('reader-dock-'+name+'-guide.png')
-   click('[data-reader-dock-key=chat]');check_selection('chat')
+   click('[data-reader-dock-key=outline]');check_selection('outline')
+   assert js("document.querySelector('.mobile-sheet').dataset.panel==='outline' && !document.querySelector('.mobile-assistant-tabs')")
+   snap('reader-dock-'+name+'-outline.png')
+   click('[data-reader-dock-key=chat]');wait(lambda:js("getComputedStyle(document.querySelector('.mobile-dock')).display==='none'"))
    assert js("document.querySelector('.mobile-chat-slot textarea').value==='Fixture draft'")
    click('.mobile-sheet-close')
    wait(lambda:js("document.querySelector('.mobile-sheet').dataset.sheetHidden==='true'"))
@@ -564,7 +705,8 @@ try:
   cdp('Page.navigate',{'url':f'http://127.0.0.1:{port}/?edition=mobile'})
   wait(lambda:js("!!document.querySelector('.mobile-library-nav')"))
   assert js("(()=>{const e=document.querySelector('.mobile-library-nav'),r=e.getBoundingClientRect();return r.left<10&&r.width<260&&r.height>500&&getComputedStyle(e).position==='relative'})()")
-  print('PASS tablet retains side navigation')
+  assert js("(()=>{const n=document.querySelector('.mobile-library-nav'),s=n.querySelector('[data-nav-key=settings]'),a=n.getBoundingClientRect(),b=s.getBoundingClientRect(),t=n.querySelector('[data-nav-key=search]').getBoundingClientRect();return a.bottom-b.bottom<25&&a.bottom-b.bottom>=0&&b.top-t.bottom>100})()")
+  print('PASS tablet retains side navigation with settings at bottom')
   size(390,844);check_dock('library')
   cdp('Emulation.setEmulatedMedia',{'features':[{'name':'prefers-reduced-motion','value':'reduce'}]})
   click('[data-nav-key=notes]')
@@ -738,7 +880,7 @@ try:
  url=f'http://127.0.0.1:{port}/?edition=mobile'
  size(390,844)
  cdp('Page.navigate',{'url':url})
- wait(lambda:js("!!document.querySelector('.mobile-library-nav') && !!document.querySelector('.library-notice')"),60)
+ wait(lambda:js("!!document.querySelector('.mobile-library-nav') && !!document.querySelector('.mobile-home-grid')"),60)
  assert not js("document.body.innerText.includes('写综述报告')")
  assert js("document.querySelector('.mobile-library-nav').getBoundingClientRect().bottom <= innerHeight+1")
  snap('phone-empty.png')
@@ -938,13 +1080,13 @@ try:
  snap('phone-selection.png')
  click('.hl-toolbar [aria-label="荧光笔"]')
  wait(lambda:js("!document.querySelector('.hl-toolbar')"))
- # actual page jump and pinch zoom (in-pane only).
- click('.mobile-reader-page-link')
- wait(lambda:js("!!document.querySelector('.mobile-page-jump-dialog input')"))
- js("(()=>{let n=document.querySelector('.mobile-page-jump-dialog input');n.focus();n.select()})()")
- cdp('Input.insertText',{'text':'2'})
- js("document.querySelector('.mobile-page-jump-dialog form').requestSubmit()")
- wait(lambda:js("document.querySelector('.mobile-reader-title small').textContent.includes('2 / 3')"))
+ # Actual chapter jump (not a page-counter grid) and pinch zoom.
+ assert not js("!!document.querySelector('.mobile-reader-page-link,.mobile-reader-title small')")
+ click('[data-reader-dock-key=outline]')
+ wait(lambda:js("!!document.querySelector('[data-outline-page=\\\"2\\\"]')"))
+ assert js("[...document.querySelectorAll('.mobile-document-outline-item')].map(e=>e.innerText)") == ['Introduction','Methods','Conclusion']
+ click('[data-outline-page="2"]')
+ wait(lambda:js("(()=>{const p=document.querySelector('.pdf-view [data-page=\\\"2\\\"]');const v=document.querySelector('.pdf-view');if(!p||!v)return false;return Math.abs(p.getBoundingClientRect().top-v.getBoundingClientRect().top)<100})()"))
  # two actual touch points grow apart: pinch changes PDF zoom, not device scale.
  touch('touchStart',[(100,350),(200,350)])
  for i in range(1,6):touch('touchMove',[(100-i*5,350),(200+i*5,350)])
@@ -963,9 +1105,9 @@ try:
  assert visible['bottom']<=visible['vh']+2 and visible['sendBottom']<=visible['vh']+2 and visible['top']>=0,visible
  snap('phone-ai-keyboard.png')
  size(390,844);time.sleep(.35)
- click('[data-reader-dock-key=guide]')
+ click('[data-reader-assistant-key=guide]')
  wait(lambda:js("document.querySelector('.mobile-sheet').dataset.panel==='guide' && document.querySelector('.mobile-chat-slot').hidden"))
- click('[data-reader-dock-key=chat]')
+ click('[data-reader-assistant-key=chat]')
  wait(lambda:js("document.querySelector('.mobile-chat-slot textarea').value==='Fixture reading question'"))
  click('.mobile-sheet-close')
  wait(lambda:js("document.querySelector('.mobile-sheet').dataset.sheetHidden==='true'"))
@@ -1013,7 +1155,7 @@ try:
  wait(lambda:js("document.querySelector('.mobile-chat-slot .turn-text')?.innerText.includes('Fixture local AI answer is complete')"),30)
  assert any('PAPEREAD MOBILE STUDY FIXTURE' in item['messages'][-1]['content'] for item in ai_requests if 'messages' in item)
  snap('phone-ai-answer.png')
- click('[data-reader-dock-key=guide]')
+ click('[data-reader-assistant-key=guide]')
  wait(lambda:js("document.querySelector('.mobile-sheet-body')?.innerText.includes('Fixture local guide is complete')"),30)
  snap('phone-ai-guide.png')
  click('.mobile-sheet-close')
@@ -1040,6 +1182,7 @@ try:
  wait(lambda:js("!![...document.querySelectorAll('.paper-card')].find(n=>n.textContent.includes('Research reading fixture'))"))
  clicktext('.paper-card','Research reading fixture')
  wait(lambda:js("!!document.querySelector('.pdf-page-frame canvas')"))
+ click('.tablet-reading-mode-handle')
  clicktext('.mobile-reader-modes button','PDF 翻译')
  wait(lambda:js("!!document.querySelector('.dual-pane-pdf canvas') && !!document.querySelector('.dual-pane-zh canvas')"),40)
  snap('tablet-dual.png')

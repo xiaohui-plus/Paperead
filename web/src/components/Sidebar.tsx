@@ -177,8 +177,9 @@ export function Sidebar({
             return <button key={item.key} type="button" data-nav-key={item.key} data-tour={`nav-${item.key}`} aria-current={!settingsOpen && active === item.key ? 'page' : undefined}
               data-active={!settingsOpen && active === item.key} onClick={() => navigateReading(item.key)}><Icon /><span>{item.key === 'library' ? '文献' : item.key === 'notes' ? '笔记' : '检索'}</span></button>
           })}
+          {updateVisible && !compact && <button type="button" disabled={updateBusy} onClick={installPrepared}><IconUpdate /><span>更新</span></button>}
           <button type="button" data-nav-key="settings" data-tour="settings-entry" aria-current={settingsOpen ? 'page' : undefined} data-active={settingsOpen} onClick={onSettings}><IconSettings /><span>设置</span></button>
-          {updateVisible && <button type="button" disabled={updateBusy} onClick={installPrepared}><IconUpdate /><span>更新</span></button>}
+          {updateVisible && compact && <button type="button" disabled={updateBusy} onClick={installPrepared}><IconUpdate /><span>更新</span></button>}
         </nav>
       </aside>
     </>

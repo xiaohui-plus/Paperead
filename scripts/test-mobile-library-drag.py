@@ -118,9 +118,11 @@ try:
 
  cdp('Runtime.enable');cdp('Page.enable');cdp('Network.enable');cdp('Network.setBlockedURLs',{'urls':['https://*','http://localhost:*']})
  url=f'http://127.0.0.1:{port}/?edition=mobile'
- size(390,844);cdp('Page.navigate',{'url':url})
- wait(lambda:js("!!document.querySelector('.mobile-new-folder') && !!document.querySelector('.library-notice')"))
- assert not js("!!document.querySelector('.mobile-folder-trigger')")
+ size(360,792);cdp('Page.navigate',{'url':url})
+ wait(lambda:js("!!document.querySelector('.mobile-new-folder') && !!document.querySelector('.library-main')"))
+ assert not js("!!document.querySelector('.mobile-folder-trigger') || !!document.querySelector('.library-notice')")
+ assert js("getComputedStyle(document.querySelector('.mobile-home-grid')).gridTemplateColumns.split(' ').length===3")
+ assert js("!document.querySelector('.workspace-library-heading p') && !!document.querySelector('.mobile-library-grid-heading .library-toolbar')")
  files=[]
  for i in range(3):
   f=run/f'fixture-{i}.pdf';d=fitz.open();page=d.new_page();page.insert_text((70,80),f'Mobile grid paper {i}',fontsize=18);d.set_metadata({'title':f'Mobile grid paper {i}'});d.save(f);d.close();files.append(str(f))
@@ -142,7 +144,13 @@ try:
  def end():touch('touchEnd',[]);time.sleep(.6)
  first,second,third=ids()
  print('initial ids',ids(),'boxes',[box(i) for i in ids()])
+ assert len({round(box(i)['y']) for i in ids()})==1, 'three columns must fit the real handset width'
+ assert js("document.querySelector('.library-main').scrollWidth===document.querySelector('.library-main').clientWidth")
  snap('root-3-papers.png')
+ for w,h in ((320,640),(390,844)):
+  size(w,h);time.sleep(.2);assert js("getComputedStyle(document.querySelector('.mobile-home-grid')).gridTemplateColumns.split(' ').length===3")
+  assert js("document.querySelector('.library-main').scrollWidth===document.querySelector('.library-main').clientWidth")
+ size(360,792);time.sleep(.25)
  # Edge reorder, not merge. Reorder must survive reload.
  start(second);dest(pt(first,.08,.42),.28);end()
  wait(lambda:ids()[0]==second)
@@ -196,6 +204,21 @@ try:
  assert not js("document.querySelector('.mobile-folder-tile').classList.contains('paper-card')")
  snap('tablet-folder-order.png')
  print('PASS standalone folder design, pinned folder reorder')
+ # A shelf of folders should show three on a 360px native viewport, not two.
+ size(360,792);time.sleep(.35)
+ for index,name in enumerate(['科研资料','课程笔记','阅读清单','计算机视觉'],3):
+  click('.mobile-new-folder');wait(lambda:js("!!document.querySelector('.mobile-library-edit input')"))
+  cdp('Input.insertText',{'text':name});js("document.querySelector('.mobile-library-edit form').requestSubmit()")
+  wait(lambda:js("document.querySelectorAll('.mobile-folder-tile').length==="+str(index)))
+  time.sleep(.2)
+ time.sleep(3)
+ geometry=js("[...document.querySelectorAll('.mobile-home-grid .mobile-folder-tile')].map(n=>({x:Math.round(n.getBoundingClientRect().x),y:Math.round(n.getBoundingClientRect().y),w:n.getBoundingClientRect().width}))")
+ assert len(geometry)==6 and len({a['y'] for a in geometry[:3]})==1 and len({a['x'] for a in geometry[:3]})==3,geometry
+ assert js("document.querySelector('.library-main').scrollWidth===document.querySelector('.library-main').clientWidth")
+ assert abs(box(first)['h']-box(folder_ids[0])['h'])<=15,(box(first),box(folder_ids[0]))
+ snap('phone-three-columns-folders.png')
+ print('PASS physical-size phone grid contains six folders, three across',geometry)
+
 finally:
  try:ws.close()
  except:pass

@@ -1,3 +1,4 @@
+import type { PDFDocumentProxy } from 'pdfjs-dist'
 import {
   lazy,
   Suspense,
@@ -12,6 +13,7 @@ import {
 } from 'react'
 import type { Block, Paper, ReaderContextItem, ReaderQuote, ReaderQuoteDraft, ViewMode } from '../types'
 import { loadPaper, loadPaperPreview } from '../lib/api'
+import { mergeExtractedMetadata } from '../lib/readerMetadata'
 import { prefetchGuide } from './GuidePanel'
 import { reparsePaper } from '../lib/library'
 import { outlineOf } from '../lib/blocks'
@@ -74,6 +76,8 @@ import { PdfPaneChrome } from './PdfPaneChrome'
 
 import { EngineDownloadDialog } from './EngineDownloadDialog'
 import { TranslationSkeleton } from './TranslationSkeleton'
+import { useMobilePdfTranslation } from './useMobilePdfTranslation'
+import { MobilePdfTranslationPanel } from './MobilePdfTranslationPanel'
 import { flowViewport, lastFlowIndex, stableJobProgress, translationEstimate, translationPollDelay, type ReaderJobProgress } from '../lib/readerFlow'
 import { SettingsDialog } from './SettingsDialog'
 
@@ -217,6 +221,7 @@ type UndoEntry =
   | { type: 'create'; id: string; location: UndoLocation }
   | { type: 'remove'; data: Annotation; location: UndoLocation }
   | { type: 'update'; id: string; prev: Record<string, unknown>; location: UndoLocation }
+  | {type:'ink-group';entries:{id:string;prev:Record<string,unknown>}[];location:UndoLocation}
 
 /** 记录一次修改前的旧值，只取本次 patch 涉及的字段。 */
 function undoPatchOf(item: Annotation | undefined, patch: Record<string, unknown>) {
@@ -224,6 +229,8 @@ function undoPatchOf(item: Annotation | undefined, patch: Record<string, unknown
   if (!item) return prev
   if ('color' in patch) prev.color = item.color
   if ('note' in patch) prev.note = item.note
+  if ('strokes' in patch) prev.strokes = item.strokes ?? []
+  if ('rects' in patch) prev.rects = item.rects ?? []
   if ('line_style' in patch) prev.line_style = item.line_style ?? null
   if ('url' in patch) prev.url = item.url ?? null
   if ('link_page' in patch) prev.link_page = item.link_page ?? null
@@ -254,14 +261,18 @@ function annotationInputOf(item: Annotation): Parameters<typeof addAnnotation>[1
 
 export function ReaderView({ paperId, onBack, active = true, onTitle }: Props) {
   const [paper, setPaper] = useState<Paper | null>(null)
+  const [pdfDirectoryDoc, setPdfDirectoryDoc] = useState<{ paperId: string; doc: PDFDocumentProxy } | null>(null)
+  const captureDirectoryDoc = useCallback((doc: PDFDocumentProxy) => setPdfDirectoryDoc({paperId, doc}), [paperId])
   const [error, setError] = useState('')
   const [parsing, setParsing] = useState(false)
   const [blocksReady, setBlocksReady] = useState(false)
   const [parseError, setParseError] = useState('')
+  const [localReflowNotice, setLocalReflowNotice] = useState('')
   const [loadEpoch, setLoadEpoch] = useState(0)
   const retryParse = async () => {
     setParseError('')
     setParsing(true)
+    if (paperId.startsWith('localpdf-')) { setLoadEpoch(n=>n+1); return }
     try {
       const cfg = visionModel()
       await reparsePaper(paperId, cfg ? toPayload(cfg) : null)
@@ -370,10 +381,10 @@ export function ReaderView({ paperId, onBack, active = true, onTitle }: Props) {
   }, [])
   // 面板里点目录/重点/图表时，PDF 视图要滚到对应页
   const [pdfJump, setPdfJump] = useState<{ page: number; token: number } | null>(null)
-  const [dualRightJump, setDualRightJump] = useState<{ page: number; token: number } | null>(null)
   const jumpSeq = useRef(0)
   // 设置只由用户点齿轮/侧栏打开；刷新页面不自动弹
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const [connectionSettings, setConnectionSettings] = useState(false)
   const [configured, setConfigured] = useState(() =>
     Boolean(readyModel(loadModelSettings(), 'answer')),
   )
@@ -431,7 +442,13 @@ export function ReaderView({ paperId, onBack, active = true, onTitle }: Props) {
   const [autoTranslate, setAutoTranslate] = useState(loadAutoTranslate)
   // 当前目标译文语种：与原文语种一致时默认不自动翻译
   const [targetLang, setTargetLang] = useState(loadTargetLang)
-  const [translatedPdfReady, setTranslatedPdfReady] = useState(false)
+  const [serverTranslatedPdfReady, setTranslatedPdfReady] = useState(false)
+  const localPdfRemote = isMobileShell() && paperId.startsWith('localpdf-')
+  const mobilePdfTranslation = useMobilePdfTranslation({
+    enabled:localPdfRemote, paperId, lang:targetLang, pdfUrl:localPdfUrl,
+    pages:paper?.page_count||0, entered:dualMode,
+  })
+  const translatedPdfReady = localPdfRemote ? Boolean(mobilePdfTranslation.url) : serverTranslatedPdfReady
   const [translatedPdfVersion, setTranslatedPdfVersion] = useState(0)
   // 该论文是否已产出译文 PDF：决定原文页顶栏是「PDF 翻译」入口还是「原文 / 译文 / 对照」三态。
   // null = 探测中（避免入口先闪一下再切换）。
@@ -471,13 +488,14 @@ export function ReaderView({ paperId, onBack, active = true, onTitle }: Props) {
   const [reflowTool, setReflowTool] = useState<PdfTool | null>(null)
 
   // 译文 PDF：P2 生成的页级回填产物，右栏直接用 pdf.js 渲染它
-  const translatedPdfUrl =
+  const translatedPdfUrl = localPdfRemote ? mobilePdfTranslation.url :
     paperId !== 'demo'
       ? `/api/papers/${encodeURIComponent(paperId)}/translated-pdf?lang=${encodeURIComponent(targetLang)}&v=${translatedPdfVersion}`
       : ''
   // 译文页图：双栏右侧的视觉层（PNG 由后端 PyMuPDF 预渲染并缓存），
   // 宽度按「显示宽度 × 整站 1.2 缩放 × 2 倍像素」取，保证高 DPI 下不发虚。
   const translatedPageUrls = useMemo(() => {
+    if(localPdfRemote)return {}
     const map: Record<number, string> = {}
     const count = Math.max(1, paper?.page_count || 1)
     for (let n = 1; n <= count; n += 1) {
@@ -486,7 +504,7 @@ export function ReaderView({ paperId, onBack, active = true, onTitle }: Props) {
       )
     }
     return map
-  }, [paper?.page_count, paperId, targetLang, translatedPdfVersion])
+  }, [paper?.page_count, paperId, targetLang, translatedPdfVersion, localPdfRemote])
   // 当前论文原文语种：中文文献打开时默认关掉自动翻译
   const [paperLang, setPaperLang] = useState<PaperLang>('unknown')
   // 示例数据没有后端，标注/进度只在真实论文上启用
@@ -814,7 +832,7 @@ export function ReaderView({ paperId, onBack, active = true, onTitle }: Props) {
   const pdfStartPending = useRef(false)
   const translateAll = useCallback(
     async (_action: 'toggle' | 'enter' = 'enter', opts?: { force?: boolean }) => {
-      if (readerViewIntent.current !== 'dual' || paperId === 'demo' ||
+      if (localPdfRemote || readerViewIntent.current !== 'dual' || paperId === 'demo' ||
           pdfStartPending.current || fullRunning.current) return
       const current = paperRef.current
       if (!current) return
@@ -940,12 +958,12 @@ export function ReaderView({ paperId, onBack, active = true, onTitle }: Props) {
         setTranslateStarting(false)
       }
     },
-    [blocksReady, paperId, autoHighlights, checkTranslatedPdf, pollTranslationJob],
+    [blocksReady, paperId, autoHighlights, checkTranslatedPdf, pollTranslationJob, localPdfRemote],
   )
 
   // 打开论文 / 切回阅读页：有运行中的任务就自动接上；暂停则提示继续。
   useEffect(() => {
-    if (paperId === 'demo' || !blocksReady) return
+    if (paperId === 'demo' || paperId.startsWith('localpdf-') || !blocksReady) return
     let alive = true
     void getActiveTranslationJob(paperId, targetLang)
       .then((job) => {
@@ -983,7 +1001,7 @@ export function ReaderView({ paperId, onBack, active = true, onTitle }: Props) {
   const dualAutoStarted = useRef(false)
   const manualEnterRef = useRef(false)
   useEffect(() => {
-    if (!dualMode) {
+    if (!dualMode || localPdfRemote) {
       dualAutoStarted.current = false
       manualEnterRef.current = false
       return
@@ -995,7 +1013,7 @@ export function ReaderView({ paperId, onBack, active = true, onTitle }: Props) {
       return
     }
     void translateAll('enter')
-  }, [dualMode, translateAll, blocksReady])
+  }, [dualMode, translateAll, blocksReady, localPdfRemote])
 
   // 进入双栏时记下当前页作为右栏起点；之后左右只按滚动比例联动，不再按页跳转
   useEffect(() => {
@@ -1216,6 +1234,7 @@ export function ReaderView({ paperId, onBack, active = true, onTitle }: Props) {
     setError('')
     setBlocksReady(false)
     setParseError('')
+    setLocalReflowNotice('')
     setParsing(false)
     setVisiblePage(1)
     setSettledPage(1)
@@ -1241,6 +1260,11 @@ export function ReaderView({ paperId, onBack, active = true, onTitle }: Props) {
         setPdfPage(local.paper.progress?.page || 1)
         setVisiblePage(local.paper.progress?.page || 1)
         setPaper(local.paper)
+        if (paperId.startsWith('localpdf-') && local.textIndexReady) {
+          setLocalReflowNotice(local.textIndexArtworkIncomplete
+            ? '部分图表或公式无法可靠重排'
+            : local.textIndexedPages && local.textIndexedPages < local.paper.page_count ? '部分页面尚未重排' : '')
+        }
         if (paperId.startsWith('localpdf-') && !local.textIndexReady) {
           setBlocksReady(false)
           setParsing(true)
@@ -1248,9 +1272,15 @@ export function ReaderView({ paperId, onBack, active = true, onTitle }: Props) {
             const indexed = await ensureLocalPdfText(paperId, local.pdfUrl!)
             if (!alive) return
             if (indexed) {
-              const next = { ...local.paper, blocks: indexed.blocks, page_sizes: indexed.pageSizes }
+              const next = mergeExtractedMetadata({ ...local.paper, blocks: indexed.blocks, page_sizes: indexed.pageSizes }, indexed.metadata)
+              setLocalReflowNotice(indexed.artworkIncomplete ? '部分图表或公式无法可靠重排' : indexed.indexedPages < local.paper.page_count ? '部分页面尚未重排' : '')
               setPaper(next)
               adoptPaperLanguage(next)
+              // A v1 local index may have moved uniquely matched real source annotations.
+              // Refresh from the durable local store after migration, not from stale UI ids.
+              if (indexed.legacyIndexPreserved) {
+                void listAnnotations(paperId).then(rows => { if (alive) setAnnotations(rows) }).catch(() => undefined)
+              }
               if (!indexed.blocks.length) setParseError('此 PDF 没有可读取的文字层，请先 OCR。')
             }
           } catch {
@@ -1375,6 +1405,14 @@ export function ReaderView({ paperId, onBack, active = true, onTitle }: Props) {
     }
   }, [paperId, annotationsEnabled, targetLang])
 
+  useEffect(()=>{
+    if(!annotationsEnabled)return
+    let alive=true
+    const onSync=()=>{void listAnnotations(paperId).then(rows=>{if(alive)setAnnotations(rows)}).catch(()=>undefined)}
+    window.addEventListener('paperead:sync-v2-changed',onSync)
+    return()=>{alive=false;window.removeEventListener('paperead:sync-v2-changed',onSync)}
+  },[paperId,annotationsEnabled])
+
   // 设置里切换「自动阅读重点」：立即生效，不用刷新
   useEffect(() => {
     const onChanged = (event: Event) => {
@@ -1457,6 +1495,22 @@ export function ReaderView({ paperId, onBack, active = true, onTitle }: Props) {
         const autoPair = keys.length === 1 && keys[0] === 'pair'
         if (!autoPair && item) {
           pushUndo({ type: 'update', id, prev, location: locationOfAnnotation(item, view) })
+        }
+      },
+      updateInkGroup: async (patches) => {
+        const view = undoViewRef.current
+        const initial=annotationsRef.current.filter(a=>patches.some(p=>p.id===a.id))
+        if(initial.length!==patches.length||initial.some(a=>!isDrawStrokeAnnotation(a)))throw new Error('Invalid group')
+        const done:{id:string;prev:Record<string,unknown>}[]=[]
+        try{
+          for(const {id,...patch} of patches){
+            const item=initial.find(a=>a.id===id)!
+            const row=await updateAnnotation(paperId,id,patch)
+            done.push({id,prev:undoPatchOf(item,patch)})
+            setAnnotations(items=>items.map(a=>a.id===row.id?row:a))
+          }
+        }finally{
+          if(done.length)pushUndo({type:'ink-group',entries:done,location:locationOfAnnotation(initial[0],view)})
         }
       },
       remove: async (id) => {
@@ -1576,6 +1630,13 @@ export function ReaderView({ paperId, onBack, active = true, onTitle }: Props) {
     restored.current = true
     const hash = decodeURIComponent(window.location.hash.slice(1))
     const progress = paper.progress
+    // On mobile, a new document (or a PDF-only page-one bookmark) starts at
+    // the real paper title and its collapsed metadata, not below the hero.
+    // Existing reflow block anchors and page>1 reading positions are preserved.
+    if (narrowLayout && !hash && (!progress || (!progress.block_id && (!progress.pct || progress.page <= 1)))) {
+      if (scrollRef.current) scrollRef.current.scrollTop = 0
+      return
+    }
     // 未读论文默认从摘要开始：封面标题、作者与单位已经在 hero 里折叠，
     // 正文流不再从首页的作者/投稿信息读起。已读论文仍回到上次位置。
     if (!hash && (!progress || (!progress.block_id && !progress.pct))) {
@@ -1602,7 +1663,7 @@ export function ReaderView({ paperId, onBack, active = true, onTitle }: Props) {
         el.scrollTop = (progress.pct / 100) * Math.max(0, el.scrollHeight - el.clientHeight)
       }
     }, 120)
-  }, [paper, pdfMode, annotationsEnabled, blocksReady, active])
+  }, [paper, pdfMode, annotationsEnabled, blocksReady, active, narrowLayout])
 
   // 滚动停稳后低频上报，避免每帧写盘
   const readerReady = Boolean(paper) && blocksReady && active
@@ -1857,9 +1918,16 @@ export function ReaderView({ paperId, onBack, active = true, onTitle }: Props) {
     )
     const ids = priorityBlocks(paper.blocks, visibleBlocks, pdfMode, page)
     const wanted = new Set(ids)
+    // The reflow title lives in the metadata header instead of a body block.
+    // Translate the document-backed title once on the first page with the
+    // ordinary user-enabled translation queue.
+    if (isLocalReadingDocument(paperId) && page === 1 && !paper.title_zh) {
+      const heading = eligible.find(b => b.kind === 'title' && b.page === 1 && !b.translated)
+      if (heading) wanted.add(heading.id)
+    }
     const selected = eligible.filter((b) => wanted.has(b.id) && !b.translated && (translationFailuresRef.current[b.id] ?? 0) < 2)
     if (selected.length) void ensurePages([...new Set(selected.map((b) => b.page))], selected.map((b) => b.id))
-  }, [paper, settledPage, pdfMode, dualMode, visibleBlocks, ensurePages, translationRetry, manifestStatus, blocksReady, active, autoTranslate])
+  }, [paper, settledPage, pdfMode, dualMode, visibleBlocks, ensurePages, translationRetry, manifestStatus, blocksReady, active, autoTranslate, paperId])
 
   // 滚动停稳 700ms 才算「用户停留」，快速滑动过程中不触发翻译
   useEffect(() => {
@@ -2126,7 +2194,7 @@ export function ReaderView({ paperId, onBack, active = true, onTitle }: Props) {
    * the contextual only-translation toggle changes layout, not the job. */
   const setPdfReadingMode = (next: 'source' | 'zh' | 'dual') => {
     if (next === 'source') { enterOriginal(); return }
-    if (!canShowPdf || paperId.startsWith('localpdf-')) return
+    if (!canShowPdf || (paperId.startsWith('localpdf-') && !localPdfRemote)) return
     readerViewIntent.current = 'dual'
     const showSource = next === 'dual' && (!isMobileShell() || window.innerWidth >= 760)
     if (dualMode) {
@@ -2156,8 +2224,10 @@ export function ReaderView({ paperId, onBack, active = true, onTitle }: Props) {
     setDualMode(true)
     setPdfMode(false)
     rememberReadingView('dual')
-    if (hasTranslatedPdf === true || translatedPdfReady) setTranslatedPdfReady(true)
-    void translateAll('enter')
+    if (!localPdfRemote) {
+      if (hasTranslatedPdf === true || translatedPdfReady) setTranslatedPdfReady(true)
+      void translateAll('enter')
+    }
   }
 
   const togglePdfExpand = () => {
@@ -2263,6 +2333,14 @@ export function ReaderView({ paperId, onBack, active = true, onTitle }: Props) {
         const row = await addAnnotation(paperId, annotationInputOf(entry.data))
         setAnnotations((prev) => [...prev, row])
         focusId = row.id
+      } else if(entry.type==='ink-group'){
+        // Retain only unfinished restores if a request fails during group undo.
+        while(entry.entries.length){
+          const part=entry.entries[entry.entries.length-1]
+          const row=await updateAnnotation(paperId,part.id,part.prev as Parameters<typeof updateAnnotation>[2])
+          setAnnotations(items=>items.map(a=>a.id===row.id?row:a))
+          entry.entries.pop()
+        }
       } else {
         await updateAnnotation(
           paperId,
@@ -2464,16 +2542,8 @@ export function ReaderView({ paperId, onBack, active = true, onTitle }: Props) {
           onBack()
         })}
         hasTranslation={translated > 0}
-        translating={pdfMode || dualMode ? fullTranslating : pageTranslating}
+        translating={pdfMode || dualMode ? localPdfRemote ? ['uploading','running','downloading'].includes(mobilePdfTranslation.state.phase) : fullTranslating : pageTranslating}
         page={dualMode && !dualShowSource ? dualPageRight : pdfMode || dualMode ? pdfPage : visiblePage}
-        onJumpPage={target => {
-          if (dualMode && dualShowSource) {
-            // Header jump targets both visible panes, even if their ordinary scrolling is independent.
-            jumpSeq.current += 1
-            const command = {page: target, token: jumpSeq.current}
-            setPdfJump(command);setDualRightJump(command);setPdfPage(target);setDualPageRight(target)
-          } else jump('', target)
-        }}
         canShowPdf={canShowPdf}
         pdfMode={pdfMode}
         pdfHref={pdfHref}
@@ -2482,7 +2552,7 @@ export function ReaderView({ paperId, onBack, active = true, onTitle }: Props) {
         pdfReview={dualMode && dualShowSource ? notesDockOpen : pdfReview}
         narrow={narrowLayout}
         localPdfOnly={paperId.startsWith('localpdf-')}
-        localCopy={localKind !== 'none'}
+        localPdfRemote={localPdfRemote}
         onTogglePdfReview={toggleReviewEntry}
         panelCollapsed={panelHidden}
         onTogglePanel={togglePanel}
@@ -2606,7 +2676,7 @@ export function ReaderView({ paperId, onBack, active = true, onTitle }: Props) {
             onSplitRatioChange={setDualSplit}
 
             progress={
-              translatedPdfReady || skeletonPhase === 'idle'
+              localPdfRemote || translatedPdfReady || skeletonPhase === 'idle'
                 ? null
                 : {
                     done: progressDone,
@@ -2642,6 +2712,7 @@ export function ReaderView({ paperId, onBack, active = true, onTitle }: Props) {
                   onZoomWheel={zoomDualLeftByWheel}
                   jump={pdfJump}
                   onPageChange={setPdfPage}
+                  onDocumentLoaded={narrowLayout ? captureDirectoryDoc : undefined}
                   pageUrls={pageUrls}
                   pdfUrl={pdfHref}
                   annotations={annotations}
@@ -2683,7 +2754,7 @@ export function ReaderView({ paperId, onBack, active = true, onTitle }: Props) {
                     onToolChange={setPdfTool}
                     onZoomWheel={zoomDualRightByWheel}
                     onPageChange={setDualPageRight}
-                    jump={!dualShowSource ? pdfJump : dualRightJump}
+                    jump={!dualShowSource ? pdfJump : null}
                     pageUrls={translatedPageUrls}
                     pdfUrl={translatedPdfUrl}
                     annotations={annotations}
@@ -2697,6 +2768,10 @@ export function ReaderView({ paperId, onBack, active = true, onTitle }: Props) {
                     reviewMode={pdfReview && !dualShowSource && !narrowLayout}
                   />
                 </Suspense>
+              ) : localPdfRemote ? (
+                <MobilePdfTranslationPanel translation={mobilePdfTranslation} onSettings={worker => {
+                  setConnectionSettings(worker==='paired');setSettingsOpen(true)
+                }} />
               ) : (
                 <TranslationSkeleton
                   pageCount={paper.page_count}
@@ -2766,6 +2841,7 @@ export function ReaderView({ paperId, onBack, active = true, onTitle }: Props) {
               onZoomWheel={zoomByWheel}
               jump={pdfJump}
               onPageChange={setPdfPage}
+                  onDocumentLoaded={narrowLayout ? captureDirectoryDoc : undefined}
               pageUrls={pageUrls}
               pdfUrl={pdfHref}
               annotations={annotations}
@@ -2781,6 +2857,9 @@ export function ReaderView({ paperId, onBack, active = true, onTitle }: Props) {
           </PdfPaneChrome>
         ) : (
           <Reader
+            compactMetadata={narrowLayout}
+            sourceNotice={localReflowNotice}
+            onOpenOriginal={() => setPdfReadingMode('source')}
             reviewMode={pdfReview && !narrowLayout}
             focusAnnotation={focusAnnotation}
             tool={reflowTool}
@@ -2825,6 +2904,7 @@ export function ReaderView({ paperId, onBack, active = true, onTitle }: Props) {
         <MobileDock
           active={active}
           localPdfOnly={paperId.startsWith('localpdf-')}
+          pdfDocument={pdfDirectoryDoc?.paperId === paperId ? pdfDirectoryDoc.doc : null}
           contentReady={blocksReady}
           paperId={paperId}
           paper={paper}
@@ -2856,7 +2936,8 @@ export function ReaderView({ paperId, onBack, active = true, onTitle }: Props) {
 
       <SettingsDialog
         open={active && settingsOpen}
-        onClose={() => setSettingsOpen(false)}
+        onClose={() => {setSettingsOpen(false);setConnectionSettings(false)}}
+        initialConnection={connectionSettings}
         initialKind={settingsKind}
         sampleImage={sampleImage}
         onSaved={(next) => {

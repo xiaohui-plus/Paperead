@@ -39,9 +39,10 @@ export async function loadPaper(paperId = 'demo'): Promise<Paper> {
   return {
     paper_id: paperId,
     title: data.title ?? '',
-    title_zh: '',
-    authors: data.authors ?? '',
-    affiliation: '',
+    title_zh: typeof data.title_zh === 'string' ? data.title_zh : '',
+    authors: typeof data.authors === 'string' ? data.authors : '',
+    affiliation: typeof data.affiliation === 'string' ? data.affiliation : '',
+    ...(data.bibliography && typeof data.bibliography === 'object' && !Array.isArray(data.bibliography) ? { bibliography: data.bibliography } : {}),
     page_count: data.page_count ?? 0,
     page_sizes: data.page_sizes ?? [],
     columns: data.columns ?? 1,

@@ -283,7 +283,7 @@ async def _tavily(query: str, limit: int) -> list[dict]:
             r.raise_for_status()
             data = r.json()
     except Exception as e:  # noqa: BLE001
-        log.warning("Tavily 搜索失败：%s", e)
+        log.warning("Tavily 搜索失败：%s",type(e).__name__)
         return []
     out = []
     for item in data.get("results") or []:
@@ -305,7 +305,7 @@ async def _so360(query: str, limit: int) -> list[dict]:
             return []
         return parse_360(r.text, limit)
     except Exception as e:  # noqa: BLE001
-        log.info("360 搜索失败：%s", e)
+        log.info("360 搜索失败：%s",type(e).__name__)
         return []
 
 
@@ -319,7 +319,7 @@ async def _bing(query: str, limit: int) -> list[dict]:
             if hits:
                 return hits
         except Exception as e:  # noqa: BLE001
-            log.info("Bing(%s) 失败：%s", url, e)
+            log.info("Bing(%s) 失败：%s", url,type(e).__name__)
     return []
 
 
@@ -333,7 +333,7 @@ async def _ddg(query: str, limit: int) -> list[dict]:
                 return []
             return parse_ddg(r.text, limit)
     except Exception as e:  # noqa: BLE001
-        log.info("DuckDuckGo 失败：%s", e)
+        log.info("DuckDuckGo 失败：%s",type(e).__name__)
         return []
 
 
@@ -363,7 +363,7 @@ async def search_academic(query: str, limit: int = 3) -> list[dict]:
                 _academic_block_until = time.time() + 120
                 return []
         except Exception as e:  # noqa: BLE001
-            log.info("OpenAlex 搜索失败（第 %s 次）：%s", attempt + 1, e)
+            log.info("OpenAlex 搜索失败（第 %s 次）：%s", attempt + 1,type(e).__name__)
         await asyncio.sleep(0.5)
     return []
 
@@ -412,7 +412,7 @@ async def search(query: str, limit: int = 4) -> list[dict]:
 
     _cache_put(key, results)
     if not results:
-        log.info("网络检索无结果：%s", query[:80])
+        log.info("搜索未找到相关结果")
     return results
 
 

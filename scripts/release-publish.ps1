@@ -12,6 +12,7 @@ param(
     [string]$Notes = "",
     [switch]$SkipGithub,
     [switch]$SkipGitee,
+    [switch]$RequireAndroid,
     # 依赖（引擎/node/pandoc）已迁到独立仓库时跳过主仓库上传，释放配额。
     # 迁移期先保持 false：新依赖仓库发布完成后再用它，避免旧客户端断供。
     [switch]$SkipDeps
@@ -100,13 +101,17 @@ if ($zipOverGiteeLimit) {
 # 默认只发 Windows 安装包；存在本版本 APK 时才一并发布 Android 更新。
 $hasAndroid = $null -ne $android -and (Test-Path $android.FullName)
 if (-not $hasAndroid) {
+    if ($RequireAndroid) { throw "本次明确要求 Android 正式包，但缺少 $tag APK" }
     Write-Host "未发现 $tag 的 APK，本次按仅 Windows 发布（不更新 android.json）" -ForegroundColor Yellow
 }
+if ($hasAndroid -and $android.Length -gt 104857600) { throw "Android APK exceeds Gitee attachment limit" }
 
 $manifest = Get-Content $latestJson -Raw | ConvertFrom-Json
 if ($manifest.version -ne $Version) {
     throw "latest.json 版本 $($manifest.version) != $Version，先用 make_latest_json.py 重新生成"
 }
+if ((Get-Content -LiteralPath ($installer + ".sig") -Raw).Trim() -ne $manifest.platforms.'windows-x86_64'.signature) { throw "latest.json 安装包签名不匹配" }
+if ((Get-Item -LiteralPath $installer).Length -gt 104857600) { throw "Windows installer exceeds Gitee attachment limit" }
 if ("$($manifest.platforms.'windows-x86_64'.url)" -notmatch "gitee\.com") {
     Write-Host "WARN: latest.json 的下载 url 未指向 Gitee，国内用户更新会走慢通道" -ForegroundColor Yellow
 }
@@ -117,17 +122,33 @@ $python = Join-Path $root ".venv-build\Scripts\python.exe"
 if (-not (Test-Path $python)) { $python = "python" }
 if ($hasAndroid) {
     $androidNotes = if ($Notes) { $Notes } else { "Paperead $tag" }
-    $notesFile = Join-Path $root "release\android-notes.txt"
-    Set-Content -LiteralPath $notesFile -Value $androidNotes -Encoding UTF8
-    & $python "scripts\make_android_json.py" `
-        --version $Version `
-        --apk $android.FullName `
-        --url "https://gitee.com/$GiteeRepo/releases/download/$tag/$apkName" `
-        --notes-file $notesFile `
-        --out $androidJson
-    Remove-Item -LiteralPath $notesFile -ErrorAction SilentlyContinue
-    if ($LASTEXITCODE -ne 0 -or -not (Test-Path $androidJson)) { throw "生成 android.json 失败" }
+    $androidUrl = "https://gitee.com/$GiteeRepo/releases/download/$tag/$apkName"
+    $fallbackUrl = "https://github.com/$GithubRepo/releases/download/$tag/$apkName"
+    $apkHash = (Get-FileHash -LiteralPath $android.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+    $current = $null
+    if (Test-Path -LiteralPath $androidJson) {
+        try { $current = Get-Content -LiteralPath $androidJson -Raw | ConvertFrom-Json } catch {}
+    }
+    if (-not $current -or $current.version -ne $Version -or $current.sha256 -ne $apkHash -or $current.size -ne $android.Length -or $current.url -ne $androidUrl -or $current.fallback_urls -notcontains $fallbackUrl) {
+        $notesFile = Join-Path $root "release\\android-notes.txt"
+        Set-Content -LiteralPath $notesFile -Value $androidNotes -Encoding UTF8
+        & $python "scripts\\make_android_json.py" `
+            --version $Version `
+            --apk $android.FullName `
+            --url $androidUrl `
+            --fallback-url $fallbackUrl `
+            --notes-file $notesFile `
+            --out $androidJson
+        $manifestExit = $LASTEXITCODE
+        Remove-Item -LiteralPath $notesFile -ErrorAction SilentlyContinue
+        if ($manifestExit -ne 0 -or -not (Test-Path $androidJson)) { throw "生成 android.json 失败" }
+    }
 }
+# Final checksums must cover the same actual binaries and manifests on BOTH
+# release platforms; the Windows-only CI checksum predates the Android APK.
+$finalReleaseFiles = @($installer, ($installer + ".sig"), $installerZip, $latestJson)
+if ($hasAndroid) { $finalReleaseFiles += @($android.FullName, $androidJson) }
+$finalReleaseFiles | ForEach-Object { "$((Get-FileHash -LiteralPath $_ -Algorithm SHA256).Hash)  $(Split-Path -Leaf $_)" } | Set-Content -LiteralPath $sums -Encoding UTF8
 
 Write-Host "发版版本：$tag"
 
@@ -162,9 +183,18 @@ if (-not $SkipGithub) {
     $uploaded = @()
     foreach ($extra in $extras) {
         $name = Split-Path -Leaf $extra
-        if (@($rel.assets) | Where-Object { $_.name -eq $name }) {
-            Write-Host "GitHub: $name 已存在，跳过"
-            continue
+        $existing = @($rel.assets) | Where-Object { $_.name -eq $name } | Select-Object -First 1
+        if ($existing) {
+            $localHash = (Get-FileHash -LiteralPath $extra -Algorithm SHA256).Hash.ToLowerInvariant()
+            $same = [int64]$existing.size -eq (Get-Item -LiteralPath $extra).Length -and ($existing.digest -eq "sha256:$localHash")
+            if ($same) { Write-Host "GitHub: $name 已校验一致，跳过"; continue }
+            if ($rel.draft -and $name -in @("SHA256SUMS.txt", "android.json")) {
+                # Only regenerate metadata on an unpublished draft; never
+                # overwrite an already distributed installer or public version.
+                Invoke-RestMethod -Method Delete -Uri "https://api.github.com/repos/$GithubRepo/releases/assets/$($existing.id)" @gh | Out-Null
+            } elseif (-not $existing.digest -and [int64]$existing.size -eq (Get-Item -LiteralPath $extra).Length) {
+                Write-Host "GitHub: $name 已存在且大小一致（该附件无远端摘要），跳过"; continue
+            } else { throw "GitHub 现有附件 $name 与待发布物料冲突，不自动覆盖" }
         }
         # 注意：必须用 ${upload}，否则 PowerShell 会把 "?name" 当成变量名的一部分
         $uri = "${upload}?name=$([uri]::EscapeDataString($name))"

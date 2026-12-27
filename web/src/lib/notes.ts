@@ -1,6 +1,8 @@
 /** 外部论文笔记（本地导入）API 客户端。 */
 
 import { isDesktopApp } from './update'
+import { cachedDiscovery, DISCOVERY_ORIGIN, discoveryJson, isFiniteNumber, isRecord, rememberDiscovery, strictJson, useOfficialDiscovery, validString, type CachedDiscovery } from './discovery'
+import { apiFetch, hasMobileServer } from './mobile'
 
 export interface NoteRow {
   id: string
@@ -24,7 +26,7 @@ export interface NoteBlock {
   translatable?: boolean
 }
 
-export interface NoteDetail extends NoteRow {
+export interface NoteDetail extends NoteRow, CachedDiscovery {
   blocks: NoteBlock[]
   sections: Record<string, string>
   /** 已关联的文献库论文 id；为空表示还没导入 PDF */
@@ -49,15 +51,16 @@ export interface NoteHit {
 }
 
 async function jsonFetch<T>(url: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(url, init)
-  const data = await res.json().catch(() => ({}))
-  if (!res.ok) {
-    const detail = (data as { detail?: string }).detail
-    if (detail && detail !== 'Not Found') throw new Error(detail)
-    if (res.status === 404) throw new Error('接口不存在，后端可能还是旧版本，请重启服务')
-    throw new Error(detail || `HTTP ${res.status}`)
-  }
-  return data as T
+  return strictJson<T>(await fetch(url, init))
+}
+
+function validNote(value: unknown): value is NoteDetail {
+  return isRecord(value) && validString(value.id) && validString(value.title) && validString(value.source_path)
+    && Array.isArray(value.blocks) && value.blocks.every(block => isRecord(block) && validString(block.kind) && validString(block.text))
+    && isRecord(value.sections)
+}
+function validNoteResponse(value: unknown): value is { note: NoteDetail; cached: boolean } {
+  return isRecord(value) && validNote(value.note)
 }
 
 export async function listNotes(): Promise<NoteRow[]> {
@@ -72,7 +75,12 @@ export async function searchNotes(query: string): Promise<NoteHit[]> {
 }
 
 export async function getNote(id: string): Promise<NoteDetail> {
-  return jsonFetch<NoteDetail>(`/api/notes/${id}`)
+  if (useOfficialDiscovery()) {
+    const saved = cachedDiscovery('note:' + id, validNote)
+    if (saved) return {...saved, discovery_cache:true}
+    if (!hasMobileServer()) throw new Error('本机未缓存此笔记，请从笔记广场重新打开')
+  }
+  return strictJson(await apiFetch(`/api/notes/${encodeURIComponent(id)}`), validNote)
 }
 
 export async function importNotes(
@@ -106,17 +114,55 @@ export async function importNotePaper(
 }
 
 /** Fetch the selected paper's PDF only; mobile import never creates a remote library row. */
-export async function fetchNotePdf(noteId: string): Promise<Blob> {
-  const res = await fetch(`/api/notes/${encodeURIComponent(noteId)}/pdf`, {
-    cache: 'no-store', signal: AbortSignal.timeout(240_000),
-  })
+export async function fetchNotePdf(noteId: string, sourcePath?: string, onProgress?: (received: number, total: number) => void): Promise<Blob> {
+  const isPublic = useOfficialDiscovery() && !!sourcePath
+  let res: Response
+  if (isPublic) {
+    const path = sourcePath!.startsWith('docs/') ? sourcePath! : 'docs/' + sourcePath!
+    if (!/^docs\/[A-Z]{2,8}\d{4}\/[a-z0-9_-]{1,72}\/[^/\\:\x00-\x1f]{1,220}\.md$/.test(path) || path.includes('..') || path.length > 256)
+      throw new Error('笔记目录路径无效')
+    res = await fetch(DISCOVERY_ORIGIN + '/notes/pdf?' + new URLSearchParams({ path }), {
+      cache: 'no-store', credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer',
+      signal: AbortSignal.timeout(920_000),
+    })
+  } else {
+    if (useOfficialDiscovery() && !hasMobileServer()) throw new Error('没有可识别的公开笔记来源')
+    res = await apiFetch('/api/notes/' + encodeURIComponent(noteId) + '/pdf', {
+      cache: 'no-store', signal: AbortSignal.timeout(240_000),
+    })
+  }
   if (!res.ok) {
     const data = await res.json().catch(() => ({})) as { detail?: string }
-    throw new Error(data.detail || `下载 PDF 失败（HTTP ${res.status}）`)
+    throw new Error(data.detail || '下载 PDF 失败（HTTP ' + res.status + '）')
   }
-  const pdf = await res.blob()
-  if (pdf.size > 100 * 1024 * 1024) throw new Error('论文 PDF 超过 100 MB 下载上限')
+  const max = (isPublic ? 64 : 100) * 1024 * 1024
+  const declared = Number(res.headers.get('content-length') || 0)
+  if (declared > max || declared < 0) { await res.body?.cancel(); throw new Error('论文 PDF 超过下载上限') }
+  const chunks: Uint8Array<ArrayBuffer>[] = []
+  let count = 0
+  const reader = res.body?.getReader()
+  if (reader) {
+    try {
+      for (;;) {
+        const { value, done } = await reader.read()
+        if (done) break
+        count += value.byteLength
+        if (count > max) throw new Error('论文 PDF 超过下载上限')
+        chunks.push(new Uint8Array(value))
+        onProgress?.(count, declared)
+      }
+    } finally { await reader.cancel().catch(() => {}); reader.releaseLock() }
+  } else {
+    const data = new Uint8Array(await res.arrayBuffer())
+    count = data.byteLength
+    if (count > max) throw new Error('论文 PDF 超过下载上限')
+    chunks.push(data)
+    onProgress?.(count, declared)
+  }
+  const pdf = new Blob(chunks, { type: 'application/pdf' })
+  if (declared && declared !== pdf.size) throw new Error('PDF 下载不完整，请重试')
   if ((await pdf.slice(0, 5).text()) !== '%PDF-') throw new Error('服务器返回的不是 PDF，请稍后重试')
+  if (isPublic && !(await pdf.slice(-2048).text()).includes('%%EOF')) throw new Error('PDF 下载不完整，请重试')
   return pdf
 }
 
@@ -244,7 +290,7 @@ export interface CatalogCard {
   groups: CatalogGroup[]
 }
 
-export interface CatalogOverview {
+export interface CatalogOverview extends CachedDiscovery {
   status: {
     state: 'idle' | 'loading' | 'ready' | 'error'
     /** 构建阶段：fetching 拉文件树 / indexing 建检索索引 / ready */
@@ -273,7 +319,7 @@ export interface CatalogField {
   count: number
 }
 
-export interface CatalogResult {
+export interface CatalogResult extends CachedDiscovery {
   state: 'idle' | 'loading' | 'ready' | 'error'
   phase: string
   percent: number
@@ -300,7 +346,7 @@ export interface FieldTheme {
   count: number
 }
 
-export interface FieldResult {
+export interface FieldResult extends CachedDiscovery {
   items: FieldNote[]
   matched: number
   offset: number
@@ -309,13 +355,34 @@ export interface FieldResult {
   themes: FieldTheme[]
 }
 
+const validCatalogItem = (v: unknown): v is CatalogItem => isRecord(v)
+  && validString(v.path) && validString(v.title) && validString(v.conference) && validString(v.field)
+  && validString(v.label) && validString(v.slug)
+const validGroups = (v: unknown): v is CatalogGroup[] => Array.isArray(v) && v.every(group => isRecord(group)
+  && validString(group.name) && isFiniteNumber(group.count)
+  && Array.isArray(group.fields) && group.fields.every(field => isRecord(field) && validString(field.name)
+    && validString(field.label) && isFiniteNumber(field.count)))
+const validOverview = (v: unknown): v is CatalogOverview => isRecord(v)
+  && isRecord(v.status) && ['idle','loading','ready','error'].includes(String(v.status.state))
+  && isFiniteNumber(v.total) && isFiniteNumber(v.conferenceCount) && isFiniteNumber(v.fieldCount)
+  && validGroups(v.groups) && Array.isArray(v.conferences) && v.conferences.every(card => isRecord(card)
+    && validString(card.name) && isFiniteNumber(card.count) && validGroups(card.groups))
+const validCatalog = (v: unknown): v is CatalogResult => isRecord(v) && Array.isArray(v.items)
+  && v.items.every(validCatalogItem) && isFiniteNumber(v.matched)
+  && Array.isArray(v.conferences) && Array.isArray(v.fields)
+const validField = (v: unknown): v is FieldResult => isRecord(v) && Array.isArray(v.items)
+  && v.items.every(validCatalogItem) && isFiniteNumber(v.matched)
+  && Array.isArray(v.across) && Array.isArray(v.themes)
+const validDescriptions = (v: unknown): v is {descriptions: Record<string,string>} =>
+  isRecord(v) && isRecord(v.descriptions) && Object.values(v.descriptions).every(validString)
+
 /** 按需补摘要：一次最多 30 条，返回 path → description。 */
 export async function fetchDescriptions(
   paths: string[],
 ): Promise<Record<string, string>> {
   if (!paths.length) return {}
-  const data = await jsonFetch<{ descriptions: Record<string, string> }>(
-    '/api/notes/catalog/descriptions',
+  const data = await discoveryJson(
+    '/api/notes/catalog/descriptions', validDescriptions,
     { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ paths }) },
   )
   return data.descriptions
@@ -334,12 +401,12 @@ export async function fetchFieldNotes(
     limit: String(limit),
     offset: String(offset),
   })
-  return jsonFetch<FieldResult>(`/api/notes/catalog/field?${params}`)
+  return discoveryJson(`/api/notes/catalog/field?${params}`, validField)
 }
 
 /** 笔记广场目录：只取路径与标题，正文在点开时按需加载。 */
 export async function fetchOverview(): Promise<CatalogOverview> {
-  return jsonFetch<CatalogOverview>('/api/notes/catalog/overview')
+  return discoveryJson('/api/notes/catalog/overview', validOverview, undefined, x=>x.status.state==='ready' || x.total>0)
 }
 
 export async function fetchCatalog(params: {
@@ -355,7 +422,7 @@ export async function fetchCatalog(params: {
   if (params.q) search.set('q', params.q)
   search.set('limit', String(params.limit ?? 60))
   search.set('offset', String(params.offset ?? 0))
-  return jsonFetch<CatalogResult>(`/api/notes/catalog?${search}`)
+  return discoveryJson(`/api/notes/catalog?${search}`, validCatalog, undefined, x=>x.state!=='error')
 }
 
 export async function refreshCatalog(): Promise<CatalogResult> {
@@ -367,5 +434,12 @@ export async function fetchOnlineNote(
   path: string,
 ): Promise<{ note: NoteDetail; cached: boolean }> {
   const params = new URLSearchParams({ path })
-  return jsonFetch(`/api/notes/online?${params}`)
+  const result = await discoveryJson(`/api/notes/online?${params}`, validNoteResponse)
+  if (useOfficialDiscovery()) {
+    // Public responses cannot establish a local/remote private library association.
+    const note = { ...result.note, paper_id: undefined, discovery_cache: result.discovery_cache }
+    if (!result.discovery_cache) rememberDiscovery('note:' + note.id, note)
+    return { ...result, note }
+  }
+  return result
 }

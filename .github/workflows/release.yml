@@ -60,6 +60,10 @@ jobs:
           uv venv .venv-build --python 3.12
           uv pip install --python .venv-build\Scripts\python.exe -e ".[server]" pytest "pyinstaller>=6.10"
 
+      - name: Sync version from tag
+        shell: pwsh
+        run: .venv-build\Scripts\python.exe scripts\set_version.py "${{ github.ref_name }}"
+
       - name: Build frontend
         run: npm --prefix web run build
 
@@ -82,10 +86,6 @@ jobs:
         shell: pwsh
         run: .\scripts\stage-extension.ps1
 
-      - name: Sync version from tag
-        shell: pwsh
-        run: .venv-build\Scripts\python.exe scripts\set_version.py "${{ github.ref_name }}"
-
       - name: Seed NSIS cache
         shell: pwsh
         run: |
@@ -103,34 +103,24 @@ jobs:
           tagName: ${{ github.ref_name }}
           releaseName: "Paperead ${{ github.ref_name }}"
           releaseBody: |
-            ## 本次更新
+            ## Paperead 0.2.49：跨端阅读体验升级
 
-            - **文献库文件夹管理更顺手**：论文卡片操作收拢为「···」菜单（重新解析 / 下载 PDF / 移动到文件夹 / 删除）；支持直接拖动论文到左侧文件夹，也可通过菜单移动到文件夹；左侧「全部文献」改为「未归档」，只显示尚未归档的论文；文件夹之间直接切换，不再显示返回按钮
-            - **Zotero 登录与同步流程升级**：点击「Zotero 同步」先进入登录步骤，已登录自动跳过；新增 OAuth 授权登录，点击后在浏览器打开 Zotero 授权页，点「允许」自动完成登录，同时保留 API Key 高级方式；登录后自行选择「拉取到文库」或「上传到 Zotero」
-            - **阅读器与标注工具升级**：智能阅读面板、可折叠/拖拽笔盒、直线绘制、画笔颜色与橡皮设置（像素橡皮 / 笔画橡皮 / 文本橡皮）、批注连续预览与定位、窄屏标注工具收进浮层等
-            - **研究与综述工作区升级**：项目文件预览支持 PDF / DOCX / PPTX / 表格 / 代码 / 文本等连续预览，预览缓存与分页更稳定；新增子会话侧边对话、文件树与资源管理器交互优化、项目文件流式传输和笔记目录/缓存能力
-            - **依赖与模型设置优化**：首次安装依赖进度门控、跨数据目录复用已安装工具与笔记缓存；保存的模型 API Key 不再明文回显，支持通过环境变量引用密钥；优化模型参数适配与请求日志，方便排查接口问题
-            - **其他修复**：BabelDOC 原生 PDF 处理、离线笔记与搜索、后台任务状态、长耗时任务进度展示等体验优化
+            - **手机和平板**：紧凑文献库与三列卡片、浮动玻璃导航；平板支持双栏 PDF 翻译、可展开拖动并自动横竖排列的阅读模式与笔盒。
+            - **手写与批注**：钢笔、圆珠笔、铅笔、软头笔独立设置，压感、套索编辑、形状吸附、橡皮和撤销；触控拖动时保留点击及工具滚动。
+            - **阅读与智能助手**：改善 PDF 重排段落、公式、表格、图表及作者信息；导读与脉络采用中文展示，全文可读文本参与 AI 问答，公网公开知识检索结果可折叠。
+            - **文献检索与笔记广场**：手机、平板通过官方公开内容服务加载笔记和每日推荐，支持从可公开访问的论文来源导入 PDF。
+            - **同步与翻译**：设备配对后支持局域网、P2P 和加密临时中转，手机可将原版 PDF 翻译交给配对电脑或独立云端节点，使用自己的模型 API Key。
+            - **桌面端**：保留研究、综述工作区，改进 PDF 解析、阅读、同步和模型配置。Windows 安装包仍采用轻量依赖下载机制。
 
             ## Windows 10/11 x64
+            - 安装包：`Paperead_0.2.49_x64-setup.exe`；备用压缩包 `Paperead_0.2.49_x64-setup.zip`。
+            - 自动更新清单 `latest.json`，签名与校验和随发行版提供。
 
-            - 安装包：`Paperead_*_x64-setup.exe`（推荐，per-user 安装，不弹 UAC）
-            - 安装包压缩包：`Paperead_*_x64-setup.zip`（浏览器/安全软件拦截 exe 时改用这个，解压后运行同一个安装包）
-            - 自动更新清单：`latest.json`
-            - pandoc 下载源：`pandoc-2.19.2-windows-x86_64.zip`
+            ## Android（arm64）
+            - 正式 APK：`Paperead_0.2.49_android-arm64.apk`，同一安装包自动适配手机和平板。
+            - 更新清单 `android.json`。覆盖升级保留本机文献及设置；首次体验 AI 功能需配置自己的模型。
 
-            安装包不内置 pandoc：首次启动会在后台自动下载一次（约 24MB），
-            之后离线可用；也可以在「设置 → 常规设置 → 写作工具」里手动重试。
-            PDF 与阅读数据默认保存在 `%LOCALAPPDATA%\\Paperead\\data`。
-            模型配置、文献与设置也都存在这里，覆盖安装 / 自动更新不会清除。
-
-            ## 本轮发布说明
-
-            - 本轮仅发布 Windows x64 安装包，不包含 Android APK。
-
-            ## 通用
-
-            - 首次启动会引导填写模型 API Key。
+            云端原版式翻译为主动开启的临时计算服务，受文件大小、页数和并发限制。iOS/iPadOS 尚未完成正式发布。
           releaseDraft: true
           prerelease: false
           includeUpdaterJson: true
@@ -191,21 +181,47 @@ jobs:
           npm run tauri -- signer sign $exe.FullName
           if (-not (Test-Path "$($exe.FullName).sig")) { throw "minisign 重新签名失败" }
 
-      - name: Rebuild checksums and updater manifest
-        if: env.SIGNPATH_ENABLED == 'true'
+      # Collect the final bytes whether SignPath was enabled or not; never
+      # distribute an unsigned updater artifact or a stale pre-signing checksum.
+      - name: Verify and collect final Windows release assets
         shell: pwsh
         run: |
           $v = (Get-Content src-tauri\tauri.conf.json -Raw | ConvertFrom-Json).version
-          $exe = Get-Item "src-tauri\target\release\bundle\nsis\Paperead_${v}_x64-setup.exe"
+          $exe = Get-Item "src-tauri\target\release\bundle\nsis\Paperead_${v}_x64-setup.exe" -ErrorAction Stop
+          $sig = Get-Item "$($exe.FullName).sig" -ErrorAction Stop
+          if ($sig.Length -eq 0) { throw "Empty updater signature" }
+          if ($exe.VersionInfo.FileVersion -notin @($v, "$v.0")) { throw "Installer version mismatch: $($exe.VersionInfo.FileVersion) != $v" }
+          if ($exe.Length -gt 104857600) { throw "Installer exceeds Gitee 100 MiB attachment limit" }
           New-Item -ItemType Directory -Force release | Out-Null
           Copy-Item $exe.FullName release\ -Force
-          Copy-Item "$($exe.FullName).sig" release\ -Force
-          $hash = (Get-FileHash $exe.FullName -Algorithm SHA256).Hash
-          "$hash  $($exe.Name)" | Set-Content release\SHA256SUMS.txt -Encoding UTF8
+          Copy-Item $sig.FullName release\ -Force
           & .venv-build\Scripts\python.exe scripts\make_latest_json.py --version $v --installer "release\$($exe.Name)" --url "https://gitee.com/deng_xiaohui/paperead/releases/download/v$v/$($exe.Name)" --out release\latest.json
+          if ($LASTEXITCODE -ne 0) { throw "Updater manifest generation failed" }
+          $manifest = Get-Content release\latest.json -Raw | ConvertFrom-Json
+          if ($manifest.version -ne $v -or $manifest.platforms.'windows-x86_64'.signature -ne (Get-Content "release\$($sig.Name)" -Raw).Trim()) { throw "Updater manifest validation failed" }
+          $files = @(Get-Item "release\$($exe.Name)", "release\$($sig.Name)", release\latest.json)
+          $files += @(Get-ChildItem release\pandoc-*.zip -File -ErrorAction Stop)
+          $files | ForEach-Object { "$((Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash)  $($_.Name)" } | Set-Content release\SHA256SUMS.txt -Encoding UTF8
+          Write-Host "Verified Windows release v$v ($($exe.Length) bytes)"
 
-      - name: Replace release assets with signed build
-        if: env.SIGNPATH_ENABLED == 'true'
+      # Keep the same validated release files downloadable independently of draft
+      # visibility; source, build caches, environment files and signing material
+      # are deliberately excluded.
+      - name: Upload verified Windows release assets
+        uses: actions/upload-artifact@v4
+        with:
+          name: paperead-windows-${{ github.ref_name }}
+          path: |
+            release/Paperead_*_x64-setup.exe
+            release/Paperead_*_x64-setup.exe.sig
+            release/latest.json
+            release/SHA256SUMS.txt
+            release/pandoc-*.zip
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+      - name: Synchronize verified assets to draft release
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

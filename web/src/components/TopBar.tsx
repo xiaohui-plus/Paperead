@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState } from 'react'
 import { Settings2, Ellipsis, ChevronLeft, Undo2, Download, X } from 'lucide-react'
 import { isMobileShell } from '../lib/mobile'
 import { MobilePenBar } from './MobilePenBar'
+import { TabletReadingMode } from './TabletReadingMode'
 import type { Paper, ViewMode } from '../types'
 import { downloadMarkdown } from '../lib/markdown'
 import { tourBus } from '../tour/tourBus'
@@ -33,8 +34,6 @@ interface Props {
   hasTranslation?: boolean
   translating?: boolean
   page?: number
-  /** Mobile header page counter opens a direct page jump, separate from zoom. */
-  onJumpPage?: (page: number) => void
   /** 有可查看的原始 PDF（示例数据没有） */
   canShowPdf: boolean
   pdfMode: boolean
@@ -47,7 +46,7 @@ interface Props {
   /** 窄屏没有右侧栏：审阅入口改由底部批注抽屉承载，顶栏不再显示 */
   narrow?: boolean
   localPdfOnly?: boolean
-  localCopy?: boolean
+  localPdfRemote?: boolean
   /** 阅读侧栏折叠状态与切换；不传则不显示折叠按钮。 */
   panelCollapsed?: boolean
   onTogglePanel?: () => void
@@ -103,7 +102,6 @@ export function TopBar({
   hasTranslation = true,
   translating = false,
   page,
-  onJumpPage,
   canShowPdf,
   pdfMode,
   pdfHref,
@@ -113,7 +111,7 @@ export function TopBar({
   onTogglePdfReview,
   narrow = false,
   localPdfOnly = false,
-  localCopy = false,
+  localPdfRemote = false,
   panelCollapsed = false,
   onTogglePanel,
   showPanelToggle = false,
@@ -221,9 +219,6 @@ export function TopBar({
 
 
   const [mobileMore, setMobileMore] = useState(false)
-  const [pageJumpOpen, setPageJumpOpen] = useState(false)
-  const [pageJumpText, setPageJumpText] = useState('1')
-  const pageJumpRef = useRef<HTMLButtonElement>(null)
   const [mobileWide, setMobileWide] = useState(() => window.matchMedia('(min-width: 760px)').matches)
   // Phones (including landscape phones) prioritize paper space. The tablet
   // pen tray is available only when the physical class and usable viewport fit.
@@ -248,49 +243,33 @@ export function TopBar({
   const readerMode = pdfMode || dualMode
   const destination = dualMode ? 'dual' : pdfMode ? 'source' : 'reflow'
 
+  const mobileModeControls = <>
+        {canShowPdf && onDualViewMode && onEnterReflow && <div className="mobile-reader-modes" role="group" aria-label="阅读模式">
+          <button aria-pressed={pdfMode} onClick={() => onDualViewMode('source')}>原文</button>
+          {(!localPdfOnly || localPdfRemote) && <button aria-pressed={dualMode} onClick={() => onDualViewMode(mobileWide ? 'dual' : 'zh')}>PDF 翻译</button>}
+            {(!localPdfOnly || paper.blocks.length > 0) && <button aria-pressed={!readerMode} onClick={onEnterReflow}>重排翻译</button>}
+
+        </div>}
+        {dualMode && mobileWide && onDualViewMode && <button className="mobile-mode-extra" onClick={() => onDualViewMode(dualShowSource ? 'zh' : 'dual')}>{dualShowSource ? '仅译文' : '双栏'}</button>}
+        {!readerMode && <select aria-label="重排显示方式" value={hasTranslation ? mode : 'en'} disabled={!hasTranslation} onChange={e => onMode(e.target.value as ViewMode)}>{REFLOW_MODES.map(m => <option key={m.key} value={m.key}>{m.label}</option>)}</select>}
+        {localPdfOnly && !localPdfRemote && <span className="mobile-local-hint">本机文字层阅读</span>}
+  </>
+
   if (isMobileShell() || narrow) return (
     <header className="topbar mobile-reader-topbar" data-pen-tray={mobilePenVisible ? 'tablet' : 'hidden'}>
       <div className="mobile-reader-heading">
         {onBack && <button type="button" aria-label="返回文献库" onClick={onBack}><ChevronLeft /></button>}
         <div className="mobile-reader-title">
           <strong>{paper.title_zh || paper.title}</strong>
-          <small>{readerMode && onJumpPage && paper.page_count > 0
-            ? <button type="button" className="mobile-reader-page-link" ref={pageJumpRef} aria-label="跳转页码"
-                aria-expanded={pageJumpOpen} onClick={() => {setPageJumpText(String(page || 1));setPageJumpOpen(true)}}>
-                {page || 1} / {paper.page_count} 页 <span aria-hidden>⌄</span>
-              </button>
-            : <span>{page || 1} / {paper.page_count || 1} 页</span>}
-            {localPdfOnly ? ' · 本机 PDF' : localCopy ? ' · 离线副本（标注仅本机）' : ''}
-          </small>
+
         </div>
         {onUndo && <button type="button" aria-label="撤销" disabled={!canUndo} onClick={onUndo}><Undo2 /></button>}
         <button type="button" aria-label="阅读设置和导出" aria-expanded={mobileMore} onClick={() => setMobileMore(!mobileMore)}><Ellipsis /></button>
       </div>
-      <div className="mobile-reader-mode-row">
-        {canShowPdf && onDualViewMode && onEnterReflow && <div className="mobile-reader-modes" role="group" aria-label="阅读模式">
-          <button aria-pressed={pdfMode} onClick={() => onDualViewMode('source')}>原文</button>
-          {!localPdfOnly && <button aria-pressed={dualMode} onClick={() => onDualViewMode(mobileWide ? 'dual' : 'zh')}>PDF 翻译</button>}
-            {(!localPdfOnly || paper.blocks.length > 0) && <button aria-pressed={!readerMode} onClick={onEnterReflow}>重排翻译</button>}
-
-        </div>}
-        {dualMode && mobileWide && onDualViewMode && <button className="mobile-mode-extra" onClick={() => onDualViewMode(dualShowSource ? 'zh' : 'dual')}>{dualShowSource ? '仅译文' : '双栏'}</button>}
-        {!readerMode && <select aria-label="重排显示方式" value={hasTranslation ? mode : 'en'} disabled={!hasTranslation} onChange={e => onMode(e.target.value as ViewMode)}>{REFLOW_MODES.map(m => <option key={m.key} value={m.key}>{m.label}</option>)}</select>}
-        {localPdfOnly && <span className="mobile-local-hint">本机文字层阅读</span>}
-      </div>
-      {pageJumpOpen && onJumpPage && <div className="mobile-page-jump-dialog" role="dialog" aria-modal="true" aria-label="跳转页码"
-        onKeyDown={e=>{if(e.key==='Escape'){e.stopPropagation();setPageJumpOpen(false);pageJumpRef.current?.focus()}}}>
-        <button type="button" className="mobile-page-jump-dismiss" aria-label="关闭页码跳转" onClick={()=>setPageJumpOpen(false)}/>
-        <form onSubmit={e=>{
-          e.preventDefault()
-          const target=Math.min(Math.max(1,paper.page_count),Math.max(1,Math.floor(Number(pageJumpText)||1)))
-          setPageJumpOpen(false);onJumpPage(target)
-        }}>
-          <label>跳转至第 <input aria-label="目标页码" type="number" inputMode="numeric" min={1} max={paper.page_count} value={pageJumpText}
-            onChange={e=>setPageJumpText(e.target.value)} autoFocus onFocus={e=>e.target.select()}/> 页</label>
-          <button type="submit">跳转</button>
-        </form>
-      </div>}
-      {mobilePenVisible && <MobilePenBar tool={pdfTool} onPick={onPickPdfTool} textOnly={!readerMode} active={active} suspended={mobileMore || pageJumpOpen} />}
+      {mobilePenVisible
+        ? <TabletReadingMode label={destination === 'source' ? '原文' : destination === 'dual' ? 'PDF 翻译' : '重排翻译'} active={active} suspended={mobileMore}>{mobileModeControls}</TabletReadingMode>
+        : <div className="mobile-reader-mode-row">{mobileModeControls}</div>}
+      {mobilePenVisible && <MobilePenBar tool={pdfTool} onPick={onPickPdfTool} textOnly={!readerMode} active={active} suspended={mobileMore} />}
       {showTranslationCount && <div className="mobile-translation-progress" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct}><i style={{width:pct+'%'}} /></div>}
       {mobileMore && <div className="mobile-reader-more">
         <button className="mobile-reader-more-dismiss" aria-label="关闭菜单" onClick={() => setMobileMore(false)} />
@@ -306,7 +285,7 @@ export function TopBar({
           {canShowPdf && <button disabled={busy !== null} onClick={() => { setMobileMore(false); void handleDownload() }}><Download /> 下载原版 PDF</button>}
           {translatedPdfReady && translatedPdfUrl && <button disabled={busy !== null} onClick={() => { setMobileMore(false); void handleDownloadTranslated() }}><Download /> 下载译文 PDF</button>}
           {!localPdfOnly && <button onClick={() => { setMobileMore(false); downloadMarkdown(paper) }}>导出 Markdown</button>}
-          {localPdfOnly && <p>原版 PDF 保存在本机。有文字层的 PDF 可使用提问、划词翻译和重排翻译；保留原版式的双栏 PDF 翻译或扫描件识别仍需连接电脑端。</p>}
+          {localPdfOnly && <p>原版 PDF 保存在本机。有文字层的 PDF 可使用提问、划词翻译和重排翻译；保留原版式的 PDF 翻译会在你确认后调用已配对电脑，译文将保存到本机。</p>}
         </section>
       </div>}
       {toast && <div className={`toast ${toast.kind}`} onClick={() => setToast(null)}>{toast.text}</div>}

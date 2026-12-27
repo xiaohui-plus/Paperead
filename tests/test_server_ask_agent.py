@@ -249,3 +249,42 @@ def test_agent_failure_before_output_falls_back(monkeypatch, tmp_path):
     assert "".join(e["text"] for e in events if e["type"] == "delta") == "固定管道回答"
     # 回退后仍应有固定管道的工具卡片
     assert any(e["type"] == "tool" for e in events)
+def test_reader_direct_stream_one_model_call_and_no_paper_tools(monkeypatch, tmp_path):
+    main = _load_main(monkeypatch,tmp_path)
+    _use_fake_paper(main,monkeypatch)
+    monkeypatch.setenv("PAPEREAD_TUTOR_AGENT","1")  # direct route never enters legacy tools
+    seen=[]
+    queries=[]
+    async def search(query,limit=5):
+        queries.append(query)
+        return [{"title":"Actual synthetic result","url":"https://example.org/source","content":"External evidence only. This method is used in the example.","engine":"openalex"}]
+    async def forbidden(*args,**kwargs):
+        raise AssertionError("direct path must not rewrite, plan or schedule model tools")
+    class DirectBackend:
+        async def chat(self,messages,**kwargs):
+            raise AssertionError("unexpected extra model call")
+        async def chat_stream(self,messages,**kwargs):
+            seen.append(messages)
+            yield "直接回答，依据公开证据。[W1]"
+    monkeypatch.setattr(main.qa_engine,"rewrite_and_expand",forbidden)
+    monkeypatch.setattr(main.qa_engine,"plan_web_search",forbidden)
+    monkeypatch.setattr(main.web_search,"search",search)
+    monkeypatch.setattr(main,"_schedule_writer",lambda *a,**k: (_ for _ in ()).throw(AssertionError("unexpected writer")))
+    llm_mod.set_backend(DirectBackend())
+    try:
+        with TestClient(main.app) as client:
+            response=client.post("/api/papers/p1/ask/direct/stream",json={"question":"What method is used?","web":True})
+    finally:
+        llm_mod.set_backend(None)
+    assert response.status_code==200
+    events=[json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: ")]
+    assert len(seen)==1,events
+    user=seen[0][-1]["content"]
+    assert BLOCKS[0]["text"] in user and BLOCKS[1]["text"] in user
+    assert "External evidence only." in user and "独立网页证据" in user
+    assert queries==["What method is used?"]
+    assert not any(e.get("type")=="tool" and e.get("name") in ("paper_search","paper_context") for e in events)
+    info=next(e for e in events if e.get("type")=="sources")
+    assert info["webStatus"]["coverage"]=="public-knowledge"
+    assert info["sources"][0]["url"]=="https://example.org/source"
+    assert events[-1]["type"]=="done"

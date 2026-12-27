@@ -1,0 +1,21 @@
+/* Mobile reading metadata is intentionally compact (desktop hero unchanged). */
+.reader-mobile-hero {margin:0 0 16px}
+.reader-mobile-hero h1 {margin:0 0 7px;font-size:1.65em;line-height:1.27;letter-spacing:-.025em;overflow-wrap:anywhere}
+.reader-mobile-hero .hero-title-zh {margin:2px 0 9px;display:block;font-size:1.13em;line-height:1.43;border:0;padding:0;color:var(--ink-2,#35475b)}
+.reader-bibliography {margin:11px 0 2px;font-family:var(--sans,system-ui,sans-serif);border-block:1px solid var(--line,#e5e9ef)}
+.reader-bibliography summary {display:flex;align-items:center;gap:10px;min-height:40px;cursor:pointer;list-style:none;padding:8px 0;box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+.reader-bibliography summary::-webkit-details-marker {display:none}
+.reader-bibliography summary:focus-visible {outline:2px solid var(--blue,#276aad);outline-offset:2px}
+.bibliography-label {font-size:13px;font-weight:600;white-space:nowrap;color:var(--ink-2,#314356);flex:none}
+.bibliography-preview {min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;font-size:12px;color:var(--muted,#657485)}
+.bibliography-chevron {width:7px;height:7px;border-right:1.5px solid var(--muted,#657485);border-bottom:1.5px solid var(--muted,#657485);transform:rotate(45deg);margin:0 4px 3px auto;flex:none;transition:transform 160ms ease}
+.reader-bibliography[open] .bibliography-chevron {transform:rotate(225deg);margin-bottom:-3px}
+.reader-bibliography[open] .bibliography-preview {visibility:hidden}
+.bibliography-fields {margin:0;padding:2px 0 10px}
+.bibliography-fields>div {padding:6px 0;display:grid;grid-template-columns:minmax(72px,24%) 1fr;gap:7px 10px;align-items:start}
+.bibliography-fields dt {font-size:12px;line-height:1.55;color:var(--muted,#627387)}
+.bibliography-fields dd {margin:0;font-size:13px;line-height:1.55;color:var(--ink-2,#314356);overflow-wrap:anywhere;white-space:pre-line}
+@media(prefers-reduced-motion:reduce){.bibliography-chevron {transition:none}}
+
+.reader-source-notice {display:flex;align-items:center;justify-content:space-between;gap:9px;font:12px/1.45 var(--sans,system-ui,sans-serif);color:var(--muted,#687789);margin:6px 0 12px;padding:8px 10px;border-radius:8px;background:var(--blue-soft,#f1f5fa)}
+.reader-source-notice button {background:transparent;color:var(--blue,#2461a2);flex:none;font-size:12px;padding:4px;border:0;cursor:pointer}

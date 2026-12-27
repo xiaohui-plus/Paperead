@@ -96,12 +96,37 @@ fn endpoint(base_url: &str) -> String {
     }
 }
 
+const READING_MAX_MESSAGE_CHARS: usize = 240_000;
+const READING_MAX_TOTAL_CHARS: usize = 260_000;
+const READING_MAX_TOTAL_BYTES: usize = 1_048_576;
+
+fn bounded_reading_messages(messages: &[LlmMessage]) -> bool {
+    if messages.is_empty() || messages.len() > 12 || messages.last().map(|m| m.role.as_str()) != Some("user") {
+        return false;
+    }
+    let mut chars = 0usize;
+    let mut bytes = 0usize;
+    for message in messages {
+        if !matches!(message.role.as_str(), "system" | "user" | "assistant") || message.content.trim().is_empty() {
+            return false;
+        }
+        let n = message.content.chars().count();
+        if n > READING_MAX_MESSAGE_CHARS { return false; }
+        chars = chars.saturating_add(n);
+        bytes = bytes.saturating_add(message.content.len());
+    }
+    chars <= READING_MAX_TOTAL_CHARS && bytes <= READING_MAX_TOTAL_BYTES
+}
+
 #[tauri::command]
 pub async fn llm_stream(
     request: LlmRequest,
     on_event: Channel<LlmEvent>,
     cancels: State<'_, Cancels>,
 ) -> Result<(), String> {
+    if !bounded_reading_messages(&request.messages) || request.max_tokens.is_some_and(|n| n == 0 || n > 8000) {
+        return Err("阅读 AI 内容或输出额度超出安全传输上限。".into());
+    }
     if request.model.trim().is_empty() {
         return Err("模型名不能为空".into());
     }
@@ -171,6 +196,8 @@ pub async fn llm_stream(
         let status = response.status().as_u16();
         let message = match status {
             401 | 403 => "模型认证失败，请检查 API Key、接口地址及权限。".to_string(),
+            400 => "模型拒绝了请求，请检查上下文容量或模型配置。".to_string(),
+            413 => "模型请求超过服务允许的上下文或消息大小。".to_string(),
             402 => "模型账户额度不足，请检查余额。".to_string(),
             429 => "模型服务限流，请稍后重试。".to_string(),
             _ => format!("模型请求失败（HTTP {status}），请检查模型配置与网络。"),
@@ -243,4 +270,18 @@ pub async fn llm_stream(
 
     let _ = on_event.send(LlmEvent::Done);
     Ok(())
+}
+
+#[cfg(test)]
+mod reading_bounds_tests {
+    use super::*;
+    fn message(role: &str, text: String) -> LlmMessage { LlmMessage { role: role.into(), content: text } }
+    #[test]
+    fn admits_typical_full_paper_and_rejects_unbounded_context() {
+        assert!(bounded_reading_messages(&[message("system", "Answer the question".into()), message("user", "a".repeat(60_000))]));
+        assert!(!bounded_reading_messages(&[message("user", "a".repeat(240_001))]));
+        assert!(!bounded_reading_messages(&[message("system", "a".repeat(30_000)), message("user", "a".repeat(240_000))]));
+        assert!(!bounded_reading_messages(&[message("tool", "bad".into()), message("user", "q".into())]));
+        assert!(bounded_reading_messages(&[message("user", "𝑄".repeat(60_000))]));
+    }
 }

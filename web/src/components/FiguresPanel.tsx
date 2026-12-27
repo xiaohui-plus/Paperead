@@ -1,5 +1,7 @@
 import type { Block } from '../types'
 import { prepareBlocks } from '../lib/blocks'
+import { OriginalMedia } from './OriginalMedia'
+import './reflow-media.css'
 
 interface Props {
   blocks: Block[]
@@ -47,7 +49,7 @@ export function FiguresPanel({ blocks, onJump }: Props) {
             title={original || name}
           >
             <div className="gal-thumb">
-              <img src={b.image_path ?? ''} alt={name} loading="lazy" />
+              <OriginalMedia path={b.image_path} alt={name} />
             </div>
             <div className="gal-cap">
               <b>{labelOf(b)}</b>

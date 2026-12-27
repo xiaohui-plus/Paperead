@@ -10,6 +10,10 @@ function load(name, mocks) {
   new Function('require','module','exports',code)(name=>{if(name in mocks)return mocks[name];throw Error('Unexpected module '+name)},module,module.exports)
   return module.exports
 }
+function loadLocalPdfText(){
+  const math=load('math',{'katex':{default:require('../web/node_modules/katex')}})
+  return load('localPdfText',{'./localPdfMath':load('localPdfMath',{'./math':math})})
+}
 test('literal mobile key routes to native; references use authenticated peer or fail closed',async()=>{
   let connected=true, nativeCalls=0, backendCalls=0
   class Channel{}
@@ -31,12 +35,18 @@ test('literal mobile key routes to native; references use authenticated peer or 
   assert.equal(await execute({...cfg,apiKey:'stored:model:a'}),'paired')
   assert.equal(payload.config.api_key,'stored:model:a')
   assert.equal(nativeCalls,1);assert.equal(backendCalls,1)
+  const whole='Synthetic paper. '.repeat(3600)+'FINAL SECTION'
+  assert.equal(await mod.streamLocalChat({config:{...cfg,apiKey:'stored:model:a'},messages:[{role:'system',content:'Read the complete paper'},{role:'user',content:whole}],onDelta:()=>{}}),'paired')
+  assert.equal(payload.messages.at(-1).content,whole)
+  assert.equal(backendCalls,2)
+  await assert.rejects(()=>mod.streamLocalChat({config:cfg,messages:[{role:'user',content:'X'.repeat(240001)}],onDelta:()=>{}}))
+  await assert.rejects(()=>mod.streamLocalChat({config:cfg,messages:[{role:'system',content:'X'.repeat(30000)},{role:'user',content:'X'.repeat(240000)}],onDelta:()=>{}}))
   connected=false
   await assert.rejects(()=>execute({...cfg,apiKey:'stored:model:a'}))
-  assert.equal(nativeCalls,1);assert.equal(backendCalls,1)
+  assert.equal(nativeCalls,1);assert.equal(backendCalls,2)
 })
 test('text layer blocks preserve page geometry and exact highlight source quotes',()=>{
-  const pdf=load('localPdfText',{})
+  const pdf=loadLocalPdfText()
   const blocks=pdf.textLayerBlocks([
     {str:'A synthetic paper',transform:[10,0,0,-10,50,80],width:90,height:10,hasEOL:true},
     {str:'with evidence.',transform:[10,0,0,-10,50,94],width:75,height:10,hasEOL:true},
@@ -46,7 +56,7 @@ test('text layer blocks preserve page geometry and exact highlight source quotes
   assert.equal(blocks[0].text,'A synthetic paper with evidence.')
   assert.deepEqual(blocks[0].bbox,[50,70,140,94])
   assert.equal(blocks[0].page,2)
-  const ai=load('localReadingAi',{'./localLlm':{},'./localSearch':{},'./offlineStore':{}})
+  const ai=load('localReadingAi',{'./localLlm':{},'./localSearch':{},'./offlineStore':{},'./readingGuideFormat':load('readingGuideFormat',{})})
   blocks[0].translated='Synthetic translation'
   const valid={block_id:blocks[0].id,category:'method',quote_en:'synthetic paper',quote_zh:'Synthetic'}
   const results=ai.verifyLocalHighlights({blocks},2,[valid,valid,{...valid,quote_en:'made-up quote'},{...valid,block_id:'other'},{...valid,category:'bogus'}])
@@ -75,7 +85,7 @@ test('actual synthetic PDF text layer yields words and correct page anchors', as
   try{
     const doc=await task.promise,page=await doc.getPage(1),viewport=page.getViewport({scale:1})
     const text=await page.getTextContent()
-    const {textLayerBlocks}=load('localPdfText',{})
+    const {textLayerBlocks}=loadLocalPdfText()
     const blocks=textLayerBlocks(text.items,1,viewport.width,viewport.height,m=>Util.transform(viewport.transform,m))
     assert.equal(blocks[0].text,'Synthetic PDF paragraph with evidence.')
     assert.equal(blocks[0].page,1)

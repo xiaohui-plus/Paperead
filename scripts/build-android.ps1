@@ -36,6 +36,15 @@ if (-not (Test-Path $androidDir)) {
   if ($LASTEXITCODE -ne 0) { throw "tauri android init 失败" }
 }
 
+# Use the checked-in padded adaptive icons rather than regenerating the raw mark.
+# If Android is reinitialized, generate the launcher resources before packaging.
+$launcher = Join-Path $androidDir "app\src\main\res\mipmap-anydpi-v33\ic_launcher.xml"
+$roundLauncher = Join-Path $androidDir "app\src\main\res\mipmap-anydpi-v26\ic_launcher_round.xml"
+if (-not (Test-Path -LiteralPath $launcher) -or -not (Test-Path -LiteralPath $roundLauncher)) {
+  throw "Launcher icon resources are missing. Run: python scripts/generate-android-launcher-icons.py"
+}
+
+
 # 首次构建自动生成签名密钥；请务必备份 keystore 与口令，后续升级必须使用同一密钥
 if (-not (Test-Path (Join-Path $androidDir "keystore.properties"))) {
   $pass = -join ((48..57) + (65..90) + (97..122) | Get-Random -Count 24 | ForEach-Object { [char]$_ })

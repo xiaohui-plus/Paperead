@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState, type ComponentType, type ReactNode } from 'react'
 import { Markdown } from './Markdown'
 import './notes-import.css'
+import './public-discovery.css'
+import { useOfficialDiscovery } from '../lib/discovery'
 import { isMobileShell } from '../lib/mobile'
 import { hasOffline, importLocalPdf, importLocalMarkdown } from '../lib/offlineStore'
 import { SettingsDialog } from './SettingsDialog'
@@ -363,6 +365,7 @@ export function NotesPage({ onNav, onOpenPaper }: Props) {
   const [navOpen, setNavOpen] = useState(false)
   const [confOpen, setConfOpen] = useState(false)
   const [overviewError, setOverviewError] = useState('')
+  const [catalogCached,setCatalogCached]=useState(false)
   const [notice, setNotice] = useState<{ text: string; kind: 'ok' | 'err' } | null>(null)
 
   const notify = (text: string, kind: 'ok' | 'err' = 'ok') => {
@@ -374,6 +377,7 @@ export function NotesPage({ onNav, onOpenPaper }: Props) {
     try {
       const data = await fetchOverview()
       setOverview(data)
+      setCatalogCached(Boolean(data.discovery_cache))
       setOverviewError('')
     } catch (error) {
       setOverviewError(errorText(error))
@@ -396,9 +400,9 @@ export function NotesPage({ onNav, onOpenPaper }: Props) {
   // 依赖整个 overview：构建期间 state 一直是 loading，若只依赖 state，
   // effect 不会重新排定定时器，界面就会停在某一档百分比（如 53%）。
   useEffect(() => {
-    const state = overview?.status.state
-    if (!state || state === 'ready') return
-    const timer = window.setTimeout(() => void loadOverview(), 1500)
+    const state = overview?.status?.state
+    if (!state || state === 'ready' || state === 'error' || overview?.discovery_cache) return
+    const timer = window.setTimeout(() => void loadOverview(), useOfficialDiscovery() ? 5000 : 1500)
     return () => window.clearTimeout(timer)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [overview])
@@ -406,7 +410,7 @@ export function NotesPage({ onNav, onOpenPaper }: Props) {
   // 目录构建完成后自动刷新当前视图：用户不用离开/切回广场才看到新内容。
   const lastCatalogState = useRef('')
   useEffect(() => {
-    const state = overview?.status.state
+    const state = overview?.status?.state
     if (!state) return
     const previous = lastCatalogState.current
     lastCatalogState.current = state
@@ -416,7 +420,7 @@ export function NotesPage({ onNav, onOpenPaper }: Props) {
     }
     // 目录状态变化才需要补刷一次；筛选变化由上面的加载 effect 负责。
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [overview?.status.state])
+  }, [overview?.status?.state])
 
   const reload = async (offset = 0) => {
     setLoading(true)
@@ -430,6 +434,7 @@ export function NotesPage({ onNav, onOpenPaper }: Props) {
       })
       setMatched(result.matched)
       setPlan(result.query ?? null)
+      setCatalogCached(Boolean(result.discovery_cache))
       setItems((prev) => (offset > 0 ? [...prev, ...result.items] : result.items))
       void fillDescriptions(result.items, (map) =>
         setItems((prev) =>
@@ -471,6 +476,7 @@ export function NotesPage({ onNav, onOpenPaper }: Props) {
     setFieldLoading(true)
     try {
       const result = await fetchFieldNotes(conference, field, 30, offset)
+      setCatalogCached(Boolean(result.discovery_cache))
       setFieldItems((prev) => (offset > 0 ? [...prev, ...result.items] : result.items))
       setMatched(result.matched)
       setPlan(null)
@@ -500,11 +506,14 @@ export function NotesPage({ onNav, onOpenPaper }: Props) {
   }, [conference, field, query])
 
   useEffect(() => {
-    const noteId = new URLSearchParams(window.location.search).get('note')
+    const params = new URLSearchParams(window.location.search)
+    const noteId = params.get('note')
+    const notePath = params.get('notePath')
     if (!noteId) return
-    void getNote(noteId)
-      .then(setDetail)
-      .catch(() => undefined)
+    const request = useOfficialDiscovery() && notePath
+      ? fetchOnlineNote(notePath).then(result=>result.note)
+      : getNote(noteId)
+    void request.then(setDetail).catch(error=>notify(errorText(error),'err'))
   }, [])
 
   const setFilterUrl = (conf: string, fieldName: string) => {
@@ -625,6 +634,7 @@ export function NotesPage({ onNav, onOpenPaper }: Props) {
       setDetail(result.note)
       const url = new URL(window.location.href)
       url.searchParams.set('note', result.note.id)
+      if (useOfficialDiscovery()) url.searchParams.set('notePath', item.path)
       window.history.replaceState({}, '', url)
     } catch (error) {
       setDetail(null)
@@ -638,11 +648,18 @@ export function NotesPage({ onNav, onOpenPaper }: Props) {
     setDetail(null)
     const url = new URL(window.location.href)
     url.searchParams.delete('note')
+    url.searchParams.delete('notePath')
     window.history.replaceState({}, '', url)
   }
 
   const doRefreshCatalog = async () => {
     try {
+      if (useOfficialDiscovery()) {
+        await loadOverview()
+        if (field) await loadField(0)
+        else await reload(0)
+        return
+      }
       await refreshCatalog()
       // 刷新反馈只由进度条承担：不再额外弹黄色提示条。
       setOverview((prev) => (prev ? { ...prev, status: { ...prev.status, state: 'loading' } } : prev))
@@ -659,7 +676,14 @@ export function NotesPage({ onNav, onOpenPaper }: Props) {
     setImportStatus({ noteId: id, kind: 'busy', text: '正在获取论文 PDF，可能需要一些时间…' })
     try {
       if (mobile) {
-        const pdf = await fetchNotePdf(id)
+        let lastUpdate = 0
+        const pdf = await fetchNotePdf(id, detail.source_path, (received, total) => {
+          const now = Date.now()
+          if (now - lastUpdate < 300 && received !== total) return
+          lastUpdate = now
+          const progress = total > 0 ? Math.min(100, Math.floor(received / total * 100)) + '%' : (received / 1048576).toFixed(1) + ' MB'
+          setImportStatus({ noteId: id, kind: 'busy', text: '正在下载原论文 · ' + progress })
+        })
         setImportStatus({ noteId: id, kind: 'busy', text: '正在验证 PDF 并保存到本机文献库…' })
         const item = await importLocalPdf(new File([pdf], noteDocumentFilename(detail.title, 'pdf'), { type: 'application/pdf' }))
         rememberLocal(id, 'pdf', item.id)
@@ -759,9 +783,9 @@ export function NotesPage({ onNav, onOpenPaper }: Props) {
     return conference || '全部笔记'
   }, [query, field, fieldLabel, conference])
 
-  const state = overview?.status.state
-  const catalogPercent = Math.max(0, Math.min(100, overview?.status.percent ?? 0))
-  const phase = overview?.status.phase || ''
+  const state = overview?.status?.state
+  const catalogPercent = Math.max(0, Math.min(100, overview?.status?.percent ?? 0))
+  const phase = overview?.status?.phase || ''
   const catalogPhaseText =
     phase === 'fetching'
       ? '正在获取笔记目录'
@@ -797,10 +821,10 @@ export function NotesPage({ onNav, onOpenPaper }: Props) {
       )}
       {state === 'error' && (
         <div className="notes-state notes-state-error">
-          目录暂时不可用：{overview?.status.error || '请检查网络'}
+          目录暂时不可用：{overview?.status?.error || '请检查网络'}
         </div>
       )}
-      {state === 'ready' && overview?.status.error && (
+      {state === 'ready' && overview?.status?.error && (
         <div className="notes-state notes-state-error">
           目录更新失败，正在使用上次缓存：{overview.status.error}
         </div>
@@ -826,6 +850,12 @@ export function NotesPage({ onNav, onOpenPaper }: Props) {
       />
 
       <main className="library-main">
+        {useOfficialDiscovery() && !detail && (overviewError || catalogCached || overview?.discovery_cache) && (
+          <div className="public-discovery-notice" role="status">
+            <span>{overviewError || '当前网络不可用，正在展示已缓存的公开笔记'}</span>
+            <button type="button" onClick={()=>void doRefreshCatalog()}>重试</button>
+          </div>
+        )}
         {detail ? (
           <div className="notes-reading">
             <header className="library-head">
@@ -841,6 +871,7 @@ export function NotesPage({ onNav, onOpenPaper }: Props) {
                 </span>
               </div>
             </header>
+            {detail.discovery_cache && <div className="public-discovery-notice" role="status">已缓存的公开笔记，可离线阅读</div>}
             <div className="note-import-panel" aria-label="导入当前论文或笔记">
               <div className="note-import-actions">
                 <button type="button" className="note-import-button" data-note-import="pdf"

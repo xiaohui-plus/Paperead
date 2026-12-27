@@ -1,0 +1,296 @@
+/* The phone shelf is a library, not a dashboard. One set of controls, compact
+   covers and readable titles; desktop card sizing and list detail are intact. */
+.mobile-shell .workspace-library .mobile-library-count {
+  font-size: 12px; color: #788797; font-weight: 500; white-space: nowrap;
+}
+.mobile-shell .workspace-library .workspace-library-heading {
+  display: flex; align-items: center; gap: 7px; min-width: 0;
+}
+.mobile-shell .workspace-library .sync-v2-library-indicator {
+  width: 32px; height: 36px; display: inline-grid; place-items: center;
+  flex: none; position: relative; margin: 0; padding: 0; border-radius: 9px;
+  color: #71879d; background: transparent;
+}
+.mobile-shell .workspace-library .sync-v2-library-indicator svg { width: 17px; height: 17px; }
+.mobile-shell .workspace-library .sync-v2-library-indicator i {
+  position: absolute; top: 6px; right: 4px; width: 6px; height: 6px;
+  box-shadow: 0 0 0 1.5px #f7f9fc;
+}
+.mobile-shell .workspace-library .mobile-library-grid-heading {
+  display: flex; align-items: center; gap: 6px; margin: 0 0 11px;
+}
+.mobile-shell .workspace-library .mobile-library-grid-heading .library-toolbar {
+  display: flex; align-items: center; flex: 1 1 0; width: auto; min-width: 0;
+  justify-content: flex-start; flex-wrap: nowrap; margin: 0; gap: 4px;
+  border: 0; padding: 0; background: transparent; box-shadow: none;
+}
+.mobile-shell .mobile-library-grid-heading .library-toolbar .tool {
+  flex: 0 1 auto; min-width: 0; border: none; border-radius: 9px;
+  box-shadow: none; background: transparent; margin: 0;
+}
+.mobile-shell .mobile-library-grid-heading .library-toolbar .tool.icon-only { display: none; }
+.mobile-shell .mobile-library-grid-heading .library-toolbar .view-toggle { margin-left: auto; flex: none; }
+
+@media (max-width: 819px) {
+  html.mobile-shell .workspace-library.library {
+    background: #f6f8fb;
+  }
+  html.mobile-shell .workspace-library.library > .library-main {
+    padding-top: 11px; padding-inline: 12px;
+    padding-bottom: calc(61px + env(safe-area-inset-bottom, 0px));
+  }
+  html.mobile-shell .workspace-library .library-head { margin-bottom: 10px; gap: 5px; min-height: 39px; }
+  html.mobile-shell .workspace-library .library-head h1 {
+    font-size: 23px; line-height: 1.2; letter-spacing: -.035em; font-weight: 700;
+  }
+  html.mobile-shell .workspace-library .workspace-library-heading { gap: 5px; }
+  html.mobile-shell .workspace-library .library-head-actions { gap: 5px; }
+  html.mobile-shell .workspace-library .library-head-actions .btn.primary {
+    height: 38px; min-height: 38px; border-radius: 10px; padding: 0 11px;
+    font-size: 13px; gap: 5px; background: #205c94; box-shadow: none;
+  }
+  html.mobile-shell .workspace-library .library-head-actions .btn.primary svg { width: 15px; height: 15px; }
+  html.mobile-shell .workspace-library .mobile-import-more {
+    width: 38px; height: 38px; border-radius: 10px; border: 1px solid #e1e6ee;
+    background: #fff; color: #586c80;
+  }
+  html.mobile-shell .workspace-library .mobile-import-more svg { width: 17px; height: 17px; }
+  html.mobile-shell .workspace-library .mobile-import-menu { top: 43px; }
+  html.mobile-shell .workspace-library .workspace-library-controls {
+    margin-bottom: 3px; gap: 0; padding: 0; background: none;
+  }
+  html.mobile-shell .workspace-library .workspace-library-controls .library-search {
+    flex: none; height: 40px; min-height: 40px; border-radius: 11px;
+    padding: 0 10px; box-shadow: none; background: #fff; border: 1px solid #e2e7ee;
+  }
+  html.mobile-shell .workspace-library .library-search input {
+    font-size: 16px; line-height: 1.2; letter-spacing: -.02em;
+  }
+  html.mobile-shell .workspace-library .library-search > svg { width: 16px; height: 16px; margin-right: 2px; }
+  html.mobile-shell .workspace-library .mobile-library-grid-heading { margin-bottom: 9px; gap: 7px; }
+  html.mobile-shell .mobile-library-grid-heading .library-toolbar .tool {
+    min-height: 36px; padding: 0; gap: 2px; max-width: 43%;
+  }
+  html.mobile-shell .mobile-library-grid-heading .library-toolbar label.tool > span {
+    position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden;
+  }
+  html.mobile-shell .mobile-library-grid-heading .library-toolbar select {
+    min-height: 36px; min-width: 0; max-width: 100%; width: auto; font-size: 13px;
+    padding: 0 3px; color: #40546a; background: transparent; border: 0;
+  }
+  html.mobile-shell .mobile-library-grid-heading .library-toolbar .view-toggle {
+    min-height: 32px; height: 32px; padding: 2px; gap: 1px; max-width: none;
+    border-radius: 8px; background: #e9eef4;
+  }
+  html.mobile-shell .mobile-library-grid-heading .library-toolbar .view-toggle button {
+    min-width: 32px; width: 32px; min-height: 28px; height: 28px; padding: 0; border-radius: 6px;
+  }
+  html.mobile-shell .mobile-library-grid-heading .library-toolbar .view-toggle button svg {
+    width: 15px; height: 15px;
+  }
+  html.mobile-shell .workspace-library .mobile-new-folder {
+    flex: 0 0 38px; justify-content: center; width: 38px; height: 36px;
+    min-height: 36px; padding: 0; border: 1px solid #e0e6ed; border-radius: 9px;
+    background: #fff; color: #345b7d;
+  }
+  html.mobile-shell .mobile-new-folder span { display: none; }
+  html.mobile-shell .mobile-new-folder svg { width: 18px; height: 18px; }
+  html.mobile-shell .mobile-new-folder svg:nth-child(2) { width: 10px; height: 10px; margin-left: -9px; margin-top: 10px; }
+
+  /* Always three columns at actual small handset widths. Folder previews use
+     the same grid so reordering/merging has stable geometry. */
+  html.mobile-shell .paper-grid.mobile-home-grid:not(.is-list) {
+    grid-template-columns: repeat(3,minmax(0,1fr)); gap: 10px 8px; align-items: stretch;
+  }
+  html.mobile-shell .mobile-home-grid:not(.is-list) .mobile-library-cell { min-width: 0; }
+  html.mobile-shell .mobile-home-grid .paper-card:not(.is-list) {
+    min-width: 0; height: 100%; border-radius: 9px; border: 1px solid #e4e8ef;
+    background: #fff; box-shadow: 0 1px 3px #253f5d08;
+  }
+  html.mobile-shell :is(.mobile-home-grid,.mobile-library-drag-ghost) .paper-card:not(.is-list) .paper-cover {
+    aspect-ratio: 1.46; height: auto; padding: 0; background: #edf1f6;
+  }
+  html.mobile-shell :is(.mobile-home-grid,.mobile-library-drag-ghost) .paper-card:not(.is-list) .paper-cover .document-cover-image {
+    top: 5px; left: 4%; width: 92%; border-radius: 2px 2px 0 0; box-shadow: 0 1px 5px #253b5630;
+  }
+  html.mobile-shell :is(.mobile-home-grid,.mobile-library-drag-ghost) .paper-card:not(.is-list) .paper-cover .cover-fallback {
+    inset: 5px 4% auto;
+  }
+  html.mobile-shell :is(.mobile-home-grid,.mobile-library-drag-ghost) .paper-card:not(.is-list) .paper-body {
+    min-height: 48px; padding: 5px 6px; background: #fff;
+  }
+  html.mobile-shell :is(.mobile-home-grid,.mobile-library-drag-ghost) .paper-card:not(.is-list) h3 {
+    font-size: 12px; line-height: 1.25; font-weight: 650; margin: 0 0 3px;
+    min-height: 2.5em; display: -webkit-box; -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere;
+  }
+  html.mobile-shell .mobile-home-grid .paper-card:not(.is-list) .paper-meta {
+    min-height: 0; padding: 0; line-height: 1.2; font-size: 10.5px;
+    display: flex; justify-content: space-between; gap: 3px; align-items: baseline; white-space: nowrap;
+  }
+  html.mobile-shell .mobile-home-grid .paper-card:not(.is-list) .paper-read-label { font-size: 10.5px; }
+  html.mobile-shell .mobile-home-grid .mobile-library-cell .paper-card:not(.is-list) .paper-actions {
+    top: 3px; right: 3px; bottom: auto; transform: none;
+  }
+  html.mobile-shell .mobile-home-grid .paper-card:not(.is-list) .paper-more-btn {
+    width: 30px; height: 30px; min-height: 30px; border-radius: 8px; box-shadow: none;
+    background: #ffffffd9; border: 1px solid #e1e7ef; color: #5c7187;
+  }
+  html.mobile-shell .mobile-home-grid .paper-card:not(.is-list) .paper-more-btn svg { width: 16px; height: 16px; }
+  html.mobile-shell .mobile-home-grid .paper-card:not(.is-list) .paper-status {
+    font-size: 9px; max-width: calc(100% - 36px); overflow: hidden; text-overflow: ellipsis;
+  }
+  html.mobile-shell .mobile-home-grid .paper-card:not(.is-list) .paper-error {
+    font-size: 10px; max-height: 30px; overflow: hidden;
+  }
+
+  html.mobile-shell .mobile-folder-tile:not(.is-list) .mobile-folder-cover {
+    aspect-ratio: 1.25; filter: none;
+  }
+  html.mobile-shell .mobile-folder-tile:not(.is-list) .mobile-folder-cover::before {
+    top: 3px; left: 7px; width: 43%; border-radius: 7px 10px 0 0;
+    background: #c5d8eb; border-color: #b9cfe4; box-shadow: none;
+  }
+  html.mobile-shell .mobile-folder-tile:not(.is-list) .mobile-folder-mini {
+    inset: 10px 0 0; padding: 7px; gap: 4px; border-radius: 8px 10px 10px 10px;
+    background: #d9e6f3; border-color: #c1d4e7; box-shadow: inset 0 1px 0 #fff8;
+  }
+  html.mobile-shell .mobile-folder-tile:not(.is-list) .mobile-folder-mini > span {
+    border-radius: 2px; box-shadow: 0 1px 3px #2d4e7022;
+  }
+  html.mobile-shell .mobile-folder-tile:not(.is-list) .mobile-folder-mini > svg {
+    width: 28px; height: 28px; stroke-width: 1.45; color: #7294b6;
+  }
+  html.mobile-shell .mobile-folder-tile:not(.is-list) .mobile-folder-info { padding: 6px 2px 3px; }
+  html.mobile-shell .mobile-folder-tile:not(.is-list) .mobile-folder-info h3 {
+    font-size: 12px; line-height: 1.35; font-weight: 650; margin: 0 0 3px;
+  }
+  html.mobile-shell .mobile-folder-tile:not(.is-list) .mobile-folder-info p { font-size: 10.5px; line-height: 1.3; color: #728295; }
+  html.mobile-shell .mobile-folder-tile:not(.is-list) .mobile-folder-actions {
+    top: 11px; right: 1px; bottom: auto; transform: none;
+  }
+  html.mobile-shell .mobile-folder-tile:not(.is-list) .mobile-folder-more {
+    width: 32px; height: 32px; border-radius: 8px; color: #4c6d8d;
+    background: #e8f0f9d9;
+  }
+  html.mobile-shell .mobile-folder-tile:not(.is-list) .mobile-folder-more svg { width: 16px; height: 16px; }
+
+  html.mobile-shell .mobile-folder-preview-panel {
+    max-height: calc(100dvh - 112px); border-radius: 18px; background: #f8fafc !important;
+  }
+  html.mobile-shell .mobile-folder-preview-header { padding: 10px 11px 9px; gap: 5px; }
+  html.mobile-shell .mobile-folder-preview-header h2 { font-size: 18px; }
+  html.mobile-shell .mobile-folder-preview-header button { width: 34px; height: 34px; border-radius: 9px; }
+  html.mobile-shell .mobile-folder-preview-scroll { padding: 4px 10px 10px; }
+  html.mobile-shell .mobile-folder-preview-footer { padding: 7px 11px 10px; justify-content: flex-end; }
+  html.mobile-shell .mobile-grid-empty { min-height: 125px; gap: 7px; padding: 14px 10px; }
+}
+@media (min-width: 600px) and (max-width: 819px) {
+  html.mobile-shell .paper-grid.mobile-home-grid:not(.is-list) { grid-template-columns: repeat(4,minmax(0,1fr)); gap: 12px; }
+}
+@media (min-width: 820px) {
+  html.mobile-shell .paper-grid.mobile-home-grid:not(.is-list) { grid-template-columns: repeat(auto-fill,minmax(137px,1fr)); gap: 13px; }
+  html.mobile-shell .mobile-home-grid .paper-card:not(.is-list) .paper-cover {aspect-ratio:1.43;}
+  html.mobile-shell .mobile-home-grid .paper-card:not(.is-list) .paper-body {min-height:54px;padding:6px 8px;}
+  html.mobile-shell .mobile-home-grid .paper-card:not(.is-list) .paper-meta {min-height:0;padding:0;display:flex;justify-content:space-between;}
+  html.mobile-shell .mobile-home-grid .mobile-library-cell .paper-card:not(.is-list) .paper-actions {top:4px;bottom:auto;right:4px;}
+  html.mobile-shell .mobile-home-grid .mobile-folder-tile:not(.is-list) .mobile-folder-cover {aspect-ratio:1.25;}
+}
+@media (max-width: 350px) {
+  html.mobile-shell .workspace-library.library > .library-main { padding-inline: 9px; }
+  html.mobile-shell .workspace-library .library-head h1 { font-size: 21px; }
+  html.mobile-shell .workspace-library .workspace-library-heading { gap: 3px; }
+  html.mobile-shell .workspace-library .library-head-actions .btn.primary { padding: 0 8px; }
+  html.mobile-shell .paper-grid.mobile-home-grid:not(.is-list) { gap: 8px 6px; }
+}
+
+/* Discovery shares the compact phone chrome. Provider chips must never break
+   into vertical letters; scroll the single row instead. */
+@media (max-width:819px) {
+  html.mobile-shell .workspace-scholar.library {background:#f6f8fb;}
+  html.mobile-shell .workspace-scholar.library > .scholar-main {
+    padding-top:11px; padding-inline:12px;
+    padding-bottom:calc(61px + env(safe-area-inset-bottom,0px));
+  }
+  html.mobile-shell .workspace-scholar .scholar-head {
+    flex-direction:row; align-items:center; justify-content:space-between;
+    min-height:39px; margin:0 0 8px; gap:8px;
+  }
+  html.mobile-shell .workspace-scholar .scholar-head h1 {
+    font-size:23px; line-height:1.2; letter-spacing:-.035em; font-weight:700;
+  }
+  html.mobile-shell .workspace-scholar .scholar-head .btn {
+    align-self:center; white-space:nowrap; min-height:34px; padding:0 10px;
+    border-radius:9px; border:1px solid #e1e6ed; background:#fff;box-shadow:none;
+    font-size:12px;color:#40546a;
+  }
+  html.mobile-shell .workspace-scholar .scholar-sources {
+    display:flex; width:100%; max-width:100%; min-width:0;
+    flex-wrap:nowrap; justify-content:flex-start; align-items:center;
+    gap:4px; padding:2px 0; margin:0 0 7px; border:0; border-radius:0;
+    box-shadow:none; background:transparent; backdrop-filter:none;
+    -webkit-backdrop-filter:none; overflow-x:auto; overflow-y:hidden;
+    scrollbar-width:none; overscroll-behavior-x:contain;
+    touch-action:pan-x; -webkit-overflow-scrolling:touch;
+  }
+  html.mobile-shell .workspace-scholar .scholar-sources::-webkit-scrollbar {display:none;}
+  html.mobile-shell .workspace-scholar .scholar-sources > span {
+    display:inline-flex; flex:0 0 auto; width:max-content; min-width:max-content;
+    max-width:none; white-space:nowrap;
+  }
+  html.mobile-shell .workspace-scholar .scholar-sources button {
+    flex:0 0 auto; width:max-content; min-width:max-content; max-width:none;
+    min-height:34px; padding:0 10px; border-radius:8px;
+    white-space:nowrap; overflow-wrap:normal; word-break:normal; font-size:12px;
+  }
+  html.mobile-shell .workspace-scholar .scholar-sources button[data-active=true] {
+    background:#e4edf8; color:#1e568b; box-shadow:none;
+  }
+  html.mobile-shell .workspace-scholar .scholar-search {
+    height:40px; min-height:40px; border:1px solid #e2e7ee; border-radius:11px;
+    background:#fff; box-shadow:none; padding:0 5px 0 11px;
+  }
+  html.mobile-shell .workspace-scholar .scholar-search .btn {
+    min-height:32px; height:32px; border-radius:8px;padding:0 11px;font-size:12px;
+  }
+  html.mobile-shell .workspace-scholar .scholar-search input {font-size:16px;}
+  html.mobile-shell .workspace-scholar .scholar-daily-head .btn {
+    min-height:34px; border-radius:9px; padding-inline:10px;
+  }
+  html.mobile-shell .workspace-scholar .scholar-results .scholar-item,
+  html.mobile-shell .workspace-scholar .scholar-daily .scholar-item {padding:11px 6px;}
+}
+
+/* Scholar's desktop margin:auto is shrink-to-fit on a grid item. Long English
+   results can expand the auto-sized item beyond a handset and be clipped by
+   the parent. Stretch it to the actual grid track on phone AND tablet. */
+html.mobile-shell .library.workspace-glass.workspace-scholar > .library-main.scholar-main {
+  width: 100%; max-width: 100%; min-width: 0; margin: 0;
+  justify-self: stretch; box-sizing: border-box;
+}
+html.mobile-shell .workspace-scholar .scholar-item,
+html.mobile-shell .workspace-scholar .scholar-detail,
+html.mobile-shell .workspace-scholar .scholar-results,
+html.mobile-shell .workspace-scholar .scholar-daily {
+  max-width:100%;min-width:0;overflow-wrap:anywhere;box-sizing:border-box;
+}
+
+/* iPad portrait has a fixed navigation rail, so its available content track
+   can also be narrow. Never allow source labels to break into letters. */
+@media(min-width:820px) {
+  html.mobile-shell .workspace-scholar .scholar-head {
+    flex-direction:row;align-items:center;justify-content:space-between;gap:10px;
+  }
+  html.mobile-shell .workspace-scholar .scholar-head .btn {align-self:center;white-space:nowrap;}
+  html.mobile-shell .workspace-scholar .scholar-sources {
+    display:flex;flex-wrap:nowrap;justify-content:flex-start;max-width:100%;
+    overflow-x:auto;overflow-y:hidden;scrollbar-width:none;gap:4px;
+  }
+  html.mobile-shell .workspace-scholar .scholar-sources > span {
+    flex:0 0 auto;display:inline-flex;white-space:nowrap;width:max-content;min-width:max-content;
+  }
+  html.mobile-shell .workspace-scholar .scholar-sources button {
+    flex:0 0 auto;width:max-content;min-width:max-content;white-space:nowrap;
+    overflow-wrap:normal;word-break:normal;min-height:36px;padding:0 10px;
+  }
+}

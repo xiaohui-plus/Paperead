@@ -54,14 +54,20 @@ export async function canUseBackendPaper(id: string, cached = false): Promise<bo
 }
 
 const abortError = () => new DOMException('已停止生成', 'AbortError')
+export const READING_MAX_MESSAGE_CHARS = 240_000
+export const READING_MAX_TOTAL_CHARS = 260_000
+export const READING_MAX_TOTAL_BYTES = 1_048_576
+
 function validOptions(opts: StreamLocalChatOptions): void {
   const { messages, config } = opts
   if (!config.baseUrl.trim() || !config.model.trim() || config.apiKey.trim().length < 8)
     throw new Error('请先配置有效的回答模型与 API Key。')
+  const lengths = messages.map(m => Array.from(m.content).length)
+  const utf8Bytes = messages.reduce((sum,m) => sum + new TextEncoder().encode(m.content).byteLength,0)
   if (!messages.length || messages.length > 12 || messages.at(-1)?.role !== 'user' ||
-      messages.some(m => !m.content.trim() || m.content.length > 40000) ||
-      messages.reduce((sum,m) => sum + m.content.length, 0) > 48000)
-    throw new Error('阅读 AI 文本过长，请选择较短的段落后重试。')
+      messages.some((m,i) => !['system','user','assistant'].includes(m.role) || !m.content.trim() || lengths[i] > READING_MAX_MESSAGE_CHARS) ||
+      lengths.reduce((sum,n)=>sum+n,0) > READING_MAX_TOTAL_CHARS || utf8Bytes > READING_MAX_TOTAL_BYTES)
+    throw new Error('阅读 AI 内容超出安全传输上限，请缩短问题或调整文献范围。')
   if (opts.signal?.aborted) throw abortError()
 }
 

@@ -313,14 +313,19 @@ def parse_note(path: str | Path, root: str | Path | None = None) -> Note:
     """解析单篇笔记 md。``root`` 用于从相对路径推断会议与领域。"""
     file = Path(path)
     raw = file.read_text(encoding="utf-8")
-    meta, body = _parse_front_matter(raw)
-
     rel = file
     if root is not None:
         try:
             rel = file.resolve().relative_to(Path(root).resolve())
         except (OSError, ValueError):
             rel = file
+    return parse_note_text(raw, rel)
+
+
+def parse_note_text(raw: str, source_path: str | Path) -> Note:
+    """Parse authorised note text without a temporary file; same semantics as parse_note."""
+    file = rel = Path(source_path)
+    meta, body = _parse_front_matter(raw)
     parts = list(rel.parts[:-1]) if rel.parts else []
 
     tags = [str(tag) for tag in (meta.get("tags") or []) if str(tag).strip()]

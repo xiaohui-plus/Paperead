@@ -1,0 +1,33 @@
+[Unit]
+Description=Paperead Public Discovery (read-only catalog and scholarly APIs)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+StateDirectory=paperead-discover-v1
+StateDirectoryMode=0700
+Environment=PAPEREAD_DISCOVERY_DATA=/var/lib/paperead-discover-v1
+EnvironmentFile=-/etc/paperead-discover-v1/rag-search.env
+WorkingDirectory=/opt/paperead-discover-v1/app
+ExecStart=/opt/paperead-discover-v1/venv/bin/python -m uvicorn server.public_discovery:app --host 127.0.0.1 --port 8793 --workers 1 --limit-concurrency 24 --timeout-keep-alive 5 --no-access-log --log-level warning
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+UMask=0077
+MemoryMax=384M
+TasksMax=48
+CPUQuota=65%
+LimitNOFILE=512
+
+[Install]
+WantedBy=multi-user.target

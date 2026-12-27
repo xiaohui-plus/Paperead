@@ -1,6 +1,6 @@
 [package]
 name = "paperead-desktop"
-version = "0.2.48"
+version = "0.2.49"
 description = "Paperead desktop shell"
 edition = "2021"
 rust-version = "1.77.2"
@@ -40,6 +40,9 @@ futures-util = "0.3"
 # 该插件的 build.rs 会把 tauri-api 复制到 crate 自己的 android/.tauri，
 # 而 crates.io 缓存目录在本机不可写（拒绝访问），所以内置一份到 third_party。
 tauri-plugin-barcode-scanner = { path = "../third_party/tauri-plugin-barcode-scanner" }
+
+[target.'cfg(target_os = "ios")'.dependencies]
+tauri-plugin-sync-background = { path = "plugins/sync-background" }
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.58", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading"] }

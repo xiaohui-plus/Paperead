@@ -7,6 +7,7 @@ import type { Paper } from '../types'
 import { canUseBackendPaper, isLocalReadingDocument } from '../lib/localLlm'
 import { hasOffline } from '../lib/offlineStore'
 import { makeLocalGuide, readLocalGuide } from '../lib/localReadingAi'
+import { normalizeGuide } from '../lib/readingGuideFormat'
 
 // Share the in-flight background guide with the guide tab; never start duplicate model calls.
 const guideRequests = new Map<string, Promise<Guide | null>>()
@@ -15,11 +16,11 @@ export function prefetchGuide(paperId: string): Promise<Guide | null> {
   const pending = guideRequests.get(paperId)
   if (pending) return pending
   const task = (async () => {
-    const cached = await getGuide(paperId).catch(() => null)
+    const cached = normalizeGuide(await getGuide(paperId).catch(() => null))
     if (cached) return cached
     const cfg = readyModel(loadModelSettings(), 'answer')
     if (!cfg) return null
-    return makeGuide(paperId, toPayload(cfg), false)
+    return normalizeGuide(await makeGuide(paperId, toPayload(cfg), false))
   })()
   guideRequests.set(paperId, task)
   void task.finally(() => { if (guideRequests.get(paperId) === task) guideRequests.delete(paperId) }).catch(() => {})
@@ -87,7 +88,9 @@ export function GuidePanel({ paperId, paper, onOpenSettings, settingsVersion = 0
       try {
         const remote = await canUseBackendPaper(paperId, await hasOffline(paperId))
         if (remote) {
-          setGuide(refresh ? await makeGuide(paperId, toPayload(cfg), true) : await prefetchGuide(paperId))
+          const next = normalizeGuide(refresh ? await makeGuide(paperId, toPayload(cfg), true) : await prefetchGuide(paperId))
+          if(!next)throw new Error('导读格式不完整，请重新生成')
+          setGuide(next)
         } else {
           const key = 'local:'+paperId
           let task=guideRequests.get(key)
@@ -102,13 +105,15 @@ export function GuidePanel({ paperId, paper, onOpenSettings, settingsVersion = 0
             guideRequests.set(key,task)
             void task.finally(()=>{if(guideRequests.get(key)===task)guideRequests.delete(key)}).catch(()=>undefined)
           }
-          setGuide(await task)
+          const next=normalizeGuide(await task)
+          if(!next)throw new Error('导读格式不完整，请重新生成')
+          setGuide(next)
         }
       } catch (e) {
         const msg = e instanceof Error ? e.message : '导读生成失败'
         // 切走再切回来会重复请求，后端以「正在生成中」拒绝；继续等上一次的结果
         if (msg.includes('正在生成中')) {
-          const cached = await waitForGenerated(() => getGuide(paperId), () => mountedRef.current)
+          const cached = normalizeGuide(await waitForGenerated(() => getGuide(paperId), () => mountedRef.current))
           if (!mountedRef.current) return
           if (cached) {
             setGuide(cached)
@@ -134,7 +139,7 @@ export function GuidePanel({ paperId, paper, onOpenSettings, settingsVersion = 0
       }
       try {
         const remote = await canUseBackendPaper(paperId, await hasOffline(paperId))
-        const cached = remote ? await getGuide(paperId) : await readLocalGuide(paperId)
+        const cached = normalizeGuide(remote ? await getGuide(paperId) : await readLocalGuide(paperId))
         if (!alive) return
         if (cached) {
           setGuide(cached)
@@ -209,7 +214,7 @@ export function GuidePanel({ paperId, paper, onOpenSettings, settingsVersion = 0
   }
 
   if (!guide) {
-    return <div className="guide" />
+    return <div className="guide"><div className="guide-empty"><b>暂无可用导读</b><span>重新生成即可获得结构化导读。</span><button className="btn" onClick={()=>generate(true)}>重新生成</button></div></div>
   }
 
   const diff = guide.difficulty || {}

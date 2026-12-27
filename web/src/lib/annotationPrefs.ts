@@ -92,22 +92,51 @@ export function rememberEraserPrefs(next: EraserPrefs): void {
 
 // Per-tool preferences: text marks retain their independent color, free-drawn tools
 // also persist width, opacity and straight-line mode. No unsupported controls.
-export type PenToolKey = 'highlight' | 'underline' | 'wavy' | 'marker' | 'pen' | 'rect' | 'laser'
+export const TABLET_INK_BRUSHES = ['tablet-pen', 'tablet-ballpoint', 'tablet-pencil', 'tablet-brush'] as const
+export type TabletInkBrush = typeof TABLET_INK_BRUSHES[number]
+export type PenToolKey = 'highlight' | 'underline' | 'wavy' | 'marker' | 'pen' | 'rect' | 'laser' | TabletInkBrush
+export const isTabletInkBrush = (tool: string): tool is TabletInkBrush => (TABLET_INK_BRUSHES as readonly string[]).includes(tool)
+export const isWritingPen = (tool: PenToolKey) => tool === 'pen' || isTabletInkBrush(tool)
+export const TABLET_INK_NAMES: Record<TabletInkBrush,string> = {'tablet-pen':'手写钢笔','tablet-ballpoint':'圆珠笔','tablet-pencil':'铅笔','tablet-brush':'软头笔'}
+const TABLET_BRUSH_KEY = 'paperead.tabletInkBrush'
+export function tabletInkBrush(): TabletInkBrush {
+  try { const key=localStorage.getItem(TABLET_BRUSH_KEY); if(key && isTabletInkBrush(key)) return key } catch { /* optional */ }
+  return 'tablet-pen'
+}
+let currentTabletBrush: TabletInkBrush | null = null
+export function activeTabletInkBrush(): TabletInkBrush { return currentTabletBrush ??= tabletInkBrush() }
+export function selectTabletInkBrush(tool: TabletInkBrush) { currentTabletBrush=tool; try {localStorage.setItem(TABLET_BRUSH_KEY,tool)} catch { /* optional */ }; broadcastPenChange() }
+export const TABLET_INK_COLORS = [{name:'墨黑',hex:'#20242b'},{name:'石墨灰',hex:'#666b73'},{name:'深红',hex:'#b83f4a'},{name:'群青',hex:'#2956a4'},{name:'墨绿',hex:'#18714e'},{name:'紫色',hex:'#7853b3'},{name:'棕色',hex:'#805234'},{name:'橙色',hex:'#dd7c2a'}] as const
+const validInkHex = (hex: unknown): hex is string => typeof hex==='string' && /^#[0-9a-f]{6}$/i.test(hex)
 export interface PenPrefs {
   color: AnnotationColor
   width: number
   opacity: number
   straight: boolean
+  pressure?: boolean
+  stylusOnly?: boolean
+  snapShape?: boolean
+  /** Stroke color for tablet handwriting only, never changes annotation schema. */
+  inkHex?: string
 }
 const PEN_KEY = 'paperead.penPrefs.'
 const penCache = new Map<PenToolKey, PenPrefs>()
 let penRevision = 0
-const defaultsForPen = (tool: PenToolKey): PenPrefs => ({
+const defaultsForPen = (tool: PenToolKey): PenPrefs => {
+  if (tool === 'tablet-pen') return {...penPrefs('pen')}
+  if (tool === 'tablet-ballpoint') return {color:'blue',inkHex:'#2956a4',width:1.6,opacity:1,straight:false,pressure:false,stylusOnly:false,snapShape:false}
+  if (tool === 'tablet-pencil') return {color:'blue',inkHex:'#666b73',width:2,opacity:.58,straight:false,pressure:true,stylusOnly:false,snapShape:false}
+  if (tool === 'tablet-brush') return {color:'blue',inkHex:'#20242b',width:5.4,opacity:.92,straight:false,pressure:true,stylusOnly:false,snapShape:false}
+  return ({
   color: tool === 'rect' || tool === 'laser' ? 'pink' : lastAnnotationColor(tool === 'highlight' || tool === 'marker' ? 'highlight' : 'comment'),
   width: tool === 'marker' ? 16 : tool === 'pen' ? 2.6 : tool === 'laser' ? 3 : 1.6,
   opacity: tool === 'marker' ? .38 : tool === 'pen' ? .95 : 1,
   straight: false,
-})
+  pressure: true,
+  stylusOnly: false,
+  snapShape: false,
+  })
+}
 export function penPrefs(tool: PenToolKey): PenPrefs {
   const cached = penCache.get(tool)
   if (cached) return cached
@@ -120,6 +149,10 @@ export function penPrefs(tool: PenToolKey): PenPrefs {
         width: typeof raw.width === 'number' && Number.isFinite(raw.width) ? Math.min(30, Math.max(1, raw.width)) : defaults.width,
         opacity: typeof raw.opacity === 'number' && Number.isFinite(raw.opacity) ? Math.min(1, Math.max(.1, raw.opacity)) : defaults.opacity,
         straight: raw.straight === true,
+        pressure: raw.pressure !== false,
+        stylusOnly: raw.stylusOnly === true,
+        snapShape: raw.snapShape === true,
+        ...(isTabletInkBrush(tool) && validInkHex(raw.inkHex) ? {inkHex: raw.inkHex} : {}),
       }
       penCache.set(tool, item)
       return item
@@ -145,6 +178,7 @@ export const penPrefsRevision = () => penRevision
 export function subscribePenPrefs(onChange: () => void) {
   const onLegacy = () => { penRevision += 1; onChange() }
   const onStorage = (event: StorageEvent) => {
+    if (event.key === TABLET_BRUSH_KEY) {currentTabletBrush=null;onLegacy();return}
     if (event.key && !event.key.startsWith(PEN_KEY) && event.key !== HL_KEY && event.key !== CM_KEY) return
     penCache.clear()
     onLegacy()

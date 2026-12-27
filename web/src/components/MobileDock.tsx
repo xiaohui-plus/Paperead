@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type CSSProperties } from 'react'
+import { useEffect, useRef, useState, type CSSProperties, type RefObject } from 'react'
 import {
   PANEL_TABS,
   PanelBody,
@@ -8,17 +8,20 @@ import {
 import { IconClose } from './icons'
 import { isMobileShell } from '../lib/mobile'
 import { Sparkles } from 'lucide-react'
+import type { PDFDocumentProxy } from 'pdfjs-dist'
+import { outlineFromBlocks, readPdfOutline, type PdfOutlineEntry } from '../lib/pdfOutline'
 import { tourBus } from '../tour/tourBus'
 
 interface Props extends PanelProps {
   /** 打开面板时先把阅读区滚到对应段落，再收起面板。 */
   onJump: (id: string, page?: number) => void
   localPdfOnly?: boolean
+  pdfDocument?: PDFDocumentProxy | null
 }
 
 const NARROW_QUERY = '(max-width: 860px)'
-const ASSISTANT_TABS: TabKey[] = ['chat', 'outline', 'key', 'lineage']
-const DOCK_TABS = ['chat', 'guide', 'comments', 'figures'] as const
+const ASSISTANT_TABS: TabKey[] = ['chat', 'guide', 'key', 'lineage']
+const DOCK_TABS = ['chat', 'outline', 'comments', 'figures'] as const
 
 /** iOS/WebView soft keyboards often resize only visualViewport, not 100dvh. */
 function useReaderSheetViewport(visible: boolean, mobile: boolean) {
@@ -58,6 +61,105 @@ function useReaderSheetViewport(visible: boolean, mobile: boolean) {
 }
 
 
+/** Reading chrome follows the actual vertical scroller, never the assistant.
+ * Keep native scrolling/selection untouched and do not resize a page mid-stroke. */
+function useImmersiveDock(enabled: boolean, blocked: boolean, dockRef: RefObject<HTMLElement | null>, paperId: string) {
+  const [immersive, setImmersive] = useState(false)
+  const visibleRef = useRef(true)
+  const revealRef = useRef<() => void>(() => {})
+  useEffect(() => {
+    visibleRef.current = true
+    setImmersive(false)
+    if (!enabled || blocked) return
+    const root = dockRef.current?.closest<HTMLElement>('.mobile-reader-app')
+    const workspace = root?.querySelector<HTMLElement>(':scope > .workspace')
+    if (!workspace) return
+    const scrollSelector = '.main-scroll,.pdf-view'
+    const positions = new WeakMap<HTMLElement, number>()
+    const down = new Map<number, {x:number; y:number; time:number; target:HTMLElement}>()
+    let timer = 0
+    let direction = 0
+    let travel = 0
+    let ignoreUntil = 0
+    const sync = () => workspace.querySelectorAll<HTMLElement>(scrollSelector).forEach(el => positions.set(el, el.scrollTop))
+    const busy = (ignorePointers = false) => {
+      const selection = window.getSelection()
+      const focused = document.activeElement
+      return (!ignorePointers && down.size > 0) || !!(selection && !selection.isCollapsed && workspace.contains(selection.anchorNode))
+        || !!focused?.matches('textarea,input,[contenteditable="true"]')
+        || !!root?.querySelector('.settings-page[role="dialog"],.settings-modal[role="dialog"],.settings-overlay[role="dialog"]')
+        || !!dockRef.current?.contains(focused)
+    }
+    const update = (visible: boolean) => {
+      if (visible === visibleRef.current) return
+      visibleRef.current = visible
+      direction = travel = 0
+      ignoreUntil = performance.now() + 320
+      setImmersive(!visible)
+    }
+    const idle = () => {
+      window.clearTimeout(timer)
+      if (!visibleRef.current) return
+      timer = window.setTimeout(() => {
+        if (busy()) idle()
+        else update(false)
+      }, 4800)
+    }
+    revealRef.current = () => { update(true); idle() }
+    const onScroll = (event: Event) => {
+      const el = event.target
+      if (!(el instanceof HTMLElement) || !el.matches(scrollSelector)) return
+      const top = el.scrollTop
+      const prev = positions.get(el) ?? top
+      positions.set(el, top)
+      const delta = top - prev
+      if (performance.now() < ignoreUntil || busy(true) || Math.abs(delta) < 0.5) return
+      const sign = Math.sign(delta)
+      if (sign !== direction) { direction = sign; travel = 0 }
+      travel += Math.abs(delta)
+      if (!down.size && travel >= (sign > 0 ? 26 : 16)) update(sign < 0)
+      idle()
+    }
+    const onDown = (event: PointerEvent) => {
+      if (!(event.target instanceof HTMLElement)) return
+      down.set(event.pointerId, {x:event.clientX, y:event.clientY, time:performance.now(), target:event.target})
+      sync()
+      direction = travel = 0
+      idle()
+    }
+    const onUp = (event: PointerEvent) => {
+      const start = down.get(event.pointerId)
+      down.delete(event.pointerId)
+      // Slow native scrolls may deliver their last scroll before pointerup.
+      if (start && !busy() && travel >= (direction > 0 ? 26 : 16)) update(direction < 0)
+      if (event.type === 'pointerup' && start && !visibleRef.current
+          && performance.now() - start.time < 350
+          && Math.hypot(event.clientX-start.x,event.clientY-start.y) < 7
+          && !start.target.closest('button,a,input,textarea,select,[contenteditable],.pdf-annot,.annotation-mark')
+          && !start.target.closest('.pdf-view.is-inking,.pdf-view.is-marking,.pdf-view.is-pan,.main-scroll:not([data-annot-tool="select"])')
+          && !busy()) revealRef.current()
+      idle()
+    }
+    const onFocus = () => idle()
+    sync()
+    workspace.addEventListener('scroll', onScroll, {capture:true, passive:true})
+    workspace.addEventListener('pointerdown', onDown, {passive:true})
+    window.addEventListener('pointerup', onUp, {passive:true})
+    window.addEventListener('pointercancel', onUp, {passive:true})
+    document.addEventListener('selectionchange', onFocus)
+    idle()
+    return () => {
+      window.clearTimeout(timer)
+      revealRef.current = () => {}
+      workspace.removeEventListener('scroll', onScroll, true)
+      workspace.removeEventListener('pointerdown', onDown)
+      window.removeEventListener('pointerup', onUp)
+      window.removeEventListener('pointercancel', onUp)
+      document.removeEventListener('selectionchange', onFocus)
+    }
+  }, [enabled, blocked, dockRef, paperId])
+  return { immersive: enabled && !blocked && immersive, reveal: () => revealRef.current() }
+}
 function readNarrow(): boolean {
   return typeof window !== 'undefined' && (isMobileShell() || window.matchMedia(NARROW_QUERY).matches)
 }
@@ -70,16 +172,18 @@ function readNarrow(): boolean {
  * 叠一个抽屉出来（那会和左侧栏重复）。
  */
 export function MobileDock(props: Props) {
-  const [pageLimit,setPageLimit]=useState(120)
   const [open, setOpen] = useState<TabKey | null>(null)
   const [narrow, setNarrow] = useState(readNarrow)
   // Closing the drawer or switching to guide must not cancel an in-flight
   // reading answer, erase the draft, or refetch the whole chat on every tap.
   const [chatMounted, setChatMounted] = useState(false)
   const sheetRef = useRef<HTMLElement>(null)
+  const dockRef = useRef<HTMLElement>(null)
   const lastQuoteFocus = useRef<number | undefined>(undefined)
   const viewport = useReaderSheetViewport(open !== null, narrow)
   const assistantOpen = open !== null && ASSISTANT_TABS.includes(open)
+  const { immersive, reveal } = useImmersiveDock(narrow && isMobileShell() && props.active !== false, open !== null, dockRef, props.paperId)
+  const dockHidden = assistantOpen || (open !== null && viewport.keyboard) || immersive
   const dockTab = assistantOpen ? 'chat' : open
   const dockIndex = DOCK_TABS.findIndex(key => key === dockTab)
   const lastDockIndex = useRef(0)
@@ -98,7 +202,23 @@ export function MobileDock(props: Props) {
 
   const lastFocus = useRef(props.focusAnnotation)
   const active = PANEL_TABS.find((t) => t.key === open)
-  const activeLabel=props.localPdfOnly&&open==='outline'?'页面':active?.label
+  const activeLabel = active?.label
+  const [nativeOutline, setNativeOutline] = useState<{ paperId: string; doc: PDFDocumentProxy | null; items: PdfOutlineEntry[] } | null>(null)
+  const needsPdfOutline = props.outline.length === 0
+  const cachedOutline = nativeOutline?.paperId === props.paperId && nativeOutline.doc === props.pdfDocument ? nativeOutline.items : null
+  useEffect(() => {
+    if (open !== 'outline' || !needsPdfOutline || !props.pdfDocument || cachedOutline !== null) return
+    let cancelled = false
+    const doc = props.pdfDocument
+    void readPdfOutline(doc, () => cancelled).then(items => {
+      if (!cancelled) setNativeOutline({ paperId: props.paperId, doc, items })
+    }).catch(() => {
+      if (!cancelled) setNativeOutline({ paperId: props.paperId, doc, items: [] })
+    })
+    return () => { cancelled = true }
+  }, [open, needsPdfOutline, props.pdfDocument, props.paperId, cachedOutline])
+  const detectedOutline = needsPdfOutline && open === 'outline' ? (cachedOutline?.length ? cachedOutline : outlineFromBlocks(props.paper.blocks)) : []
+  const outlineLoading = needsPdfOutline && open === 'outline' && !!props.pdfDocument && cachedOutline === null
 
   useEffect(() => {
     const mq = window.matchMedia(NARROW_QUERY)
@@ -177,7 +297,7 @@ export function MobileDock(props: Props) {
 
   return (
     <>
-      <nav className="mobile-dock" style={dockStyle} data-open={open !== null} data-keyboard-open={open !== null && viewport.keyboard} aria-label="阅读工具" data-tour="reader-tabs">
+      <nav ref={dockRef} className="mobile-dock" style={dockStyle} data-immersive={immersive || undefined} data-assistant-hidden={assistantOpen || undefined} aria-hidden={dockHidden || undefined} inert={dockHidden} data-open={open !== null} data-keyboard-open={open !== null && viewport.keyboard} aria-label="阅读工具" data-tour="reader-tabs">
         <span className="reader-dock-selection" aria-hidden="true" />
         {DOCK_TABS.map(key => {
           const t = PANEL_TABS.find(tab => tab.key === key)!
@@ -190,6 +310,7 @@ export function MobileDock(props: Props) {
           </button>
         })}
       </nav>
+      {immersive && <button type="button" className="reader-dock-reveal" aria-label="显示阅读工具" onClick={reveal}><span aria-hidden="true" /></button>}
 
       {(open !== null || (narrow && chatMounted)) && (
         <>
@@ -201,7 +322,7 @@ export function MobileDock(props: Props) {
           <section
             ref={sheetRef}
             className="mobile-sheet"
-            data-reader-assistant={assistantOpen || open === 'guide' || undefined}
+            data-reader-assistant={assistantOpen || undefined}
             data-panel={open ?? undefined}
             data-keyboard-open={viewport.keyboard || undefined}
             data-sheet-hidden={open === null || undefined}
@@ -228,7 +349,7 @@ export function MobileDock(props: Props) {
               {ASSISTANT_TABS.map(key => {
                 const t = PANEL_TABS.find(tab => tab.key === key)!
                 return <button type="button" key={key} role="tab" data-tour={'reader-tab-' + key} data-reader-assistant-key={key} aria-selected={open === key} onClick={() => selectTab(key)}>
-                  {t.icon}<span>{props.localPdfOnly && key === 'outline' ? '页码' : t.label}</span>
+                  {t.icon}<span>{t.label}</span>
                 </button>
               })}
             </nav>}
@@ -237,10 +358,12 @@ export function MobileDock(props: Props) {
                 <div className="mobile-chat-slot" hidden={open !== 'chat'} inert={open !== 'chat'}>
                   <PanelBody {...props} active={props.active !== false && open === 'chat'} onOpenSettings={openSettings} onJump={jump} tab="chat" />
                 </div>}
-              {open !== null && open !== 'chat' && (props.localPdfOnly && open==='outline' ? <>
-                <div className="mobile-local-pages">{Array.from({length:Math.min(props.paper.page_count,pageLimit)},(_,i)=><button key={i} onClick={()=>jump('',i+1)}>{i+1}</button>)}</div>
-                {pageLimit<props.paper.page_count&&<button className="mobile-local-pages-more" onClick={()=>setPageLimit(n=>n+120)}>查看更多页面</button>}
-              </> : <PanelBody {...props} onOpenSettings={openSettings} onJump={jump} tab={open} />)}
+              {open !== null && open !== 'chat' && (open === 'outline' && needsPdfOutline ? <div className="mobile-document-outline" data-outline-kind="pdf">
+                {outlineLoading && !detectedOutline.length ? <div className="empty">正在读取目录…</div>
+                  : !detectedOutline.length ? <div className="empty">此文档未识别到章节目录</div>
+                  : detectedOutline.map(item => <button key={item.id} type="button" className="outline-item mobile-document-outline-item" data-level={item.level} data-outline-page={item.page}
+                    style={{ paddingInlineStart: 12 + Math.max(0, item.level - 1) * 12 }} onClick={() => jump('', item.page)}><span>{item.title}</span></button>)}
+              </div> : <PanelBody {...props} onOpenSettings={openSettings} onJump={jump} tab={open} />)}
             </div>
           </section>
         </>

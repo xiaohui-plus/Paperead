@@ -25,7 +25,10 @@ export function ScholarDaily({ data, loading, onRound, onOpen }: Props) {
         </button>
       </div>
 
-      {data?.error && <p className="scholar-empty">{data.error}</p>}
+      {data?.discovery_cache && <div className="public-discovery-notice" role="status">
+        <span>当前网络不可用，正在展示已缓存的推荐</span><button type="button" disabled={loading} onClick={onRound}>重试</button>
+      </div>}
+      {data?.error && <div className="public-discovery-notice" role="status"><span>{data.error}</span><button type="button" disabled={loading} onClick={onRound}>重试</button></div>}
       {!data && !loading && <p className="scholar-empty">正在挑选今日论文…</p>}
       {loading && !data && <p className="scholar-empty">正在挑选今日论文…</p>}
 

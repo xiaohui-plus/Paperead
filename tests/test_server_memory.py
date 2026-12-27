@@ -54,7 +54,7 @@ class MemoryBackend:
     async def chat(self, messages, **kwargs):
         self.calls.append(list(messages))
         system = messages[0].get("content", "") if messages else ""
-        if "论文助教" in system:
+        if "论文阅读助手" in system:
             return self.answer
         return json.dumps(
             {
@@ -82,7 +82,7 @@ class BlockingAnswerBackend(MemoryBackend):
 
     async def chat(self, messages, **kwargs):
         system = messages[0].get("content", "") if messages else ""
-        if "论文助教" in system:
+        if "论文阅读助手" in system:
             self.answer_count += 1
             text = f"回答{self.answer_count}"
             self.answer_started.set()
@@ -293,7 +293,8 @@ def test_follow_up_rewrites_with_history_and_injects_memory(monkeypatch, tmp_pat
     assert "first question" in rewrite_call[1]["content"]
 
     answer_call = backend.calls[2]
-    assert "不能当作论文事实" in answer_call[0]["content"]
+    assert "不能把未载入的内容当作事实" in answer_call[0]["content"]
+    assert "历史只帮助理解指代" in answer_call[0]["content"]
     answer_user = answer_call[1]["content"]
     assert answer_user.startswith("【历史对话·越近越完整】")
     assert "【关于读者】" in answer_user

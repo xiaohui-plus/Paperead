@@ -1,3 +1,4 @@
+import { useOfficialDiscovery } from '../lib/discovery'
 import { useEffect, useState } from 'react'
 import { PER_PAGE, FIELD_META, type SearchParams } from '../lib/scholar'
 
@@ -106,7 +107,7 @@ export function ScholarFilters({ params, onChange }: Props) {
           value={params.perPage}
           onChange={(e) => onChange({ perPage: Number(e.target.value) })}
         >
-          {PER_PAGE.map((n) => (
+          {PER_PAGE.filter(n=>!useOfficialDiscovery() || n<=30).map((n) => (
             <option key={n} value={n}>
               {n} 条
             </option>

@@ -19,3 +19,7 @@
 # If you keep the line number information, uncomment this to
 # hide the original source file name.
 #-renamesourcefileattribute SourceFile
+# Tauri registers the native sync bridge by its class name.
+-keep class com.paperead.desktop.SyncBackgroundPlugin { *; }
+-keep class com.paperead.desktop.SyncBackgroundArgs { *; }
+-keep class com.paperead.desktop.SyncBackgroundJob { *; }

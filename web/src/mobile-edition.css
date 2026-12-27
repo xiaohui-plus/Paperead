@@ -93,7 +93,8 @@ html.mobile-shell #root { box-sizing: border-box; width:100%; height:100dvh; ove
   .mobile-library-nav {position:relative;grid-column:1;grid-row:1;inset:auto;display:flex;flex-direction:column;gap:16px;border-top:0;border-right:1px solid #dce5ef;padding:20px 12px calc(12px + env(safe-area-inset-bottom));background:#f4f8fcaa;box-shadow:none;min-height:0;}
   .mobile-nav-brand {display:flex;align-items:center;gap:8px;padding:7px 10px;font-size:18px;color:#1e334d;}
   .mobile-nav-brand svg,.mobile-nav-brand .brand-mark {width:25px;height:25px;}
-  .mobile-library-nav nav {flex-direction:column;align-items:stretch;gap:4px;}
+  .mobile-library-nav nav {flex:1;min-height:0;flex-direction:column;align-items:stretch;justify-content:flex-start;gap:4px;overflow-y:auto;}
+  .mobile-library-nav nav button[data-nav-key=settings] {margin-top:auto;}
   .mobile-library-nav nav button {flex:none;flex-direction:row;justify-content:flex-start;min-height:47px;padding:10px 13px;gap:12px;font-size:14px;}
   .mobile-tablet-folders {min-height:0;overflow:auto;border-top:1px solid #dce5ef;padding-top:12px;}
   .mobile-shell .paper-grid:not(.is-list) {grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:17px;}
@@ -629,3 +630,185 @@ html.mobile-shell #root { box-sizing: border-box; width:100%; height:100dvh; ove
   .app.mobile-reader-app :is(.reader-dock-selection,.reader-assistant-selection,.mobile-dock-item) {transition:none!important;}
   .app.mobile-reader-app .mobile-dock-item:active {transform:none;}
 }
+
+/* Mobile directory shows actual chapter titles, not a page-number grid. */
+.mobile-sheet[data-panel="outline"] .outline-item .idx {display:none;}
+.mobile-document-outline {padding:8px 12px;}
+.mobile-document-outline-item {display:flex;min-height:42px;width:100%;text-align:left;padding-block:10px;white-space:normal;line-height:1.4;}
+.mobile-reader-title {justify-content:center;}
+
+/* Immersive reading: collapse the tool row in flow so no document text is
+   covered and no floating controls steal touches from a page or selection. */
+.app.mobile-reader-app > .mobile-dock {
+  flex-shrink:0;
+  transition:opacity 180ms ease,transform 240ms cubic-bezier(.2,.8,.25,1);
+}
+.app.mobile-reader-app > .mobile-dock[data-assistant-hidden=true],
+.app.mobile-reader-app > .mobile-dock[data-keyboard-open=true] {
+  display:none;
+}
+.mobile-shell .app.mobile-reader-app > .mobile-dock[data-immersive=true] {
+  height:0; min-height:0; max-height:0; padding:0; margin:0;
+  border:0; overflow:hidden; opacity:0; transform:translateY(12px);
+  pointer-events:none;
+}
+.mobile-shell .app.mobile-reader-app > .reader-dock-reveal {
+  display:grid; place-items:center; align-self:center; flex:none;
+  width:84px;height:24px;box-sizing:content-box;
+  margin:0; padding:0 0 env(safe-area-inset-bottom,0px);
+  border:0;background:transparent;color:#77869b;touch-action:manipulation;
+}
+.mobile-shell .reader-dock-reveal > span {
+  width:32px;height:4px;border-radius:99px;background:currentColor;opacity:.65;
+}
+.mobile-shell .reader-dock-reveal:focus-visible {outline:2px solid #4585c8;outline-offset:-2px;border-radius:12px;}
+.app.mobile-reader-app .mobile-sheet[data-reader-assistant=true] {
+  bottom:var(--reader-sheet-bottom,0px);
+  max-height:calc(var(--reader-sheet-vh,100dvh) - 12px);
+  padding-bottom:env(safe-area-inset-bottom,0px);
+}
+@media(min-width:761px) {
+  .app.mobile-reader-app .mobile-sheet[data-reader-assistant=true] {
+    bottom:calc(var(--reader-sheet-bottom,0px) + 12px + env(safe-area-inset-bottom,0px));
+    height:calc(var(--reader-sheet-vh,100dvh) - 28px - env(safe-area-inset-bottom,0px));
+    max-height:calc(var(--reader-sheet-vh,100dvh) - 28px - env(safe-area-inset-bottom,0px));
+    padding-bottom:0;
+  }
+}
+.app.mobile-reader-app .mobile-sheet[data-keyboard-open=true] {
+  bottom:var(--reader-sheet-bottom,0px);height:calc(var(--reader-sheet-vh,100dvh) - 5px);
+  max-height:calc(var(--reader-sheet-vh,100dvh) - 5px);padding-bottom:0;
+}
+
+/* Reflow only: ragged-right English, breathable paragraphs, denser and
+   visually paired Chinese translation. PDF pages remain faithful to source. */
+.mobile-shell .app.mobile-reader-app .main-scroll:has(> .reader) {
+  padding:0;
+}
+.mobile-shell .app.mobile-reader-app .main-scroll > .reader {
+  width:100%; max-width:760px; box-sizing:border-box;
+  padding:24px clamp(18px,5vw,42px) 34px;
+  overflow-wrap:anywhere;
+}
+.mobile-shell .app.mobile-reader-app .reader .hero {margin-bottom:24px;}
+.mobile-shell .app.mobile-reader-app .reader .hero h1 {font-size:1.52em;line-height:1.29;letter-spacing:-.025em;}
+.mobile-shell .app.mobile-reader-app .reader .hero-title-zh {font-size:1.11em;line-height:1.45;margin:5px 0 12px;}
+.mobile-shell .app.mobile-reader-app .reader .hero-meta {flex-wrap:wrap;gap:6px 13px;margin-top:12px;padding-top:10px;}
+.mobile-shell .app.mobile-reader-app .reader .h-1 {margin:28px 0 13px;padding-top:14px;line-height:1.35;}
+.mobile-shell .app.mobile-reader-app .reader .h-2 {margin:22px 0 10px;line-height:1.4;}
+.mobile-shell .app.mobile-reader-app .reader .h-3 {margin:17px 0 8px;line-height:1.45;}
+.mobile-shell .app.mobile-reader-app .reader .h-zh {margin-top:4px;}
+.mobile-shell .app.mobile-reader-app .reader .para {margin:0 0 18px;}
+.mobile-shell .app.mobile-reader-app .reader .para-en {text-align:start;line-height:1.67;hyphens:manual;overflow-wrap:anywhere;}
+.mobile-shell .app.mobile-reader-app .reader .para-zh {text-align:start;line-height:1.68;margin-top:7px;padding-left:10px;border-left-width:1px;border-left-color:#c6d6e8;}
+.mobile-shell .app.mobile-reader-app .reader.mode-zh .para-zh {margin:0;padding:0;border:0;line-height:1.82;}
+.mobile-shell .app.mobile-reader-app .reader.mode-en .para-en {line-height:1.72;}
+@media(prefers-reduced-motion:reduce) {
+  .app.mobile-reader-app > .mobile-dock {transition:none!important;}
+}
+.app.mobile-reader-app > .mobile-dock:not([data-assistant-hidden=true]):not([data-immersive=true]):not([data-keyboard-open=true]) {
+  animation:reader-dock-return 240ms cubic-bezier(.2,.8,.25,1) both;
+}
+@keyframes reader-dock-return {
+  from {opacity:0;transform:translateY(8px);}
+  to {opacity:1;transform:none;}
+}
+@media(prefers-reduced-motion:reduce) {
+  .app.mobile-reader-app > .mobile-dock {animation:none!important;}
+}
+/* Mobile reader chrome floats above the paper itself. No opaque footer or
+   permanent flex slot: final document padding is only an end-of-scroll gutter. */
+.mobile-shell .app.mobile-reader-app {position:relative;}
+.mobile-shell .app.mobile-reader-app > .mobile-dock {
+  position:absolute;inset:auto max(8px,env(safe-area-inset-right,0px)) calc(8px + env(safe-area-inset-bottom,0px)) max(8px,env(safe-area-inset-left,0px));
+  width:auto;max-width:440px;margin:0 auto;
+  background:linear-gradient(145deg,rgba(255,255,255,.80),rgba(237,245,255,.48));
+  border-color:rgba(255,255,255,.92);
+  -webkit-backdrop-filter:blur(24px) saturate(150%);backdrop-filter:blur(24px) saturate(150%);
+  box-shadow:0 6px 20px -7px #243a5c32,0 1px 4px #243a5c12,inset 0 1px 0 #fff;
+}
+.mobile-shell .app.mobile-reader-app > .mobile-dock[data-immersive=true] {
+  height:0;min-height:0;max-height:0;margin:0 auto;padding:0;border:0;overflow:hidden;
+}
+.mobile-shell .app.mobile-reader-app > .reader-dock-reveal {
+  position:absolute;inset:auto 0 env(safe-area-inset-bottom,0px) 0;margin:0 auto;
+  width:74px;height:24px;z-index:77;padding:0;
+  color:#546d8a;background:transparent;
+}
+.mobile-shell .app.mobile-reader-app > .reader-dock-reveal > span {
+  background:rgba(94,115,144,.65);box-shadow:0 0 0 1px #fff9;
+}
+.mobile-shell .app.mobile-reader-app .pdf-pages {padding-bottom:calc(76px + env(safe-area-inset-bottom,0px));}
+.mobile-shell .app.mobile-reader-app .main-scroll > .reader {padding-bottom:calc(80px + env(safe-area-inset-bottom,0px));}
+
+/* Assistant takes the whole phone's usable visual viewport, not a half-sheet.
+   Keep tablets' floating side panel; landscape phones still use full screen. */
+@media(max-width:760px),(max-height:540px) {
+  .mobile-shell .app.mobile-reader-app .mobile-sheet[data-reader-assistant=true] {
+    box-sizing:border-box;
+    left:0;right:0;width:100%;margin:0;
+    bottom:var(--reader-sheet-bottom,0px);
+    height:calc(var(--reader-sheet-vh,100dvh) - env(safe-area-inset-top,0px));
+    max-height:calc(var(--reader-sheet-vh,100dvh) - env(safe-area-inset-top,0px));
+    border:0;border-radius:18px 18px 0 0;
+    padding-bottom:env(safe-area-inset-bottom,0px);
+    animation:reader-assistant-rise .26s cubic-bezier(.2,.8,.25,1) both;
+  }
+  .mobile-shell .app.mobile-reader-app .mobile-sheet[data-reader-assistant=true][data-keyboard-open=true] {padding-bottom:0;}
+  .mobile-shell .app.mobile-reader-app .mobile-sheet[data-reader-assistant=true] .mobile-sheet-grip {display:block;}
+  .mobile-shell .app.mobile-reader-app .mobile-sheet[data-reader-assistant=true] .mobile-sheet-head {
+    min-height:48px;padding-block:10px;
+  }
+}
+@keyframes reader-assistant-rise {
+  from {transform:translate3d(0,100%,0);}
+  to {transform:translate3d(0,0,0);}
+}
+@media(prefers-reduced-motion:reduce) {
+  .mobile-shell .app.mobile-reader-app .mobile-sheet[data-reader-assistant=true] {animation:none!important;}
+}
+
+/* Compact reading composer: +, text, mic, send; model controls in the + menu. */
+.mobile-shell .app.mobile-reader-app .mobile-chat-slot .composer {
+  padding:7px max(8px,env(safe-area-inset-right,0px)) 8px max(8px,env(safe-area-inset-left,0px));
+  background:transparent;border-top:none;
+}
+.mobile-shell .app.mobile-reader-app .mobile-chat-slot .composer-box {
+  display:flex;flex-flow:row wrap;align-items:center;gap:3px;
+  padding:4px 6px;border-radius:28px;
+  background:#fff;border:1px solid #e4e9ef;
+  box-shadow:0 2px 8px #2f4c6b09;
+}
+.mobile-shell .app.mobile-reader-app .mobile-chat-slot .composer-tools,
+.mobile-shell .app.mobile-reader-app .mobile-chat-slot .composer-tools-left,
+.mobile-shell .app.mobile-reader-app .mobile-chat-slot .composer-tools-right {display:contents;}
+.mobile-shell .app.mobile-reader-app .mobile-chat-slot .composer-box textarea {
+  order:1;flex:1 1 0;width:auto;min-width:0;box-sizing:border-box;
+  min-height:38px;height:auto;max-height:96px;
+  padding:8px 2px;line-height:22px;font-size:16px;
+  field-sizing:content;overflow-y:auto;align-self:center;scrollbar-width:thin;
+}
+.mobile-shell .app.mobile-reader-app .mobile-chat-slot .composer-box .attach-picker {display:none;}
+.mobile-shell .app.mobile-reader-app .mobile-chat-slot .composer-box .composer-tool {
+  order:2;flex:none;width:38px;height:38px;min-width:38px;min-height:38px;
+  padding:0;border-radius:50%;gap:0;overflow:hidden;font-size:0;color:#263443;
+}
+.mobile-shell .app.mobile-reader-app .mobile-chat-slot .composer-box .composer-tool[data-listening=true] {color:#dc2626;}
+.mobile-shell .app.mobile-reader-app .mobile-chat-slot .composer-box .composer-tool svg {width:20px;height:20px;flex:none;}
+.mobile-shell .app.mobile-reader-app .mobile-chat-slot .composer-box .model-picker {order:0;flex:none;position:relative;}
+.mobile-shell .app.mobile-reader-app .mobile-chat-slot .composer-box .model-menu {
+  max-width:min(260px,calc(100vw - 24px));left:0;right:auto;
+}
+.mobile-shell .app.mobile-reader-app .mobile-chat-slot .composer-box .model-menu-item,
+.mobile-shell .app.mobile-reader-app .mobile-chat-slot .composer-box .model-menu-manage {min-height:42px;}
+.mobile-shell .app.mobile-reader-app .mobile-chat-slot .composer-box .send {
+  order:3;flex:none;width:38px;height:38px;min-width:38px;min-height:38px;
+  border-radius:50%;padding:0;background:#2984c6;
+}
+.mobile-shell .app.mobile-reader-app .mobile-chat-slot .composer-box .send:disabled {background:#a9d9f3;color:#fff;}
+.mobile-shell .app.mobile-reader-app .mobile-chat-slot .composer-box .send.stop {background:var(--muted);}
+.mobile-shell .app.mobile-reader-app .mobile-chat-slot .composer-box .send svg {width:21px;height:21px;}
+.mobile-shell .app.mobile-reader-app .mobile-chat-slot .composer-box .composer-voice-note {
+  order:4;flex:1 0 100%;padding:2px 6px;margin:0;
+}
+.mobile-shell .app.mobile-reader-app .mobile-sheet[data-keyboard-open=true] .mobile-chat-slot .composer-box textarea {max-height:72px;}

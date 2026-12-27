@@ -1,0 +1,39 @@
+[Unit]
+Description=Paperead isolated PDF translation compute worker
+After=network-online.target
+Wants=network-online.target
+[Service]
+Type=simple
+User=paperead-pdf
+Group=paperead-pdf
+WorkingDirectory=/opt/paperead-pdf-worker
+EnvironmentFile=/etc/paperead-pdf-worker.env
+Environment=HOME=/var/lib/paperead-pdf-worker
+Environment=OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 NUMEXPR_NUM_THREADS=1
+ExecStartPre=+/opt/paperead-pdf-worker/set-cgroup-limits.sh
+ExecStart=/opt/paperead-pdf-worker/venv/bin/python -m uvicorn server.hosted_pdf_translation:create_app --factory --host 127.0.0.1 --port 18761 --workers 1 --no-access-log --log-level warning
+Restart=on-failure
+RestartSec=8
+TimeoutStopSec=30
+MemoryAccounting=true
+MemoryLimit=900M
+CPUAccounting=true
+CPUQuota=80%
+TasksMax=64
+Nice=12
+IOSchedulingClass=idle
+OOMScoreAdjust=500
+LimitNOFILE=1024
+ProtectSystem=strict
+ReadWritePaths=/var/lib/paperead-pdf-worker
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+NoNewPrivileges=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+UMask=0077
+[Install]
+WantedBy=multi-user.target

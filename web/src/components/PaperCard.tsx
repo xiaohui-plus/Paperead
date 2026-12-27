@@ -115,6 +115,7 @@ export function PaperCard({
   const failed = paper.status === 'failed'
   const readPct = Math.min(100, Math.max(0, paper.read_pct ?? 0))
   const finished = readPct >= 95
+  const compactGrid = isMobileShell() && view === 'grid'
 
   const positionFor = (view: 'root' | 'move') => {
     const anchor = anchorRef.current
@@ -237,6 +238,10 @@ export function PaperCard({
 
       <div className="paper-body">
         <h3>{paper.title || paper.filename}</h3>
+        {compactGrid ? <div className="paper-meta compact-paper-meta">
+          <span>{isLocalMarkdown(paper.id) ? 'MD' : paper.pages ? `${paper.pages} 页` : 'PDF'}</span>
+          {readPct>0&&<span className="paper-read-label">{finished?'已读':Math.round(readPct)+'%'}</span>}
+        </div> : <>
         <p className="paper-authors">{isLocalMarkdown(paper.id)?(paper.filename||'本机 Markdown'):paper.authors || '作者未知'}</p>
         <div className="paper-meta">
           {isLocalMarkdown(paper.id) ? 'Markdown 文档' : paper.pages ? `${paper.pages} 页` : '—'}
@@ -250,6 +255,7 @@ export function PaperCard({
           )}
           {paper.annotation_count ? ` · ${paper.annotation_count} 条标注` : ''}
         </div>
+        </>}
       </div>
 
       {readPct > 0 && (

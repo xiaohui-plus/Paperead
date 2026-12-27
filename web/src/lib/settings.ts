@@ -8,6 +8,7 @@
  */
 
 import { pushModelSettings } from './settingsSync'
+import { normalizedContextWindow } from './readerContext'
 
 export type ModelKind = 'answer' | 'vision'
 
@@ -19,6 +20,8 @@ export interface ModelProfile {
   baseUrl: string
   model: string
   apiKey: string
+  /** 用户确认的模型上下文 token 上限；不填则保守估算 32k。 */
+  contextWindowTokens?: number
   keySource?: 'file' | 'environment'
   keyConfigured?: boolean
   /** 预设 id，或 'custom' */
@@ -76,6 +79,7 @@ export interface LLMPayload {
   base_url: string
   api_key: string
   model: string
+  context_window_tokens?: number
 }
 
 export const KIND_LABEL: Record<ModelKind, string> = {
@@ -620,6 +624,7 @@ function normalizeSettings(raw: unknown): ModelSettings {
       baseUrl,
       model,
       apiKey: String(item.keyRef || item.apiKey || ''),
+      contextWindowTokens: normalizedContextWindow(item.contextWindowTokens),
       keySource: item.keySource === 'environment' || item.keySource === 'file'
         ? item.keySource : undefined,
       keyConfigured: typeof item.keyConfigured === 'boolean' ? item.keyConfigured : undefined,
@@ -889,6 +894,7 @@ export function toPayload(model: ModelProfile): LLMPayload {
     base_url: normalizeBaseUrl(model.baseUrl),
     api_key: model.apiKey.trim(),
     model: model.model.trim(),
+    ...(model.contextWindowTokens ? {context_window_tokens:model.contextWindowTokens} : {}),
   }
 }
 

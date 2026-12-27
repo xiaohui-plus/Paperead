@@ -1,0 +1,8 @@
+/* Compact, inline public-discovery connectivity status. */
+.public-discovery-notice {display:flex;align-items:center;justify-content:space-between;gap:12px;
+ margin:8px 0;padding:11px 13px;border-radius:12px;border:1px solid #d8e4f1;
+ background:#edf4fc;color:#466181;font-size:12px;line-height:1.45;overflow-wrap:anywhere}
+.public-discovery-notice button {flex:none;min-height:36px;min-width:50px;border-radius:9px;padding:5px 9px;
+ background:#fff;color:#225884;font-weight:600; border:1px solid #d2e0ef;cursor:pointer}
+.public-discovery-notice button:disabled {opacity:.55;cursor:default}
+@media(max-width:760px) {.public-discovery-notice {margin:8px 0;padding:8px 11px}.public-discovery-notice button {min-height:44px}}

@@ -1,8 +1,9 @@
 import { memo, useId } from 'react'
 import type { PdfAnnotTool } from './Annotations'
+import type { TabletInkBrush } from '../lib/annotationPrefs'
 
 /** 笔身向下延伸，笔槽只裁掉末端。提笔时笔尖和色环保持原来的比例。 */
-export const PdfPen = memo(function PdfPen({ tool, ink }: { tool: PdfAnnotTool; ink: string }) {
+export const PdfPen = memo(function PdfPen({ tool, ink }: { tool: PdfAnnotTool | TabletInkBrush; ink: string }) {
   const id = useId()
   const paint = (name: string) => `url(#${id}-${name})`
   const body = paint('body')
@@ -78,7 +79,7 @@ export const PdfPen = memo(function PdfPen({ tool, ink }: { tool: PdfAnnotTool; 
           <path d="M4 28h20v6H4z" fill={tint} />
         </>
       )}
-      {tool === 'pen' && (
+      {(tool === 'pen' || tool === 'tablet-pen') && (
         <>
           <path d="M14 1c-1 4-5 11-8 15l3 8h10l3-8C19 12 15 5 14 1Z" fill={metal} stroke="#596373" strokeWidth=".65" />
           <path d="M14 2v13" stroke="#39485c" strokeWidth=".9" />
@@ -89,6 +90,27 @@ export const PdfPen = memo(function PdfPen({ tool, ink }: { tool: PdfAnnotTool; 
           <path d="M5.5 30h17v4h-17z" fill={tint} />
         </>
       )}
+      {tool === 'tablet-ballpoint' && <>
+        <circle cx="14" cy="3" r="1.5" fill={ink}/>
+        <path d="M11 5h6l4 15-3 4H10l-3-4Z" fill={metal} stroke={edge}/>
+        <path d="M7 22h14l2 6v32H5V28Z" fill={body} stroke={edge}/>
+        <path d="M5 32h18v4H5Z" fill={ink}/><path d="M9 40h2v16H9Z" fill={metal}/>
+      </>}
+      {tool === 'tablet-pencil' && <>
+        <path d="M14 1 7 18h14Z" fill="#e4bd83" stroke="#b39162" strokeWidth=".5"/>
+        <path d="m14 1-2.5 6h5Z" fill={ink}/>
+        <path d="M7 18h14v42H7Z" fill={ink} opacity=".85"/>
+        <path d="M7 18h4v42H7Z" fill="#fff" opacity=".34"/>
+        <path d="M17 18h4v42h-4Z" fill="#111827" opacity=".13"/>
+        <path d="M7 38h14v3H7Z" fill={metal}/>
+      </>}
+      {tool === 'tablet-brush' && <>
+        <path d="M14 1Q18 6 20 15L18 22H10l-2-7Q10 6 14 1Z" fill={ink}/>
+        <path d="M14 4Q12 9 12 19" stroke="#fff" strokeOpacity=".36" strokeWidth="1"/>
+        <path d="M9 21h10l2 9H7Z" fill={metal} stroke={edge}/>
+        <path d="M7 29h14l2 6v25H5V35Z" fill={body} stroke={edge}/>
+        <path d="M5 37h18v5H5Z" fill={ink}/>
+      </>}
       {tool === 'laser' && (
         <>
           <rect x="10" y="2" width="8" height="6" rx="2" fill={ink} />

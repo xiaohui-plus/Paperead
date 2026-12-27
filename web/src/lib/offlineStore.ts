@@ -10,8 +10,8 @@ import type { Annotation } from './library';
 import { renderMarkdownCover, renderPdfCover, renderPdfBlobCover } from './documentCover';
 import { isMobileShell } from './mobile';
 import type { Block, Paper } from '../types';
-import type { ExtractedPdfText } from './localPdfText';
-import { isLocalMarkdown, isLocalLibraryDocument, localId, readLocalPdfMeta, readLocalPdfMetadata, removeLocalPdfState, seedLocalAnnotations } from './localPdfState';
+import { LOCAL_PDF_INDEX_VERSION, type ExtractedPdfText, type LocalPdfMetadata } from './localPdfText';
+import { isLocalPdf, isLocalMarkdown, isLocalLibraryDocument, localId, readLocalPdfMeta, readLocalPdfMetadata, readLocalPdfState, updateLocalAnnotation, removeLocalPdfState, seedLocalAnnotations } from './localPdfState';
 
 const DB_NAME = 'paperead-offline';
 const DB_VERSION = 4;
@@ -290,32 +290,125 @@ export async function saveOfflineBlocks(
     }),...(translationLang?{translation_lang:translationLang}:{})}})
 }
 
+/** Preserve an exact original block id and translation only when text and
+ * page/kind match unambiguously. Keep the previous payload as a local backup. */
+export function reconcileLocalPdfBlocks(previous:Block[],next:Block[]):Block[]{
+  const key=(b:Block)=>[b.page,b.kind,b.text].join('\u0001')
+  const old=new Map<string,Block[]>()
+  for(const b of previous){const k=key(b);old.set(k,[...(old.get(k)??[]),b])}
+  const nextCounts=new Map<string,number>()
+  for(const b of next){const k=key(b);nextCounts.set(k,(nextCounts.get(k)??0)+1)}
+  return next.map(b=>{
+    const k=key(b),matches=old.get(k)
+    if(matches?.length!==1||nextCounts.get(k)!==1||!b.text)return b
+    const before=matches[0]
+    // Old translations of flattened fractions or subscripts may be incorrect
+    // even when the raw PDF text is identical. Archive these instead of
+    // attaching them to a newly verified mathematical structure.
+    const verifiedMath=(block:Block)=>JSON.stringify((block.inline_math??[]).filter(m=>m.latex&&!m.fallback).map(m=>[m.start,m.end,m.latex]))
+    if(before.translated&&verifiedMath(before)!==verifiedMath(b))return b
+    return {...b,id:before.id,translated:before.translated}
+  })
+}
+function materializePdfBlocks(blocks:Block[],urls:Map<string,string>):Block[]{
+  return blocks.map(b=>{
+    const path=b.image_path?urls.get(b.image_path):undefined
+    return {...b,image_path:path??b.image_path,inline_math:b.inline_math?.map(m=>({...m,image_path:m.image_path?urls.get(m.image_path)??m.image_path:m.image_path}))}
+  })
+}
+function indexAssetUrls(paperId:string,assets:OfflineAsset[]):Map<string,string>{
+  // Keep active PDF/image URLs alive. Don't revoke during an unfinished reading.
+  const urls=urlCache.get(paperId)??[], map=new Map<string,string>()
+  for(const asset of assets){
+    if(!asset.path.startsWith('local-pdf-index/'))continue
+    const url=URL.createObjectURL(asset.blob);urls.push(url);map.set(asset.path,url)
+  }
+  urlCache.set(paperId,urls)
+  return map
+}
 const textIndexRequests = new Map<string,Promise<ExtractedPdfText>>()
 export function ensureLocalPdfText(paperId:string,pdfUrl:string):Promise<ExtractedPdfText>{
   const pending=textIndexRequests.get(paperId)
   if(pending)return pending
   const task=(async()=>{
     const record=await getRecord(paperId)
-    if(!record)throw new Error('本机 PDF 不存在')
-    if(record.payload.text_index_ready===true)return{
-      blocks:(record.payload.blocks??[]) as Block[],
-      pageSizes:(record.payload.page_sizes??[]) as [number,number][],
-      indexedPages:Number(record.payload.text_index_pages??0),
+    if(!record)throw new Error('本地 PDF 不存在')
+    if(record.payload.text_index_ready===true&&record.payload.text_index_version===LOCAL_PDF_INDEX_VERSION){
+      const cached=readCache.get(paperId)
+      return {blocks:cached?.paper.blocks??materializePdfBlocks((record.payload.blocks??[]) as Block[],indexAssetUrls(paperId,record.assets)),
+        pageSizes:(record.payload.page_sizes??[]) as [number,number][],
+        indexedPages:Number(record.payload.text_index_pages??0),metadata:record.payload.text_index_metadata as LocalPdfMetadata|undefined,
+        artworkIncomplete:record.payload.text_index_artwork_incomplete===true,legacyIndexPreserved:record.payload.legacy_text_index!=null}
     }
     const {extractLocalPdfText}=await import('./localPdfText')
-    const result=await extractLocalPdfText(pdfUrl)
-    // The user may have removed this local record while indexing.
+    const extracted=await extractLocalPdfText(pdfUrl)
+    // Read the newest local record just before writing; never destroy a
+    // document removed while parsing or overwrite newly completed old translations.
     const latest=await getRecord(paperId)
-    if(latest){
-      latest.payload={...latest.payload,blocks:result.blocks,page_sizes:result.pageSizes,
-        text_index_ready:true,text_index_pages:result.indexedPages}
-      latest.bytes=recordBytes(latest);latest.updatedAt=Date.now()
-      await putRecord(latest)
-      const cached=readCache.get(paperId)
-      if(cached)readCache.set(paperId,{...cached,textIndexReady:true,textIndexedPages:result.indexedPages,
-        paper:{...cached.paper,blocks:result.blocks,page_sizes:result.pageSizes}})
+    if(!latest)return extracted
+    const old=(latest.payload.blocks??[]) as Block[]
+    const blocks=reconcileLocalPdfBlocks(old,extracted.blocks)
+    // Retain changed blocks' original text and translations verbatim; they
+    // are never attached to a new paragraph or blindly remapped.
+    const changed=old.filter(b=>!blocks.some(n=>n.id===b.id))
+    const oldState=changed.length?await readLocalPdfState(paperId).catch(()=>null):null
+    // For an existing source reflow annotation, remap only a unique exact
+    // quote on the original page. Unmatched values stay in the saved backup
+    // under their original ids, so nothing is lost or moved to an invented range.
+    const annotationUpdates:{id:string;patch:Partial<Annotation>}[]=[]
+    let unmatched=false
+    for(const row of oldState?.annotations??[]){
+      if(row.page||!changed.some(b=>b.id===row.block_id))continue
+      const before=changed.find(b=>b.id===row.block_id)!
+      if(row.source!=='en'||!row.quote.trim()){unmatched=true;continue}
+      const candidates=blocks.filter(b=>(b.page===before.page||b.bboxes?.some(r=>r[0]===before.page))&&b.kind==='para'&&b.text.indexOf(row.quote)>=0&&b.text.indexOf(row.quote)===b.text.lastIndexOf(row.quote))
+      if(candidates.length!==1){unmatched=true;continue}
+      const next=candidates[0],start=Array.from(next.text.slice(0,next.text.indexOf(row.quote))).length
+      annotationUpdates.push({id:row.id,patch:{block_id:next.id,start,end:start+Array.from(row.quote).length,pair:null}})
     }
-    return result
+    // If a real text annotation cannot be safely moved, retain its complete
+    // old paragraph as a visible source block near its original page. The
+    // old id, translation and offsets remain intact; no synthetic PDF rect.
+    for(const row of oldState?.annotations??[]){
+      if(row.page||annotationUpdates.some(u=>u.id===row.id)||blocks.some(b=>b.id===row.block_id))continue
+      const original=changed.find(b=>b.id===row.block_id)
+      if(original){
+        const at=blocks.findIndex(b=>b.page>original.page)
+        blocks.splice(at<0?blocks.length:at,0,{...original,order:0})
+      }
+    }
+    blocks.forEach((b,i)=>b.order=i)
+    const metadata=extracted.metadata??{}
+    const nextAssets=extracted.assets??[]
+    // Keep generated images if an unmatched annotation needs its original
+    // source block. Drop other superseded artwork to bound the image cache.
+    const referencedAssets=new Set(blocks.flatMap(b=>[b.image_path,...(b.inline_math??[]).map(m=>m.image_path)].filter(Boolean)))
+    const freshPaths=new Set(nextAssets.map(asset=>asset.path))
+    latest.assets=[...latest.assets.filter(asset=>!asset.path.startsWith('local-pdf-index/')||referencedAssets.has(asset.path)&&!freshPaths.has(asset.path)),...nextAssets]
+    // Users may edit or translate between successive parser upgrades. Keep
+    // the newest pre-upgrade snapshot as well as earlier backups.
+    const previousBackup=latest.payload.legacy_text_index
+    const olderBackups=Array.isArray(latest.payload.legacy_text_index_history)?latest.payload.legacy_text_index_history:[]
+    latest.payload={...latest.payload,blocks,page_sizes:extracted.pageSizes,
+      text_index_ready:true,text_index_version:LOCAL_PDF_INDEX_VERSION,text_index_pages:extracted.indexedPages,
+      text_index_metadata:metadata,text_index_artwork_incomplete:extracted.artworkIncomplete??false,
+      ...(metadata.title?{title:metadata.title}:{}),...(metadata.authors?{authors:metadata.authors}:{}),
+      ...(metadata.affiliation?{affiliation:metadata.affiliation}:{}),...(metadata.bibliography?{bibliography:metadata.bibliography}:{}),
+      ...(changed.length?{legacy_text_index:{version:latest.payload.text_index_version??1,blocks:old,
+        translation_lang:latest.payload.translation_lang,annotations:oldState?.annotations??[],progress:oldState?.progress},
+        ...(previousBackup?{legacy_text_index_history:[...olderBackups,previousBackup]}:{})}:{})}
+    if(metadata.title)latest.title=metadata.title
+    if(metadata.authors)latest.authors=metadata.authors
+    latest.bytes=recordBytes(latest);latest.updatedAt=Date.now()
+    await putRecord(latest)
+    // User marks are untouched until the new index is durable.
+    for(const update of annotationUpdates)await updateLocalAnnotation(paperId,update.id,update.patch).catch(()=>{unmatched=true})
+    const resolved=materializePdfBlocks(blocks,indexAssetUrls(paperId,latest.assets))
+    const cached=readCache.get(paperId)
+    if(cached)readCache.set(paperId,{...cached,textIndexReady:true,textIndexedPages:extracted.indexedPages,
+      textIndexArtworkIncomplete:extracted.artworkIncomplete??false,legacyTextIndexPreserved:latest.payload.legacy_text_index!=null,
+      paper:{...cached.paper,...metadata,blocks:resolved,page_sizes:extracted.pageSizes}})
+    return {...extracted,blocks:resolved,legacyIndexPreserved:latest.payload.legacy_text_index!=null||unmatched}
   })()
   textIndexRequests.set(paperId,task)
   void task.finally(()=>{if(textIndexRequests.get(paperId)===task)textIndexRequests.delete(paperId)}).catch(()=>undefined)
@@ -516,6 +609,8 @@ export interface OfflineRead {
   source: 'paper' | 'storyreader';
   textIndexReady?: boolean;
   textIndexedPages?: number;
+  textIndexArtworkIncomplete?:boolean;
+  legacyTextIndexPreserved?:boolean;
 }
 
 /** 读本地论文；图片路径换成 blob URL，返回的 pdfUrl 需要调用方负责回收。 */
@@ -571,14 +666,10 @@ export async function readOffline(paperId: string): Promise<OfflineRead | null> 
     page_sizes: (data.page_sizes as Paper['page_sizes']) ?? [],
     columns: Number(data.columns ?? 1),
     glossary: (data.glossary as Paper['glossary']) ?? {},
+    bibliography: data.bibliography as Paper['bibliography'],
     translation_lang: String(data.translation_lang ?? ''),
     progress: (data.progress as Paper['progress']) ?? { pct: 0, block_id: '', page: 0 },
-    blocks: ((data.blocks as Paper['blocks']) ?? []).map((block) => {
-      const path = (block as { image_path?: string | null }).image_path;
-      if (!path) return block;
-      const local = assetUrls.get(path);
-      return local ? ({ ...block, image_path: local } as Paper['blocks'][number]) : block;
-    }),
+    blocks: materializePdfBlocks((data.blocks as Paper['blocks'])??[],assetUrls),
   };
 
   if(isMobileShell()){const state=await readLocalPdfMeta(paperId);paper.progress=state.progress??paper.progress}
@@ -588,8 +679,10 @@ export async function readOffline(paperId: string): Promise<OfflineRead | null> 
     thumbUrl,
     pageUrls,
     source: record.source === 'storyreader' ? 'storyreader' : 'paper',
-    textIndexReady: data.text_index_ready === true,
+    textIndexReady: data.text_index_ready === true && (!isLocalPdf(paperId)||data.text_index_version===LOCAL_PDF_INDEX_VERSION),
     textIndexedPages: Number(data.text_index_pages ?? 0),
+    textIndexArtworkIncomplete: data.text_index_artwork_incomplete===true,
+    legacyTextIndexPreserved: data.legacy_text_index!=null,
   };
   readCache.set(paperId, result);
   return result;
@@ -606,6 +699,7 @@ export async function deleteOffline(paperId: string): Promise<void> {
     db.close();
   }
   revoke(paperId);
+  if(isLocalPdf(paperId)){const {deleteLocalTranslatedPdfs,forgetDeletedPaperJobs}=await import('./mobilePdfTranslation');forgetDeletedPaperJobs(paperId);await deleteLocalTranslatedPdfs(paperId)}
   if(isMobileShell() || isLocalLibraryDocument(paperId)){await removeLocalPdfState(paperId);const thumb=localThumbs.get(paperId);if(thumb)URL.revokeObjectURL(thumb);localThumbs.delete(paperId);localCoverReady.delete(paperId)}
 }
 
@@ -632,6 +726,8 @@ export interface LocalChatTurn {
   answer: string;
   sources: unknown[];
   usedWeb: boolean;
+  contextCoverage?: string;
+  webStatus?: import('./library').AskWebStatus;
   latency?: number;
   at: number;
 }
@@ -679,4 +775,10 @@ export async function clearLocalChat(paperId: string): Promise<void> {
   } finally {
     db.close();
   }
+}
+
+/** Raw original only: derived page rasters, translations and model settings are never included. */
+export async function readSyncOriginal(id:string):Promise<Blob|null>{
+  const record=await getRecord(id)
+  return record?.source==='markdown'?(record.assets.find(a=>a.path==='markdown-original')?.blob??null):(record?.pdf??null)
 }

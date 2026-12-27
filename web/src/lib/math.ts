@@ -216,21 +216,70 @@ export function mapInlineMathToTranslation(
   let from = 0
 
   for (const item of [...inlineMath].sort((a, b) => a.start - b.start)) {
-    const raw = (item.source || source.slice(item.start, item.end) || '').trim()
+    const raw = (item.source || Array.from(source).slice(item.start, item.end).join('') || '').trim()
     const needle = compactForMath(raw).norm
     if (!needle) continue
-    const exact = target.norm.indexOf(needle, from)
-    const relaxed = exact < 0 ? looseRange(target.norm, from, raw) : null
-    const range = exact >= 0 ? { start: exact, end: exact + needle.length } : relaxed
+    // Local translation protects source formulas as placeholders and restores
+    // verified TeX using explicit delimiters. Match that canonical form first;
+    // never map a flat source fragment into the middle of a TeX expression.
+    const canonical = item.latex && !item.fallback ? compactForMath('$' + item.latex + '$').norm : ''
+    const canonicalAt = canonical ? target.norm.indexOf(canonical, from) : -1
+    const exact = canonicalAt < 0 ? target.norm.indexOf(needle, from) : -1
+    const relaxed = canonicalAt < 0 && exact < 0 ? looseRange(target.norm, from, raw) : null
+    const range = canonicalAt >= 0 ? { start: canonicalAt, end: canonicalAt + canonical.length } :
+      exact >= 0 ? { start: exact, end: exact + needle.length } : relaxed
     if (!range) continue
     const start = target.map[range.start]
-    const end = target.map[range.end]
+    const end = target.map[range.end - 1] + 1
     if (end <= start) continue
     result.push({ ...item, start, end, source: translated.slice(start, end) })
     from = range.end
   }
   return result
 }
+/** Reader-only recognizer: explicit notation, never infer an absent operator,
+ * subscript, or a missing glyph from ordinary words. Offsets are UTF-16. */
+const READER_ATOM = String.raw`[A-Za-z\u0370-\u03ff](?:(?:_|\^)(?:\{[A-Za-z0-9+\-.,]{1,12}\}|[A-Za-z0-9]{1,3})){0,2}`
+const READER_OPERAND = String.raw`(?:${READER_ATOM}|\d+(?:\.\d+)?)`
+const READER_COMPARE = String.raw`${READER_OPERAND}\s*(?:>=|<=|!=|≥|≤|≠|=|>|<)\s*${READER_OPERAND}`
+const READER_SCRIPT = String.raw`[A-Za-z\u0370-\u03ff](?:(?:_|\^)(?:\{[A-Za-z0-9+\-.,]{1,12}\}|[A-Za-z0-9]{1,3})){1,2}`
+const READER_PLAIN_RE = new RegExp(
+  String.raw`(?<![A-Za-z0-9_./\\@^])(?:${READER_COMPARE}|${READER_SCRIPT}|sim\(\.\))(?![A-Za-z0-9_/\\@^])`, 'gu',
+)
+
+function plainReaderTex(raw: string): string {
+  return raw.replace(/>=|≤|<=|≥|!=|≠/g, op => ({
+    '>=': '\\geq ', '≥': '\\geq ', '<=': '\\leq ', '≤': '\\leq ', '!=': '\\neq ', '≠': '\\neq ',
+  }[op] ?? op)).replace(/([_^])([A-Za-z0-9]{1,3})(?![A-Za-z0-9])/g, '$1{$2}')
+    .replace(/^sim\(\.\)$/, '\\operatorname{sim}(.)')
+}
+
+export function readerMathRanges(text: string): InlineMath[] {
+  const out: InlineMath[] = []
+  const add = (start: number, end: number, latex: string) => {
+    if (!renderMathHtml(latex)) return
+    out.push({ start, end, latex, source: text.slice(start, end), fallback: false })
+  }
+  // Explicit delimiters get priority, never split an invalid delimited formula into
+  // misleading fragments. Protect code spans and URLs from the bare recognizer.
+  const reserved = [...text.matchAll(new RegExp(MATH_RE.source, 'g'))]
+  const protectedRanges = [...reserved, ...text.matchAll(/`[^`\n]*`|https?:\/\/[^\s]+/g)]
+    .map(m => [m.index!, m.index! + m[0].length])
+  for (const m of reserved) add(m.index!, m.index! + m[0].length, m[1] ?? m[2] ?? m[3] ?? m[4] ?? '')
+  for (const m of text.matchAll(new RegExp(READER_PLAIN_RE.source, 'gu'))) {
+    const start = m.index!, end = start + m[0].length
+    if (!protectedRanges.some(([a,b]) => a < end && b > start)) add(start, end, plainReaderTex(m[0]))
+  }
+  return out.sort((a,b) => a.start-b.start)
+}
+
+/** Only turn a complete simple equation into TeX, never a partially extracted line. */
+export function conservativeEquationTex(text: string): string | null {
+  const trimmed = text.trim()
+  const whole = readerMathRanges(trimmed).find(m => m.start === 0 && m.end === trimmed.length)
+  return whole?.latex ?? null
+}
+
 /**
  * KaTeX 渲染；语法不完整时返回 null，由调用方回退到原文/裁图。
  *

@@ -1,6 +1,8 @@
 /** 文献检索 API 客户端。后端在 `/api/scholar/*`，错误统一转成中文消息。 */
 
 import type { PaperRow } from './library'
+import { cachedDiscovery, discoveryJson, isFiniteNumber, isRecord, strictJson, useOfficialDiscovery, validString, type CachedDiscovery } from './discovery'
+import { hasMobileServer } from './mobile'
 
 export type ScholarSource =
   | 'arxiv'
@@ -42,7 +44,7 @@ export interface SearchParams {
   perPage: number
 }
 
-export interface SearchResponse {
+export interface SearchResponse extends CachedDiscovery {
   papers: ScholarPaper[]
   total: number
   page_limit: number | null
@@ -51,7 +53,7 @@ export interface SearchResponse {
   error: string | null
 }
 
-export interface DailyResponse {
+export interface DailyResponse extends CachedDiscovery {
   papers: ScholarPaper[]
   date: string
   pool_size: number
@@ -125,11 +127,22 @@ export const CITATION_STYLES = [
 
 export type CitationStyle = (typeof CITATION_STYLES)[number]['k']
 
+const validPaper = (v: unknown): v is ScholarPaper => isRecord(v) && validString(v.id)
+  && validString(v.title) && validString(v.source) && Array.isArray(v.authors)
+  && v.authors.every(validString) && Array.isArray(v.keywords) && v.keywords.every(validString)
+const validSearch = (v: unknown): v is SearchResponse => isRecord(v) && Array.isArray(v.papers)
+  && v.papers.every(validPaper) && isFiniteNumber(v.total) && validString(v.used_query)
+const validDaily = (v: unknown): v is DailyResponse => isRecord(v) && Array.isArray(v.papers)
+  && v.papers.every(validPaper) && validString(v.date) && isFiniteNumber(v.pool_size)
+const validSources = (v: unknown): v is { disabled: Partial<Record<ScholarSource,string>> } =>
+  isRecord(v) && isRecord(v.disabled)
+const validFullText = (v: unknown): v is FullTextResponse => isRecord(v)
+  && ['pdf_url','landing_url','oa_status','error'].every(key => v[key] === null || validString(v[key]))
+
 async function jsonFetch<T>(url: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(url, init)
-  const data = await res.json().catch(() => ({}))
-  if (!res.ok) throw new Error((data as { detail?: string }).detail || `请求失败（HTTP ${res.status}）`)
-  return data as T
+  if (useOfficialDiscovery() && !hasMobileServer())
+    throw new Error('此操作需要连接自己的电脑；公共发现服务仅提供公开文献检索')
+  return strictJson<T>(await fetch(url, init))
 }
 
 function postJson<T>(url: string, body: unknown): Promise<T> {
@@ -148,33 +161,46 @@ export async function searchPapers(params: SearchParams): Promise<SearchResponse
     page: String(params.page),
     field: params.field,
     phrase: params.phrase ? 'true' : 'false',
-    per_page: String(params.perPage),
+    per_page: String(useOfficialDiscovery() ? Math.min(params.perPage,30) : params.perPage),
   })
   if (params.category.trim()) query.set('category', params.category.trim())
   if (params.fromYear) query.set('from_year', String(params.fromYear))
   if (params.toYear) query.set('to_year', String(params.toYear))
-  return jsonFetch<SearchResponse>(`/api/scholar/search?${query}`)
+  if (useOfficialDiscovery() && params.q.length > 300) throw new Error('检索关键词请控制在 300 个字符以内')
+  return discoveryJson(`/api/scholar/search?${query}`, validSearch, undefined, data=>!data.error)
+
 }
 
 export function getScholarSources(): Promise<{ disabled: Partial<Record<ScholarSource, string>> }> {
-  return jsonFetch<{ disabled: Partial<Record<ScholarSource, string>> }>('/api/scholar/sources')
+  return discoveryJson('/api/scholar/sources',validSources)
 }
 
-export function getDaily(round: number): Promise<DailyResponse> {
-  return jsonFetch<DailyResponse>(`/api/scholar/daily?round=${round}`)
+export async function getDaily(round: number): Promise<DailyResponse> {
+  try {
+    const data = await discoveryJson(`/api/scholar/daily?round=${round}`,validDaily,undefined,d=>!d.error)
+    if (!data.error || !useOfficialDiscovery()) return data
+    const saved = cachedDiscovery('GET:/api/scholar/daily?round=0', validDaily)
+    return saved ? {...saved, discovery_cache:true} : data
+  } catch (error) {
+    const saved = useOfficialDiscovery() ? cachedDiscovery('GET:/api/scholar/daily?round=0', validDaily) : null
+    if (saved) return {...saved, discovery_cache:true}
+    throw error
+  }
 }
 
 /** 应用启动时后台确认当天推荐：同一天已拉取过则直接命中本地缓存。 */
 export function prefetchDaily(): Promise<DailyPrefetch> {
+  if (useOfficialDiscovery()) return getDaily(0).then(data=>({date:data.date,pool_size:data.pool_size,
+    cached:!!data.discovery_cache || !!data.from_cache,fetched_at:data.fetched_at || '',error:data.error}))
   return postJson<DailyPrefetch>('/api/scholar/daily/prefetch', {})
 }
 
 export function getScholarPaper(id: string): Promise<ScholarPaper> {
-  return jsonFetch<ScholarPaper>(`/api/scholar/paper?id=${encodeURIComponent(id)}`)
+  return discoveryJson(`/api/scholar/paper?id=${encodeURIComponent(id)}`,validPaper)
 }
 
 export function findFreeFullText(doi: string): Promise<FullTextResponse> {
-  return jsonFetch<FullTextResponse>(`/api/scholar/fulltext?doi=${encodeURIComponent(doi)}`)
+  return discoveryJson(`/api/scholar/fulltext?doi=${encodeURIComponent(doi)}`,validFullText)
 }
 
 export function importScholarPaper(id: string): Promise<{ paper: PaperRow; imported: boolean; already: boolean }> {

@@ -14,13 +14,63 @@ const SYSTEM = (target: string) =>
 1. 只输出译文正文，不要任何解释、前言、引号或 Markdown 代码块；
 2. 学术书面语，忠实、准确、通顺，不增删内容，不概括；
 3. 保持原文的段落、编号、列表结构；目录条目只译标题文字，不要输出点线引导符（如 . . . . .）或目录页码；
-4. 术语表未覆盖的专有名词保留英文原名。`
+4. 术语表未覆盖的专有名词保留英文原名；
+5. 数学公式、变量、下标、上标、希腊字母、比较运算符、数值及引用编号必须按原文保留；不要补全原文不存在的方程，不要把变量翻译为中文。行内公式保持原有明确的数学符号；
+6. 若提供前后文，只用来理解术语与语法衔接，不得重复翻译前后文，不能替目标段落补写或删掉任何内容。`
 
-function buildPrompt(block: Block, target: string): string {
+/** Mask actual PDF math ranges before translation. The model can read the
+ * exact geometry-derived TeX, but cannot change or reconstruct its symbols. */
+export function protectLocalTranslationMath(block: Block) {
+  const chars=Array.from(block.text)
+  const entries:{token:string;reference:string;value:string}[]=[]
+  let prefix='PR_MATH_'
+  while(block.text.includes('[['+prefix))prefix+='X_'
+  let cursor=0,body=''
+  for(const item of [...(block.inline_math??[])].sort((a,b)=>a.start-b.start)){
+    if(!Number.isInteger(item.start)||!Number.isInteger(item.end)||item.start<cursor||item.end<=item.start||item.end>chars.length)continue
+    const original=chars.slice(item.start,item.end).join('')
+    if(!original.trim()||item.source&&item.source.trim()!==original.trim())continue
+    const verified=!!item.latex&&!item.fallback
+    const token='[['+prefix+String(entries.length+1).padStart(4,'0')+']]'
+    body+=chars.slice(cursor,item.start).join('')+token
+    cursor=item.end
+    entries.push({token,reference:verified?item.latex:original,value:verified?'$'+item.latex+'$':original})
+  }
+  body+=chars.slice(cursor).join('')
+  const restore=(output:string,partial=false):string|null=>{
+    let result=output
+    if(!entries.length)return result
+    for(const e of entries){
+      const count=result.split(e.token).length-1
+      if(!partial&&count!==1)return null
+      result=result.split(e.token).join(e.value)
+    }
+    if(partial){
+      // Don't flash a half-received placeholder in streamed Chinese text.
+      const i=result.lastIndexOf('[[')
+      if(i>=0&&((('[['+prefix).startsWith(result.slice(i)))||result.slice(i).startsWith('[['+prefix)))result=result.slice(0,i)
+    }else if(result.includes('[['+prefix))return null
+    return result
+  }
+  return {body,entries,restore}
+}
+
+/** Nearby source text is only helpful for an actual continuation. Keep it
+ * bounded, and never send figures, metadata, references or other documents as context. */
+export function buildLocalTranslationPrompt(block: Block, target: string, previous?: Block, next?: Block): string {
   const parts: string[] = []
-  if (block.section) parts.push(`【当前章节】${block.section}`)
-  parts.push(`【待翻译段落】\n${stripDotLeaders(block.text)}`)
-  parts.push(`请只输出这一段的${target}译文。`)
+  if (block.section) parts.push('【当前章节】' + block.section.slice(0,180))
+  const adjacent = (other?: Block) => !!other && block.kind==='para' && other.kind==='para'
+    && Math.abs(other.page-block.page)<=1 && other.section===block.section && !!other.text.trim()
+  const math = protectLocalTranslationMath(block)
+  const text = stripDotLeaders(math.body)
+  const startsMidSentence = /^[a-z\u03b1-\u03c9]|^[,;:，；：)\]}]/u.test(text.trim())
+  const endsMidSentence = /[-–—=+<>≤≥,:;，；：]$/.test(text.trim()) || !/[.!?。！？]\s*(?:["')”’])?$/.test(text.trim())
+  if (startsMidSentence && adjacent(previous)) parts.push('【上文（仅供理解，不翻译）】\n'+previous!.text.trim().slice(-360))
+  if (endsMidSentence && adjacent(next)) parts.push('【下文（仅供理解，不翻译）】\n'+next!.text.trim().slice(0,360))
+  if(math.entries.length)parts.push('【公式保护】以下为原文精确数学结构，仅供理解。译文中每个占位符必须原样保留一次，不要改写、删除、增加或展开；占位符位置可按中文语序调整。\n'+math.entries.map(e=>e.token+' = '+e.reference).join('\n'))
+  parts.push('【待翻译段落】\n'+text)
+  parts.push('仅输出“待翻译段落”的'+target+'译文，按完整的句意与真实段落排版，保留公式和引用原有符号。')
   return parts.join('\n\n')
 }
 
@@ -67,6 +117,8 @@ export interface LocalTranslateOptions {
 /** 逐页、逐段流式翻译；失败时抛出，已完成的段落保留。 */
 export async function translatePagesLocal(options: LocalTranslateOptions): Promise<void> {
   const target = langLabel(options.targetLang)
+  const ordered = options.paper.blocks
+  const positions = new Map(ordered.map((b,i)=>[b.id,i]))
   for (const page of options.pages) {
     if (options.signal?.aborted) throw new DOMException('已停止翻译', 'AbortError')
     const blocks = options.paper.blocks.filter(
@@ -92,9 +144,10 @@ export async function translatePagesLocal(options: LocalTranslateOptions): Promi
       async (block) => {
         const messages = [
           { role: 'system' as const, content: SYSTEM(target) },
-          { role: 'user' as const, content: buildPrompt(block, target) },
+          { role: 'user' as const, content: buildLocalTranslationPrompt(block, target, ordered[(positions.get(block.id) ?? -1)-1], ordered[(positions.get(block.id) ?? -1)+1]) },
         ]
         const budget = Math.min(8000, Math.max(2048, Math.round(block.text.length * 1.2) + 1500))
+        const math=protectLocalTranslationMath(block)
         let text = ''
         try {
           const full = await streamLocalChat({
@@ -105,7 +158,7 @@ export async function translatePagesLocal(options: LocalTranslateOptions): Promi
             signal: options.signal,
             onDelta: (delta) => {
               text += delta
-              options.onPartial(block.id, text)
+              options.onPartial(block.id, math.restore(text,true)??'')
             },
           })
           text = full
@@ -117,7 +170,9 @@ export async function translatePagesLocal(options: LocalTranslateOptions): Promi
           // 单段失败不拖垮整页：下次进入这页还能重试
           return
         }
-        const value = clean(text)
+        const restored=math.restore(clean(text))
+        // Never cache a translation that lost or duplicated protected source math.
+        const value=restored??''
         if (!value) {
           options.onPartial(block.id, '')
           return

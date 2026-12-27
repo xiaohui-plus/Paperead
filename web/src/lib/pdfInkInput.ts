@@ -1,8 +1,9 @@
 /** Pointer sampling and one page-local SVG overlay. No React state or layout reads on the hot path. */
-export interface InkPoint { x: number; y: number }
+import { smoothInkPath, type InkMetadata, type InkPoint } from './pdfInkGeometry'
+export type { InkPoint } from './pdfInkGeometry'
 export interface InkStyle { color: string; width: number; opacity: number }
 export type InkTool = 'pen' | 'marker' | 'rect' | 'laser'
-export interface InkPointerSample { clientX: number; clientY: number }
+export interface InkPointerSample { clientX: number; clientY: number; pressure?: number; pointerType?:string }
 const SVG_NS = 'http://www.w3.org/2000/svg'
 const roundUnit = (value: number) => Math.round(Math.min(1, Math.max(0, value)) * 1e6) / 1e6
 const samePoint = (a: InkPoint, b: InkPoint) => a.x === b.x && a.y === b.y
@@ -11,6 +12,7 @@ export function pointInRect(sample: InkPointerSample, rect: DOMRectReadOnly): In
   return {
     x: roundUnit((sample.clientX - rect.left) / Math.max(1, rect.width)),
     y: roundUnit((sample.clientY - rect.top) / Math.max(1, rect.height)),
+    ...(sample.pointerType==='pen' && typeof sample.pressure==='number' && Number.isFinite(sample.pressure) && sample.pressure>0 ? {p:roundUnit(sample.pressure)} : {}),
   }
 }
 
@@ -20,7 +22,7 @@ export function pointerSamples(event: PointerEvent): InkPointerSample[] {
   try { samples = event.getCoalescedEvents?.() ?? [] } catch { /* unavailable on some input stacks */ }
   const last = samples[samples.length - 1]
   // Some drivers report the newest position separately. Never lose that endpoint.
-  return last && last.clientX === event.clientX && last.clientY === event.clientY
+  return last && last.clientX === event.clientX && last.clientY === event.clientY && last.pressure === event.pressure
     ? samples : [...samples, event]
 }
 
@@ -38,17 +40,21 @@ const encode = (point: InkPoint) => `${point.x},${point.y}`
  */
 export class InkTrace {
   readonly element: SVGSVGElement
-  readonly shape: SVGPolylineElement
+  readonly shape: SVGPolylineElement | SVGPathElement
+  readonly ink: Omit<InkMetadata,'pressure'> | null
   readonly points: InkPoint[]
   readonly tool: InkTool
   readonly style: InkStyle
   private readonly straight: boolean
   private frameRequest: number | null = null
   private encoded: string
-  constructor(frame: HTMLElement, tool: InkTool, first: InkPoint, style: InkStyle, straight: boolean) {
+  private snapLine: SVGPolylineElement | null = null
+  constructor(frame: HTMLElement, tool: InkTool, first: InkPoint, style: InkStyle, straight: boolean, geometry?: {width:number;height:number;pressure:boolean;stylus:boolean}) {
     this.tool = tool
     this.style = style
     this.straight = straight || tool === 'rect'
+    this.ink = tool==='pen'&&!this.straight&&geometry ? {version:1,width:geometry.width,height:geometry.height,mode:!geometry.pressure?'uniform':geometry.stylus?'pressure':'velocity'} : null
+    if(this.ink?.mode==='pressure'&&first.p==null)first={...first,p:.5}
     this.points = [first]
     this.encoded = encode(first)
     const element = document.createElementNS(SVG_NS, 'svg')
@@ -57,9 +63,10 @@ export class InkTrace {
     element.setAttribute('viewBox', '0 0 1 1')
     element.setAttribute('preserveAspectRatio', 'none')
     element.setAttribute('aria-hidden', 'true')
-    const shape = document.createElementNS(SVG_NS, 'polyline')
-    shape.setAttribute('fill', 'none')
-    shape.setAttribute('stroke', style.color)
+    const shape = this.ink ? document.createElementNS(SVG_NS, 'path') : document.createElementNS(SVG_NS, 'polyline')
+    shape.setAttribute('fill', this.ink ? style.color : 'none')
+    shape.setAttribute('stroke', this.ink ? 'none' : style.color)
+    if(this.ink)shape.setAttribute('fill-opacity',String(style.opacity))
     shape.setAttribute('stroke-width', String(style.width))
     shape.setAttribute('stroke-opacity', String(style.opacity))
     shape.setAttribute('stroke-linecap', 'round')
@@ -79,7 +86,11 @@ export class InkTrace {
   add(point: InkPoint, rect: DOMRectReadOnly, final = false): boolean {
     const list = this.points
     const last = list[list.length - 1]
-    if (samePoint(last, point)) return false
+    if(this.ink?.mode==='pressure'&&point.p==null)point={...point,p:last.p??.5}
+    if (samePoint(last, point)) {
+      if(this.ink?.mode==='pressure'&&point.p!==last.p){list[list.length-1]=point;return true}
+      return false
+    }
     if (this.straight) {
       list[1] = point
     } else {
@@ -89,12 +100,13 @@ export class InkTrace {
       // The release sample is always retained, even below this threshold.
       if (!final && dx * dx + dy * dy < .25) return false
       list.push(point)
-      this.encoded += ' ' + encode(point)
+      if(!this.ink)this.encoded += ' ' + encode(point)
     }
     return true
   }
-  private render() {
+  private render(final=false) {
     const list = this.points
+    if(this.ink){this.shape.setAttribute('d',smoothInkPath(list,this.style.width,this.ink,final));return}
     if (this.tool === 'rect') {
       this.shape.setAttribute('points', rectangleOutline(list[0], list[1] ?? list[0]).map(encode).join(' '))
     } else if (list.length === 1) {
@@ -104,6 +116,18 @@ export class InkTrace {
       this.shape.setAttribute('points', this.straight ? `${encode(list[0])} ${encode(list[1])}` : this.encoded)
     }
   }
+  showSnap(points:InkPoint[] | null) {
+    this.snapLine?.remove(); this.snapLine=null
+    this.shape.style.display=points?'none':''
+    if(!points)return
+    const line=document.createElementNS(SVG_NS,'polyline')
+    line.setAttribute('points',points.map(encode).join(' '))
+    line.setAttribute('fill','none');line.setAttribute('stroke',this.style.color)
+    line.setAttribute('stroke-width',String(this.style.width));line.setAttribute('stroke-opacity',String(this.style.opacity))
+    line.setAttribute('stroke-linecap','round');line.setAttribute('stroke-linejoin','round');line.setAttribute('vector-effect','non-scaling-stroke')
+    line.dataset.inkSnapped='true'
+    this.element.append(line);this.snapLine=line
+  }
   requestPaint() {
     if (this.frameRequest !== null) return
     this.frameRequest = window.requestAnimationFrame(() => {
@@ -111,12 +135,16 @@ export class InkTrace {
       this.render()
     })
   }
-  flush() {
+  flush(final=false) {
     if (this.frameRequest !== null) {
       window.cancelAnimationFrame(this.frameRequest)
       this.frameRequest = null
     }
-    this.render()
+    this.render(final)
+  }
+  metadata(points:InkPoint[]):InkMetadata|null {
+    if(!this.ink)return null
+    return {...this.ink,...(this.ink.mode==='pressure'?{pressure:points.map(p=>p.p??.5)}:{})}
   }
   finishLaser() {
     this.flush()

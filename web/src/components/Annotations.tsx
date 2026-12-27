@@ -22,14 +22,15 @@ import type {
 } from '../lib/library'
 
 import type { InlineMath } from '../types'
-import { mediaUrl } from '../lib/mobile'
+import { isMobileShell, mediaUrl } from '../lib/mobile'
+import './selection-translation.css'
 import {
   lastAnnotationColor,
   rememberAnnotationColor,
 } from '../lib/annotationPrefs'
 import { CITE_RE, hasCitation } from '../lib/citationMark'
 import { blankUnrenderable, stripDotLeaders, stripUnrenderable } from '../lib/text'
-import { normalizeMath, renderMathHtml } from '../lib/math'
+import { normalizeMath, readerMathRanges, renderMathHtml } from '../lib/math'
 import { translateText } from '../lib/library'
 import { readyModel, loadModelSettings, toPayload } from '../lib/settings'
 import { langLabel, loadTargetLang } from '../lib/translation'
@@ -56,6 +57,7 @@ import {
   IconUnderline,
   IconWavy,
 } from './icons'
+import { Lasso } from 'lucide-react'
 import { MathText } from './MathText'
 import '../wave-underline.css'
 
@@ -99,6 +101,8 @@ export interface AnnotationActions {
   update: (
     id: string,
     patch: {
+      rects?: PdfRect[]
+      strokes?: PdfStroke[]
       color?: AnnotationColor
       note?: string
       pair?: AnnotationPair
@@ -107,6 +111,7 @@ export interface AnnotationActions {
       link_page?: number | null
     },
   ) => Promise<void>
+  updateInkGroup?: (patches:{id:string;strokes:PdfStroke[];rects:PdfRect[]}[])=>Promise<void>
   remove: (id: string) => Promise<void>
 }
 
@@ -222,32 +227,20 @@ function buildSpans(
 
 /** 正文行内公式：优先 KaTeX，规则无法重建时显示解析器裁的小图。 */
 function InlineMathNode({ item }: { item: InlineMath }) {
-  // 裁图缺失/404 时不能留破图或方框：退回公式原文（清洗掉无字形字符）。
-  const [imgFailed, setImgFailed] = useState(false)
+  const [failedPath, setFailedPath] = useState('')
   const sourceText = stripUnrenderable(item.source ?? '')
-  if (item.image_path && !imgFailed) {
-    return (
-      <img
-        className="inline-math-img"
-        src={mediaUrl(item.image_path)}
-        alt={sourceText}
-        loading="lazy"
-        onError={() => setImgFailed(true)}
-      />
-    )
-  }
-  if (!item.latex) {
-    return sourceText ? <span className="inline-math">{sourceText}</span> : null
-  }
-  const html = renderMathHtml(item.latex)
-  if (!html) {
-    return sourceText ? <span className="inline-math">{sourceText}</span> : null
-  }
+  // Verified parser LaTeX is preferred; an uncertain extraction stays a crop.
+  const html = item.latex && !item.fallback ? renderMathHtml(item.latex) : null
+  const path = mediaUrl(item.image_path)
+  const fallbackHtml = (!path || failedPath === path) && !item.fallback ? renderMathHtml(item.latex) : null
   return (
-    <span
-      className="inline-math"
-      dangerouslySetInnerHTML={{ __html: html }}
-    />
+    <span className={`inline-math reader-inline-math${html ? item.latex.length > 70 ? ' reader-inline-math-wide' : ' reader-inline-math-tex' : ' reader-inline-math-crop'}`} data-math-source={item.source}>
+      {html ? <span dangerouslySetInnerHTML={{ __html: html }} /> :
+        path && failedPath !== path ? <img className="inline-math-img" src={path}
+          alt={sourceText || '原文公式'} loading="lazy" onError={() => setFailedPath(path)} /> :
+        fallbackHtml ? <span dangerouslySetInnerHTML={{ __html: fallbackHtml }} /> :
+        <span>{sourceText || '原文公式未能显示'}</span>}
+    </span>
   )
 }
 
@@ -286,7 +279,7 @@ export function RichText({
   // 私用区/替换符/方框占位没有字形（前端画成「□」），统一换成等长空格：
   // 既不再出现方框，又不会改动标注与公式的字符偏移。
   const text = blankUnrenderable(
-    source === 'zh' || inlineMath.length === 0 ? stripDotLeaders(rawText) : rawText,
+    inlineMath.length === 0 ? stripDotLeaders(rawText) : rawText,
   )
   // 后端 inline_math 的 start/end 按 Unicode 码点计数；JS 的 slice 按
   // UTF-16 code unit 计数。𝐡/𝐮/𝑘/𝑙 这类数学字母是 surrogate pair（占 2 个
@@ -310,12 +303,28 @@ export function RichText({
           end: toUtf16(m.end),
         }))
       : inlineMath
-  const formulas = normalizedInlineMath
-    .filter((m) => (m.latex || m.image_path) && m.start >= 0 && m.end > m.start)
-    .sort((a, b) => a.start - b.start)
-  const spans = buildSpans(text, source, annotations, highlights, terms).filter(
-    (span) => !formulas.some((m) => span.start < m.end && span.end > m.start),
-  )
+  const valid = normalizedInlineMath
+    .filter((m) => (m.latex || m.image_path) && m.start >= 0 && m.end > m.start && m.end <= text.length)
+    .sort((a,b) => a.start-b.start || b.end-a.end)
+  const formulas: InlineMath[] = []
+  // Existing PDF crops are authoritative; a plain-text guess never overwrites one.
+  for (const m of [...valid, ...readerMathRanges(text)]) {
+    if (!formulas.some(f => f.start < m.end && f.end > m.start))
+      formulas.push({ ...m, source: text.slice(m.start,m.end) })
+  }
+  formulas.sort((a,b) => a.start-b.start)
+  // Preserve marks outside a formula instead of throwing away the whole mark.
+  const spans = buildSpans(text, source, annotations, highlights, terms).flatMap(span => {
+    let parts = [span]
+    for (const m of formulas) parts = parts.flatMap(part => {
+      if (m.end <= part.start || m.start >= part.end) return [part]
+      return [
+        ...(part.start < m.start ? [{ ...part, end: m.start }] : []),
+        ...(part.end > m.end ? [{ ...part, start: m.end }] : []),
+      ]
+    })
+    return parts
+  })
   const nodes: ReactNode[] = []
   let cursor = 0
 
@@ -655,6 +664,7 @@ function useFloatDrag(
     left,
     top,
     setDragPos,
+    measuredHeight: height,
     handlers: {
       onPointerDown,
       onPointerMove,
@@ -1088,7 +1098,7 @@ export function SelectionToolbar({
 
 export type PdfMarkTool = 'highlight' | 'underline' | 'wavy'
 /** 自由绘制类工具：矩形框选、荧光笔涂抹、激光笔、手写笔、橡皮。 */
-export type PdfDrawTool = 'rect' | 'marker' | 'laser' | 'pen' | 'eraser'
+export type PdfDrawTool = 'rect' | 'marker' | 'laser' | 'pen' | 'eraser' | 'lasso'
 /** 划词标注工具（非手型）。 */
 export type PdfAnnotTool = PdfMarkTool | PdfDrawTool
 export type PdfTool = 'hand' | PdfAnnotTool
@@ -1099,7 +1109,7 @@ export function isPdfDrawTool(tool: PdfTool | null | undefined): tool is PdfDraw
     tool === 'marker' ||
     tool === 'laser' ||
     tool === 'pen' ||
-    tool === 'eraser'
+    tool === 'eraser' || tool === 'lasso'
   )
 }
 
@@ -1121,6 +1131,7 @@ export function isPdfTextTool(tool: PdfTool | null | undefined): tool is PdfMark
 /** 工具对应的图标（顶栏工具条与右键浮层共用）。 */
 export function PdfToolIcon({ tool }: { tool: PdfTool }) {
   if (tool === 'hand') return <IconHand />
+  if (tool === 'lasso') return <Lasso />
   if (tool === 'highlight') return <IconHighlightText />
   if (tool === 'underline') return <IconUnderline />
   if (tool === 'wavy') return <IconWavy />
@@ -1141,6 +1152,7 @@ export const PDF_TOOLS: { key: PdfTool; label: string }[] = [
   { key: 'pen', label: '手写笔：按住鼠标或数位笔自由勾画' },
   { key: 'laser', label: '激光笔：按住鼠标或数位笔临时指示（随后淡出）' },
   { key: 'eraser', label: '橡皮：擦掉荧光笔涂抹与手写笔迹' },
+  { key: 'lasso', label: '套索：圈选笔迹后拖动或缩放' },
 ]
 
 /**
@@ -1236,7 +1248,7 @@ export function PdfToolPalette({
         const color =
           tool.key === 'highlight' || tool.key === 'marker'
             ? hlColor
-            : tool.key === 'hand' || tool.key === 'rect' || tool.key === 'laser' || tool.key === 'eraser'
+            : tool.key === 'hand' || tool.key === 'rect' || tool.key === 'laser' || (tool.key === 'eraser' || tool.key === 'lasso')
               ? null
               : cmColor
         return (
@@ -1260,6 +1272,42 @@ export function PdfToolPalette({
 }
 
 /** 划词翻译结果卡片：统一浅底 + 细线；可折叠成小告示牌、可调整大小，并随 PDF 缩放。 */
+/** The translation card stays within the usable reader area, even when
+ * Android/iOS shrink only visualViewport for the keyboard. */
+function useTranslationViewport(compact: boolean) {
+  const read = () => {
+    const scale = uiZoom()
+    const vv = compact ? window.visualViewport : null
+    const left = (vv?.offsetLeft ?? 0) / scale
+    const top = (vv?.offsetTop ?? 0) / scale
+    const right = left + (vv?.width ?? window.innerWidth) / scale
+    const bottom = top + (vv?.height ?? window.innerHeight) / scale
+    const workspace = compact ? document.querySelector<HTMLElement>('.mobile-reader-app > .workspace')?.getBoundingClientRect() : null
+    const safeTop = workspace ? Math.max(top, workspace.top / scale) : top
+    const safeBottom = workspace ? Math.min(bottom, workspace.bottom / scale) : bottom
+    return {left, right, top:safeTop, bottom:Math.max(safeTop + 96, safeBottom)}
+  }
+  const [bounds, setBounds] = useState(read)
+  useLayoutEffect(() => {
+    if (!compact) return
+    let frame = 0
+    const update = () => {
+      const next = read()
+      setBounds(prev => prev.left===next.left && prev.right===next.right && prev.top===next.top && prev.bottom===next.bottom ? prev : next)
+    }
+    const schedule = () => {cancelAnimationFrame(frame);frame=requestAnimationFrame(update)}
+    const vv = window.visualViewport
+    const observer = new ResizeObserver(schedule)
+    const workspace = document.querySelector('.mobile-reader-app > .workspace')
+    if (workspace) observer.observe(workspace)
+    vv?.addEventListener('resize',schedule)
+    vv?.addEventListener('scroll',schedule)
+    window.addEventListener('resize',schedule)
+    update()
+    return () => {observer.disconnect(); cancelAnimationFrame(frame); vv?.removeEventListener('resize',schedule); vv?.removeEventListener('scroll',schedule); window.removeEventListener('resize',schedule)}
+  }, [compact])
+  return compact ? bounds : read()
+}
 export function TranslateCard({
   anchor,
   fixedPosition,
@@ -1306,48 +1354,43 @@ export function TranslateCard({
   } | null>(null)
 
   const zoom = uiZoom()
-  const pageScale = Number.isFinite(pageZoom)
+  const compact = isMobileShell()
+  const viewport = useTranslationViewport(compact)
+  // A control remains a control: mobile UI must not grow with PDF magnification.
+  const pageScale = !compact && Number.isFinite(pageZoom)
     ? Math.min(2.2, Math.max(1, pageZoom))
     : 1
-  const pad = VIEWPORT_PAD / zoom
-  const viewportWidth = window.innerWidth / zoom
-  const viewportHeight = window.innerHeight / zoom
-  const maxWidth = Math.max(208, viewportWidth - pad * 2)
+  const pad = (compact ? 8 : VIEWPORT_PAD) / zoom
+  const viewportWidth = viewport.right - viewport.left
+  const viewportHeight = viewport.bottom - viewport.top
+  const maxWidth = Math.max(1, viewportWidth - pad * 2)
+  const maxHeight = compact
+    ? Math.min(Math.max(92, viewportHeight * .58), Math.max(1, viewportHeight - pad * 2))
+    : Math.max(120, viewportHeight - pad * 2)
+  const minWidth = Math.min(compact ? 196 : 208, maxWidth)
+  const compactWidth = Math.min(viewportWidth > 720 ? 304 : 268, maxWidth)
   const baseWidth =
-    customSize?.width ?? fixedPosition?.width ?? Math.min(328, maxWidth)
+    customSize?.width ?? fixedPosition?.width ?? (compact ? compactWidth : Math.min(328, maxWidth))
   const width = collapsed
-    ? Math.min(46 * pageScale, maxWidth)
-    : Math.max(208, Math.min(baseWidth * pageScale, maxWidth))
+    ? Math.min((compact ? 42 : 46) * pageScale, maxWidth)
+    : Math.max(minWidth, Math.min(baseWidth * pageScale, maxWidth))
   const baseHeight = customSize?.height ?? fixedPosition?.height
-  const height =
-    collapsed || !baseHeight
-      ? undefined
-      : Math.max(120, Math.min(baseHeight * pageScale, viewportHeight - pad * 2))
-  // 标题/操作区约占 96px，其余留给译文；高度不定时沿用旧的最大高度口径
+  const height = collapsed || !baseHeight
+    ? undefined
+    : Math.max(Math.min(compact ? 96 : 120,maxHeight), Math.min(baseHeight * pageScale, maxHeight))
   const textMaxHeight = height
-    ? Math.max(56, height - 96)
-    : Math.max(120, 220 * pageScale)
-
-  const left = clampPosition(
-    anchor.left + (anchor.width - width) / 2,
-    pad,
-    Math.max(pad, viewportWidth - width - pad),
-  )
-  // 成果卡片高度随内容变化，这里用保守估计决定放下方还是翻到上方
-  const estimated = collapsed
-    ? 46 * pageScale
-    : (state.status === 'done' ? 240 : 140) * pageScale
+    ? Math.max(30, height - (compact ? 74 : 96))
+    : compact ? Math.max(32, Math.min(112, viewportHeight * .24)) : Math.max(120, 220 * pageScale)
+  const minLeft = viewport.left + pad
+  const minTop = viewport.top + pad
+  const left = clampPosition(anchor.left + (anchor.width - width) / 2, minLeft,
+    Math.max(minLeft, viewport.right - width - pad))
+  const estimated = collapsed ? (compact ? 42 : 46) * pageScale
+    : (compact ? Math.min(maxHeight, (state.status === 'done' ? textMaxHeight + 78 : 112)) : (state.status === 'done' ? 240 : 140)) * pageScale
   const below = anchor.top + TOOLBAR_HEIGHT + FLOAT_GAP / zoom
-  const maxTop = viewportHeight - estimated - pad
-  const top =
-    below <= maxTop
-      ? below
-      : clampPosition(
-          anchor.top - estimated - FLOAT_GAP / zoom,
-          pad,
-          Math.max(pad, maxTop),
-        )
-
+  const maxTop = viewport.bottom - estimated - pad
+  const top = below <= maxTop ? below : clampPosition(
+    anchor.top - estimated - FLOAT_GAP / zoom, minTop, Math.max(minTop, maxTop))
   const [pinBase, setPinBase] = useState<{ left: number; top: number } | null>(null)
   const [scrollShift, setScrollShift] = useState(0)
   const pinRef = useRef<{ top: number; scroll: number; scroller: HTMLElement | null } | null>(null)
@@ -1404,7 +1447,7 @@ export function TranslateCard({
     }
     // 未固定卡片：把当前位置交给视图层，由那边重新挂载固定卡片，
     // 当前工具条随即收起，新选区可以继续翻译。宽度/高度传缩放前基准值。
-    onPin?.({ left: drag.left, top: drag.top, width: baseWidth, height: baseHeight })
+    onPin?.({ left: shownLeft, top: renderedTop, width: baseWidth, height: baseHeight })
   }
 
   /** 右下角拖拽调整大小：存基准值，论文缩放时按同一比例跟随 */
@@ -1435,13 +1478,13 @@ export function TranslateCard({
     const dy = (event.clientY - current.startY) / zoom / pageScale
     const nextWidth = clampPosition(
       current.startWidth + dx,
-      208 / pageScale,
+      minWidth / pageScale,
       maxWidth / pageScale,
     )
     const nextHeight = clampPosition(
       current.startHeight + dy,
-      120 / pageScale,
-      (viewportHeight - pad * 2) / pageScale,
+      Math.min(compact ? 96 : 120,maxHeight) / pageScale,
+      maxHeight / pageScale,
     )
     setCustomSize({ width: nextWidth, height: nextHeight })
   }
@@ -1478,17 +1521,18 @@ export function TranslateCard({
     }
   }
 
-  const renderedTop = drag.top - (pinned ? scrollShift : 0)
+  const renderedTop = pinned || !compact ? drag.top - (pinned ? scrollShift : 0) : clampPosition(drag.top,minTop,Math.max(minTop,viewport.bottom - (drag.measuredHeight || estimated) - pad))
   // 折叠或随缩放变宽后，非固定卡片的左边界要重新收进视口
   const shownLeft = pinned
     ? drag.left
-    : clampPosition(drag.left, pad, Math.max(pad, viewportWidth - width - pad))
+    : clampPosition(drag.left, minLeft, Math.max(minLeft, viewport.right - width - pad))
   const cardStyle = {
     left: shownLeft,
     top: renderedTop,
     width,
     height,
     fontSize: `${13 * pageScale}px`,
+    maxHeight: compact ? maxHeight : undefined,
     '--hl-zoom': pageScale,
     '--hl-text-max': `${textMaxHeight}px`,
   } as CSSProperties
@@ -1498,6 +1542,7 @@ export function TranslateCard({
       <div
         ref={drag.ref}
         className={`hl-translate is-collapsed${pinned ? ' is-pinned' : ''}`}
+        data-compact={compact || undefined}
         style={cardStyle}
         onMouseDown={(e) => e.stopPropagation()}
         {...drag.handlers}
@@ -1527,6 +1572,7 @@ export function TranslateCard({
       className={`hl-translate${drag.dragging ? ' is-dragging' : ''}${
         resizing ? ' is-resizing' : ''
       }${pinned ? ' is-pinned' : ''}`}
+      data-compact={compact || undefined}
       style={cardStyle}
       onMouseDown={(e) => e.stopPropagation()}
       {...drag.handlers}
@@ -1555,7 +1601,7 @@ export function TranslateCard({
               <IconPin />
             </button>
           )}
-          <button type="button" className="icon-btn" title="关闭翻译" onClick={onClose}>
+          <button type="button" className="icon-btn" title="关闭翻译" aria-label="关闭翻译" onClick={onClose}>
             ×
           </button>
         </span>

@@ -176,3 +176,36 @@
 @media (prefers-reduced-motion: reduce) {
   .app.mobile-reader-app .tablet-pen-tray *, .app.mobile-reader-app .tablet-pen-settings { transition: none !important; animation: none !important; }
 }
+
+/* Custom tablet inks: actual hex colors are stored per preset with the stroke. */
+.app.mobile-reader-app .tablet-extra-inks {display:flex;flex-wrap:wrap;gap:8px;margin-top:8px;}
+.app.mobile-reader-app .tablet-ink-custom {
+  position:relative;display:grid;place-items:center;width:29px;height:29px;flex:none;
+  border:1px solid #d5dfeb;border-radius:50%;background:var(--ink);overflow:hidden;
+  cursor:pointer;color:white;text-shadow:0 1px 2px #0008;
+}
+.app.mobile-reader-app .tablet-ink-custom input {position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer;}
+.app.mobile-reader-app .tablet-ink-custom svg {width:16px;height:16px;pointer-events:none;filter:drop-shadow(0 1px 1px #0008);}
+/* Drag the expanded glass itself, browse button or grip in any direction.
+   Pen-strip axis swipes stay native; crossing the strip moves the whole tray. */
+.app.mobile-reader-app .mobile-reader-topbar .tablet-pen-tray {
+  transform:translate3d(0,0,0);will-change:transform;touch-action:auto;
+  cursor:grab;
+}
+.app.mobile-reader-app .tablet-pen-handle,.app.mobile-reader-app .tablet-pen-browse {touch-action:none;position:relative;}
+.app.mobile-reader-app .tablet-pen-tray[data-collapsed='false'] .tablet-pen-handle::after {
+  content:'';position:absolute;bottom:3px;left:50%;transform:translateX(-50%);
+  width:12px;height:2px;border-radius:99px;background:#7893af80;pointer-events:none;
+}
+.app.mobile-reader-app .tablet-pen-tray:is([data-dock='left'],[data-dock='right'])[data-collapsed='false'] .tablet-pen-handle::after {
+  bottom:auto;top:50%;left:auto;right:3px;transform:translateY(-50%);
+  width:2px;height:12px;
+}
+.app.mobile-reader-app .tablet-pen-tray[data-dragging='true'] {
+  cursor:grabbing;
+  -webkit-backdrop-filter:none;backdrop-filter:none;
+  background:linear-gradient(140deg,rgba(255,255,255,.94),rgba(232,241,253,.92));
+}
+.app.mobile-reader-app .tablet-pen-tray[data-dragging='true'] * {
+  cursor:grabbing!important;transition:none!important;
+}

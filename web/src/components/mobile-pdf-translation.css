@@ -1,0 +1,13 @@
+/* Local-only PDF translation panel never covers the original pane. */
+.mobile-pdf-translation-panel {width:100%;height:100%;display:grid;place-items:center;padding:18px;overflow:auto;box-sizing:border-box}
+.mobile-pdf-translation-panel section {width:min(100%,380px);padding:20px 18px;border:1px solid var(--line);border-radius:20px;background:var(--surface,#fff);box-shadow:0 10px 32px #16385b10;box-sizing:border-box}
+.mobile-pdf-translation-label {font-size:11px;font-weight:650;letter-spacing:.04em;color:var(--blue,#1c62a8)}
+.mobile-pdf-translation-panel h3 {margin:8px 0 10px;font-size:18px}
+.mobile-pdf-translation-panel p {font-size:13px;line-height:1.6;overflow-wrap:anywhere}
+.mobile-pdf-translation-panel small {display:block;font-size:12px;color:var(--muted,#64748b)}
+.mobile-pdf-translation-panel progress {width:100%;height:6px;margin:12px 0;accent-color:#2775cb}
+.mobile-pdf-translation-privacy {font-size:12px!important;color:var(--muted,#64748b)}
+.mobile-pdf-translation-actions {display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}
+.mobile-pdf-translation-actions button {flex:1 1 auto;min-height:42px}
+
+.mobile-pdf-worker-select{display:flex;gap:4px;background:#eaf0f7;padding:3px;border-radius:10px;margin:10px 0}.mobile-pdf-worker-select button{flex:1;border:0;border-radius:8px;background:transparent;color:#526477;padding:8px;white-space:nowrap;font-size:13px}.mobile-pdf-worker-select button[aria-pressed=true]{background:white;color:#164d82;font-weight:600;box-shadow:0 2px 5px #153a6010}

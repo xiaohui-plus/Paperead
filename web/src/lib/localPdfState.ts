@@ -102,3 +102,27 @@ export async function deleteLocalFolder(id:string,papers:string[]):Promise<void>
   await moveLocalPdfs(papers,null)
   writeFolders(listLocalFolders().filter(f=>f.id!==id))
 }
+
+/** Apply a validated, authenticated sync mark by its stable ID. Local writes retain their IDs. */
+export async function applySyncedAnnotation(id:string,markId:string,annotation:Annotation|null):Promise<void>{
+  return write<void>((tx,done,fail)=>{
+    const marks=tx.objectStore(MARKS),meta=tx.objectStore(META),req=marks.get([id,markId])
+    req.onsuccess=()=>{try{const existing=req.result as Mark|undefined
+      const m=meta.get(id);m.onsuccess=()=>{try{const info:Metadata=m.result??empty(id)
+        if(annotation)marks.put({documentId:id,markId,annotation:{...annotation,id:markId}})
+        else marks.delete([id,markId])
+        meta.put({...info,snapshotInitialized:true,annotationCount:Math.max(0,info.annotationCount+(annotation&&!existing?1:!annotation&&existing?-1:0))});done()
+      }catch(e){fail(e)}}
+    }catch(e){fail(e)}}
+  })
+}
+
+/** One IDB transaction instead of opening a database separately for each document. */
+export async function readAllLocalSyncState():Promise<Map<string,State>>{
+ const db=await open()
+ try{const tx=db.transaction([META,MARKS]);const [meta,marks]=await Promise.all([get(tx.objectStore(META).getAll()) as Promise<Metadata[]>,get(tx.objectStore(MARKS).getAll()) as Promise<Mark[]>])
+ const result=new Map<string,State>(meta.map(row=>[row.id,{...row,annotations:[]}]))
+ for(const mark of marks){const row=result.get(mark.documentId)??{...empty(mark.documentId),annotations:[]};row.annotations.push(mark.annotation);result.set(mark.documentId,row)}
+ return result
+ }finally{db.close()}
+}

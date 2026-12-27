@@ -1,3 +1,4 @@
+import { startSyncV2 } from './lib/syncV2'
 import React, { lazy, Suspense } from 'react'
 import { createRoot } from 'react-dom/client'
 import App from './App'
@@ -10,6 +11,7 @@ import './research/research.css'
 import './reader-toolbar.css'
 import './reader-control-dock.css'
 import './mobile-edition.css'
+import './mobile-library-compact.css'
 import { migrateLegacyStorage } from './lib/storage'
 import { syncVisionConfig } from './lib/settings'
 import { syncResearchModel } from './lib/researchModel'
@@ -80,6 +82,7 @@ async function boot() {
   }
   // 桌面壳在后台下载新版本，这里接住它的状态，供侧栏更新入口使用
   startUpdateCenter()
+  void startSyncV2()
 
   createRoot(document.getElementById('root')!).render(
     <React.StrictMode>

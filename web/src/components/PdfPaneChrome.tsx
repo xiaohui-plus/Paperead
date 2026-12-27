@@ -35,7 +35,7 @@ export function PdfPaneChrome({ side, page, pageCount, zoom, onZoom, ready = tru
       const loose = 5 * uiScale
       const highest = Math.max(0, r.height - original.height - gap)
       const farthest = Math.max(0, r.width - original.width - gap)
-      const obstacles = [...(app?.querySelectorAll<HTMLElement>('.reader-main-shell,.pdf-annot-items,.tablet-pen-layer[data-active=true] .tablet-pen-tray') ?? [])]
+      const obstacles = [...(app?.querySelectorAll<HTMLElement>('.reader-main-shell,.pdf-annot-items,.tablet-pen-layer[data-active=true] .tablet-pen-tray,.tablet-reading-mode[data-active=true]') ?? [])]
         .map(el => el.getBoundingClientRect())
         .filter(b => b.width && b.height && b.left < r.right && b.right > r.left && b.top < r.bottom && b.bottom > r.top)
       const ys = [gap, ...obstacles.map(b => b.bottom - r.top + loose)].filter(v => v >= 0 && v <= highest)
@@ -51,20 +51,24 @@ export function PdfPaneChrome({ side, page, pageCount, zoom, onZoom, ready = tru
       if (control.style.top !== top) control.style.top = top
       if (control.style.right !== right) control.style.right = right
     }
+    const floatingDrag = () => !!app?.querySelector('.tablet-reading-mode[data-dragging=true],.tablet-pen-tray[data-dragging=true]')
     const tick = () => {
       raf = 0
+      if (floatingDrag()) return
       measure()
       if (performance.now() < until) raf = requestAnimationFrame(tick)
     }
     const schedule = () => {
-      // Dock snap uses a short transform animation; remeasure until it settles.
+      // Do not force page geometry measurement from each per-pointer transform.
+      // PDF controls avoid the final floating position only after release.
+      if (floatingDrag()) { if (raf) cancelAnimationFrame(raf); raf = 0; return }
       until = performance.now() + 350
       if (!raf) raf = requestAnimationFrame(tick)
     }
     const ro = new ResizeObserver(schedule)
     ro.observe(pane)
     ro.observe(control)
-    app?.querySelectorAll<HTMLElement>('.reader-main-shell,.pdf-annot-items,.tablet-pen-layer[data-active=true] .tablet-pen-tray').forEach(el=>ro.observe(el))
+    app?.querySelectorAll<HTMLElement>('.reader-main-shell,.pdf-annot-items,.tablet-pen-layer[data-active=true] .tablet-pen-tray,.tablet-reading-mode[data-active=true]').forEach(el=>ro.observe(el))
     const mo = new MutationObserver(schedule)
     const topbar = app?.querySelector('.topbar')
     if (topbar) mo.observe(topbar,{subtree:true,childList:true,attributes:true,attributeFilter:['data-dock','data-collapsed','data-dragging','data-active','style']})

@@ -1,4 +1,5 @@
 import { IconClose, IconSearch } from './icons'
+import { isMobileShell } from '../lib/mobile'
 import { ScholarFilters } from './ScholarFilters'
 import { SOURCE_META, type ScholarSource, type SearchParams } from '../lib/scholar'
 
@@ -30,7 +31,7 @@ export function ScholarSearchBar({
   translatedQuery,
   disabledSources,
 }: Props) {
-  const placeholder =
+  const placeholder = isMobileShell() ? '搜索文献' :
     params.source === 'pubmed' || params.source === 'europepmc' || params.source === 'preprints'
       ? '例如：CRISPR cancer therapy'
       : '例如：large language model reasoning'

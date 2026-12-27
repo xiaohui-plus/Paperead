@@ -16,6 +16,7 @@ Paperead 以 AGPL-3.0 发布。桌面安装包内含以下第三方组件，特�
 | React / React DOM | 前端 | MIT | https://react.dev/ |
 | Vite | 前端构建 | MIT | https://vitejs.dev/ |
 | KaTeX | 公式渲染 | MIT | https://katex.org/ |
+| Perfect Freehand 1.2.3 | 手写压感笔迹轮廓与平滑 | MIT | https://github.com/steveruizok/perfect-freehand |
 | Material Icon Theme | 文件格式图标 | MIT | https://github.com/material-extensions/vscode-material-icon-theme |
 
 文件格式图标取自 Material Icon Theme 5.18.0，许可证原文见
@@ -28,3 +29,5 @@ PyMuPDF 采用 AGPL-3.0 与商业授权双许可。本项目按 AGPL-3.0 开源�
 
 如果你希望以闭源方式分发包含 PyMuPDF 的版本，需要向 Artifex 购买商业授权，或替换
 PDF 引擎。详细条款以各组件官方许可证原文为准。
+
+Perfect Freehand 的 MIT 版权与许可原文随产品分发，见 `web/public/licenses/perfect-freehand.txt`。

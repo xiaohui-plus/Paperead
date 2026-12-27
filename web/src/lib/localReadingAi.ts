@@ -2,15 +2,20 @@ import type { Paper } from '../types'
 import type { Guide, HighlightCategory, ReadingHighlight, ReadingHighlightsData } from './library'
 import { streamLocalChat, type LocalLlmConfig } from './localLlm'
 import { buildLocalDossier } from './localSearch'
+import { normalizeGuide, parseGuideResponse } from './readingGuideFormat'
 import { listLocalReadingAi, readLocalReadingAi, writeLocalReadingAi } from './offlineStore'
 
 const text=(value:unknown,limit=1600)=>typeof value==='string'?value.trim().slice(0,limit):''
-const strings=(value:unknown,limit=8)=>Array.isArray(value)?value.map(s=>text(s)).filter(Boolean).slice(0,limit):[]
 const json=(raw:string):unknown=>{
   const value=raw.trim().replace(/^```(?:json)?\s*/i,'').replace(/\s*```$/,'')
   return JSON.parse(value)
 }
-export const readLocalGuide=(paperId:string)=>readLocalReadingAi<Guide>(paperId,'guide')
+export async function readLocalGuide(paperId:string):Promise<Guide|null>{
+  const cached=await readLocalReadingAi<unknown>(paperId,'guide')
+  const normalized=normalizeGuide(cached)
+  if(normalized&&cached)await writeLocalReadingAi(paperId,'guide',normalized).catch(()=>undefined)
+  return normalized
+}
 export async function makeLocalGuide(paper:Paper,config:LocalLlmConfig):Promise<Guide>{
   if(!paper.blocks.some(b=>b.text.trim()))throw new Error('这篇 PDF 没有可读取的文字层；扫描件需要电脑端 OCR/解析。')
   const context=buildLocalDossier(paper,'概括研究背景、目标、方法、实验和结论').text.slice(0,30000)
@@ -18,24 +23,7 @@ export async function makeLocalGuide(paper:Paper,config:LocalLlmConfig):Promise<
     {role:'system',content:'你是学术阅读助手。只根据提供的论文文字材料生成结构化中文导读，不要虚构参考文献、实验结果或页码。返回 JSON 对象，字段 summary, oneliner, domains(string[]), difficulty({stars,minutes,math,terms}), overview({problem,approach,contributions,findings,limitations}), glossary([{en,zh,kind,explain,where}]), outline([{section,what,focus}]), questions(string[])。没有证据的项目留空。'},
     {role:'user',content:context+'\n\n请生成上述 JSON 导读。'}
   ],temperature:.2,maxTokens:4000,onDelta:()=>{}})
-  let value:any
-  try{value=json(answer)}catch{value={summary:answer,degraded:true}}
-  if(!value||typeof value!=='object'||Array.isArray(value)||!text(value.summary))
-    throw new Error('模型没有返回有效导读，请重试。')
-  const overview=value.overview??{},difficulty=value.difficulty??{}
-  const guide:Guide={
-    status:'ready',summary:text(value.summary,6000),oneliner:text(value.oneliner),domains:strings(value.domains),
-    difficulty:{stars:Math.max(1,Math.min(5,Number(difficulty.stars)||3)),
-      minutes:Math.max(1,Math.min(180,Number(difficulty.minutes)||20)),math:text(difficulty.math),terms:text(difficulty.terms)},
-    overview:{problem:text(overview.problem),approach:text(overview.approach),
-      contributions:strings(overview.contributions),findings:strings(overview.findings),limitations:strings(overview.limitations)},
-    glossary:Array.isArray(value.glossary)?value.glossary.slice(0,20).filter((item:any)=>item&&typeof item==='object')
-      .map((item:any)=>({en:text(item.en,100),zh:text(item.zh,100),kind:text(item.kind,40)||'term',
-        explain:text(item.explain),where:text(item.where,150)})):[],
-    outline:Array.isArray(value.outline)?value.outline.slice(0,20).filter((item:any)=>item&&typeof item==='object')
-      .map((item:any)=>({section:text(item.section,200),what:text(item.what),focus:text(item.focus)})):[],
-    questions:strings(value.questions),prereqs:[],path:[],degraded:Boolean(value.degraded),
-  }
+  const guide=parseGuideResponse(answer)
   await writeLocalReadingAi(paper.paper_id,'guide',guide).catch(()=>undefined)
   return guide
 }

@@ -1,0 +1,37 @@
+/* Reflow only: retain original aspect ratios, no document-level overflow. */
+.block.figure, .block.equation, .figure-frame, .table-frame,
+.reader-equation-body, .reader-equation-content { min-width: 0; max-width: 100%; box-sizing: border-box; }
+.figure-frame > img, .table-frame > img, .reader-equation-content > img {
+  display: block; object-fit: contain; max-width: 100%; height: auto; margin-inline: auto;
+}
+.reader-equation-body .equation-row { padding: 4px 0; gap: 10px; flex-wrap: nowrap; }
+.reader-equation-content { flex: 1 1 auto; overflow-x: auto; overscroll-behavior-x: contain; }
+.reader-equation-content .katex-display { margin: .55em 0; min-width: max-content; }
+.reader-equation-body .eq-number { position: static; transform: none; flex: 0 0 auto; }
+.reader-equation-content pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.reader-equation-actions { display: flex; gap: 5px; justify-content: flex-end; flex-wrap: wrap; }
+.reader-equation-actions button {
+  font: inherit; font-size: 11px; padding: 3px 8px; border: 1px solid var(--line);
+  border-radius: 6px; color: var(--ink-2); background: var(--bg-soft);
+}
+.reader-inline-math { max-width: 100%; vertical-align: baseline; user-select: all; }
+.reader-inline-math-tex { display: inline; margin: 0 .06em; overflow: visible; }
+.reader-inline-math-tex .katex { font-size: 1.04em; vertical-align: baseline; }
+.reader-inline-math-wide { display: inline-block; vertical-align: middle; overflow-x: auto; scrollbar-width: thin; }
+.reader-inline-math-crop { display: inline-block; vertical-align: baseline; overflow: hidden; }
+.reader-inline-math .inline-math-img { object-fit: contain; width: auto; height: auto; max-width: 100%; max-height: 2em; }
+.reader-media-unavailable { display: block; padding: .5em; font-size: .8em; color: var(--muted, #758094); overflow-wrap: anywhere; }
+@media (max-width: 600px) {
+  .block.figure, .block.equation { margin-inline: 0; }
+  .figure-frame, .table-frame { padding: 5px; }
+  .reader-equation-actions button { min-height: 28px; }
+}
+
+/* Verified cell geometry: native, selectable table text with local overflow. */
+.reflow-verified-table { min-width:0; max-width:100%; }
+.reflow-table-scroll { overflow-x:auto; max-width:100%; overscroll-behavior-x:contain; }
+.reflow-table-scroll table { border-collapse:collapse; width:100%; font-size:.88em; line-height:1.42; color:var(--ink); }
+.reflow-table-scroll th,.reflow-table-scroll td { border:1px solid var(--line); padding:.36em .5em; text-align:start; vertical-align:top; white-space:pre-line; overflow-wrap:normal; }
+.reflow-table-scroll th { font-weight:600; background:var(--bg-soft); }
+.reflow-table-source { display:block; margin:4px 0 0 auto; border:0; background:transparent; color:var(--muted); font-size:11px; padding:5px; cursor:pointer; }
+.reflow-verified-table > img { display:block; max-width:100%; height:auto; margin-inline:auto; }

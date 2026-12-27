@@ -10,13 +10,15 @@ import {
   type CSSProperties,
 } from 'react'
 import { Document, Page, pdfjs } from 'react-pdf'
-import type { PDFPageProxy } from 'pdfjs-dist'
+import type { PDFDocumentProxy, PDFPageProxy } from 'pdfjs-dist'
 import { createPortal } from 'react-dom'
 import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
 import 'react-pdf/dist/Page/TextLayer.css'
 import '../pdf-ink-input.css'
 import { mergeWaveLineRects, waveRoomRatio } from '../lib/pdfWaveUnderline'
 import { InkBounds, InkTrace, pointInRect, pointerSamples, rectangleOutline, type InkPoint } from '../lib/pdfInkInput'
+import { inkBox, inkRect, lassoHits, moveInk, scaleInk, transformInk, snapInkShape } from '../lib/pdfInkEdit'
+import { savedInkPath, eraseInkStroke } from '../lib/pdfInkGeometry'
 import { mediaUrl, isMobileShell } from '../lib/mobile'
 import { mobilePdfPixelRatio, mobilePdfRasterUrl } from '../lib/mobilePdfResolution'
 import type { Block, ReaderQuoteDraft } from '../types'
@@ -31,7 +33,7 @@ import type {
   ReadingHighlight,
 } from '../lib/library'
 import { ANNOTATION_COLOR_HEX } from '../lib/library'
-import { penPrefs, eraserPrefs } from '../lib/annotationPrefs'
+import { penPrefs, eraserPrefs, activeTabletInkBrush } from '../lib/annotationPrefs'
 import { PdfMarginNotes } from './WordCommentMargin'
 import type { AnnotationActions } from './Annotations'
 import { PDF_VIEWPORT_RESIZED } from '../lib/pdfViewport'
@@ -81,6 +83,7 @@ interface Props {
   /** 面板里点目录/重点/图表时滚到对应页；token 变化即触发。双栏不传，交给滚动联动 */
   jump?: { page: number; token: number } | null
   onPageChange: (page: number) => void
+  onDocumentLoaded?: (doc: PDFDocumentProxy) => void
   /** 离线页图（页码 → blob URL）；有值时不再请求服务器 */
   pageUrls?: Record<number, string>
   /** PDF 文件地址；有值时用 pdf.js 文本层渲染，可在原文上划词批注 */
@@ -379,6 +382,11 @@ interface DrawGesture {
   bounds: InkBounds
   trace: InkTrace | null
   annotationColor: AnnotationColor
+  snapEnabled?: boolean
+  snapTimer?: number
+  snapped?: InkPoint[]
+  snapAnchor?: InkPoint
+  lasso?: {mode:'select'|'move'|'scale';start:InkPoint;points:InkPoint[];path?:SVGPolylineElement;layer?:SVGSVGElement;targets:Annotation[];from?:PdfRect;to?:PdfRect}
 }
 interface PendingInk {
   rowId: string | null
@@ -386,7 +394,7 @@ interface PendingInk {
 }
 
 /** 把一条笔迹渲染成 SVG 折线（单点渲染成一个小圆点）。 */
-function InkStroke({
+const InkStroke = memo(function InkStroke({
   stroke,
   marker,
 }: {
@@ -395,6 +403,8 @@ function InkStroke({
 }) {
   const pts = stroke.points
   if (!pts.length) return null
+  const smooth=savedInkPath(stroke)
+  if(smooth)return <path d={smooth} fill={stroke.color} fillOpacity={stroke.opacity} stroke="none" />
   if (pts.length === 1) {
     const [x, y] = pts[0]
     return (
@@ -423,7 +433,7 @@ function InkStroke({
       style={marker ? { mixBlendMode: 'multiply' } : undefined}
     />
   )
-}
+})
 
 /** 已保存的自由笔迹层（荧光笔 / 手写）。 */
 const PdfInkLayer = memo(function PdfInkLayer({
@@ -772,6 +782,7 @@ export const PdfPages = memo(function PdfPages({
   onZoomWheel,
   jump = null,
   onPageChange,
+  onDocumentLoaded,
   pageUrls,
   pdfUrl,
   annotations = EMPTY_ANNOTATIONS,
@@ -2011,6 +2022,28 @@ export const PdfPages = memo(function PdfPages({
 
   // ── 自由绘制：采样与显示独立于 React，页面只在真正保存后更新 ──────────────
   const drawRef = useRef<DrawGesture | null>(null)
+  const [inkSelection,setInkSelection]=useState<{page:number;ids:string[]}|null>(null)
+  const [inkEditBox,setInkEditBox]=useState<PdfRect|null>(null)
+  const [inkEditError,setInkEditError]=useState('')
+  const editBusy=useRef(false)
+  const editRaf=useRef<number|null>(null)
+  const activeSelection=inkSelection?annotations.filter(a=>inkSelection.ids.includes(a.id)&&isDrawStrokeAnnotation(a)&&a.page===inkSelection.page&&annotationOnSide(a,pdfSide)&&a.strokes?.length):[]
+  const selectionBounds=activeSelection.length?inkRect(activeSelection.flatMap(a=>a.strokes??[])):null
+  useEffect(()=>{setInkSelection(null);setInkEditBox(null);setInkEditError('')},[active,activeTool,paperId,pdfSide])
+  const clearLasso=(d:DrawGesture)=>{
+    d.lasso?.layer?.remove()
+    if(editRaf.current!==null){window.cancelAnimationFrame(editRaf.current);editRaf.current=null}
+  }
+  const selectionOverlay=(page:number)=> {
+    const b=inkEditBox??selectionBounds
+    if(activeTool!=='lasso'||!b||inkSelection?.page!==page)return null
+    return <div className="pdf-ink-selection" data-ink-selection-count={activeSelection.length} style={{left:(b.x*100)+'%',top:(b.y*100)+'%',width:(b.w*100)+'%',height:(b.h*100)+'%'}} aria-label={activeSelection.length+' 条笔迹已选中'}>
+      <i className="pdf-ink-selection-handle" title="拖动缩放"/>
+    </div>
+  }
+
+  const lastPenSeen = useRef(0)
+  const fingerPanRef=useRef<{id:number;x:number;y:number;left:number;top:number}|null>(null)
   const [erasePreview, setErasePreview] = useState<Map<string, PdfStroke[]> | null>(null)
   const eraseRef = useRef<EraseSession | null>(null)
   const erasePaintRaf = useRef<number | null>(null)
@@ -2036,6 +2069,8 @@ export const PdfPages = memo(function PdfPages({
   }, [annotations])
 
   const releaseGesture = (gesture: DrawGesture) => {
+    if(gesture.snapTimer!==undefined)window.clearTimeout(gesture.snapTimer)
+    clearLasso(gesture)
     gesture.bounds.dispose()
     try {
       if (gesture.capture.hasPointerCapture(gesture.pointerId)) gesture.capture.releasePointerCapture(gesture.pointerId)
@@ -2054,6 +2089,7 @@ export const PdfPages = memo(function PdfPages({
     cancelErasePaint()
     eraseRef.current = null
     setErasePreview(null)
+    setInkEditBox(null)
   }, [active, activeTool])
   useEffect(() => () => {
     const d = drawRef.current
@@ -2099,30 +2135,15 @@ export const PdfPages = memo(function PdfPages({
     if (!session) return
     const prefs = eraserPrefs()
     const radius = Math.max(2, prefs.size / 2)
-    const near = (x: number, y: number) =>
-      Math.hypot((x - point.x) * rect.width, (y - point.y) * rect.height) <= radius
     let changed = false
     for (const target of session.targets) {
       const strokes = session.strokes.get(target.id) ?? target.strokes ?? []
       if (!strokes.length) continue
       const kept: PdfStroke[] = []
       for (const stroke of strokes) {
-        if (!stroke.points.some(([x, y]) => near(x, y))) {
-          kept.push(stroke)
-          continue
-        }
-        changed = true
-        if (prefs.mode === 'stroke') continue
-        let run: PdfStroke['points'] = []
-        for (const [x, y] of stroke.points) {
-          if (near(x, y)) {
-            if (run.length >= 2) kept.push({ ...stroke, points: run })
-            run = []
-          } else {
-            run.push([x, y])
-          }
-        }
-        if (run.length >= 2) kept.push({ ...stroke, points: run })
+        const pieces=eraseInkStroke(stroke,point,rect.width,rect.height,radius,prefs.mode)
+        if(pieces.length!==1||pieces[0]!==stroke)changed=true
+        kept.push(...pieces)
       }
       session.strokes.set(target.id, kept)
     }
@@ -2158,22 +2179,10 @@ export const PdfPages = memo(function PdfPages({
       const rects = points.length ? [bboxOf(points.map(([x, y]) => ({ x, y })))] : []
       void (async () => {
         try {
-          await annotationActions.remove(target.id)
-          if (!strokes.length) return
-          await annotationActions.create({
-            block_id: DRAW_STROKE_BLOCK_ID,
-            source: 'en',
-            start: 0,
-            end: 0,
-            quote: target.quote,
-            color: target.color,
-            kind: target.kind,
-            line_style: null,
-            page: target.page ?? undefined,
-            rects,
-            strokes,
-            pdf_side: pdfSide,
-          })
+          // A partial erase is one atomic edit on the existing annotation ID.
+          // Never delete the whole annotation first: a failed create would lose ink.
+          if (!strokes.length) await annotationActions.remove(target.id)
+          else await annotationActions.update(target.id,{rects,strokes})
         } catch (err) {
           console.warn('橡皮擦除失败：', err)
         }
@@ -2194,20 +2203,45 @@ export const PdfPages = memo(function PdfPages({
     node.style.opacity = '1'
   }
 
+  const writingPrefs = () => penPrefs(isMobileShell() && scrollRef.current?.closest('.app')?.querySelector('[data-pen-tray="tablet"]') ? activeTabletInkBrush() : 'pen')
   const beginDraw = (event: ReactPointerEvent<HTMLDivElement>) => {
-    if (!active || !isDrawTool || !annotationActions || drawRef.current || event.button !== 0 || !event.isPrimary) return false
+    const isPen = event.pointerType === 'pen'
+    if (isPen) lastPenSeen.current = performance.now()
+    const penEraser = isPen && (event.button === 5 || Boolean(event.buttons & 32))
+    if (!active || !isDrawTool || !annotationActions || editBusy.current || drawRef.current || (!penEraser && event.button !== 0) || !event.isPrimary) return false
+    if (event.pointerType === 'touch' && lastPenSeen.current>0 && performance.now()-lastPenSeen.current<500) return false
+    if (activeTool==='pen' && writingPrefs().stylusOnly && !isPen) return false
     const hit = frameAtPoint(event.clientX, event.clientY)
     if (!hit) return false
     event.preventDefault()
     try { event.currentTarget.setPointerCapture(event.pointerId) } catch { /* capture can be unavailable */ }
     const p = pointInRect(event.nativeEvent, hit.rect)
-    const drawTool = activeTool as PdfDrawTool
+    const drawTool = penEraser ? 'eraser' : activeTool as PdfDrawTool
     const bounds = new InkBounds(hit.frame, hit.rect)
     const d: DrawGesture = {
       page: hit.page, frame: hit.frame, capture: event.currentTarget, pointerId: event.pointerId,
       tool: drawTool, bounds, trace: null, annotationColor: 'blue',
     }
     drawRef.current = d
+    if (drawTool === 'lasso') {
+      setInkEditError('')
+      const selected=inkSelection?.page===hit.page?activeSelection:[]
+      const box=selected.length?selectionBounds:null
+      const handle=box&&Math.abs((p.x-box.x-box.w)*hit.rect.width)<=18&&Math.abs((p.y-box.y-box.h)*hit.rect.height)<=18
+      const inside=box&&p.x>=box.x-5/hit.rect.width&&p.x<=box.x+box.w+5/hit.rect.width&&p.y>=box.y-5/hit.rect.height&&p.y<=box.y+box.h+5/hit.rect.height
+      if(box&&(handle||inside)){
+        d.lasso={mode:handle?'scale':'move',start:p,points:[p],targets:selected,from:box,to:box}
+      }else{
+        setInkSelection(null)
+        const layer=document.createElementNS('http://www.w3.org/2000/svg','svg')
+        layer.classList.add('pdf-draw-layer');layer.setAttribute('viewBox','0 0 1 1');layer.setAttribute('preserveAspectRatio','none')
+        const path=document.createElementNS('http://www.w3.org/2000/svg','polyline')
+        path.setAttribute('fill','rgba(43,108,172,.09)');path.setAttribute('stroke','#2b6cac');path.setAttribute('stroke-width','1.5');path.setAttribute('stroke-dasharray','5 4');path.setAttribute('vector-effect','non-scaling-stroke')
+        layer.append(path);hit.frame.append(layer)
+        d.lasso={mode:'select',start:p,points:[p],targets:annotations.filter(a=>a.page===hit.page&&isDrawStrokeAnnotation(a)&&annotationOnSide(a,pdfSide)&&a.strokes?.length),path,layer}
+      }
+      return true
+    }
     if (drawTool === 'eraser') {
       eraseRef.current = {
         frame: hit.frame,
@@ -2223,25 +2257,61 @@ export const PdfPages = memo(function PdfPages({
     }
     // Style and coordinate system are captured at pointerdown, not read during
     // movement. The final annotation therefore exactly matches its preview.
-    const prefs = penPrefs(drawTool)
+    const prefs = drawTool === 'pen' ? writingPrefs() : penPrefs(drawTool)
     d.annotationColor = prefs.color
+    d.snapEnabled=drawTool==='pen'&&!prefs.straight&&prefs.snapShape===true
     d.trace = new InkTrace(hit.frame, drawTool, p, {
-      color: ANNOTATION_COLOR_HEX[prefs.color], width: prefs.width, opacity: prefs.opacity,
-    }, (drawTool === 'pen' || drawTool === 'marker') && prefs.straight)
+      color: prefs.inkHex ?? ANNOTATION_COLOR_HEX[prefs.color], width: prefs.width, opacity: prefs.opacity,
+    }, (drawTool === 'pen' || drawTool === 'marker') && prefs.straight, {width:hit.rect.width,height:hit.rect.height,pressure:prefs.pressure!==false,stylus:isPen})
     return true
   }
 
   const sampleDraw = (event: ReactPointerEvent<HTMLDivElement>, final = false) => {
     const d = drawRef.current
     if (!d || event.pointerId !== d.pointerId) return
+    if(event.pointerType==='pen')lastPenSeen.current=performance.now()
     const rect = d.bounds.get()
     if (!rect.width || !rect.height) return
     const samples = pointerSamples(event.nativeEvent)
+    if(d.lasso){
+      const l=d.lasso,p=pointInRect(samples[samples.length-1],rect)
+      if(l.mode==='select'){
+        const last=l.points[l.points.length-1]
+        if(Math.hypot((p.x-last.x)*rect.width,(p.y-last.y)*rect.height)>1.5||final)l.points.push(p)
+        if(l.points.length>1000)l.points=l.points.filter((_,i)=>i%2===0||i===l.points.length-1)
+        if(l.path)l.path.setAttribute('points',l.points.map(q=>q.x+','+q.y).join(' '))
+      }else if(l.from){
+        l.to=l.mode==='move'?moveInk(l.from,p.x-l.start.x,p.y-l.start.y):scaleInk(l.from,p,l.start,rect.width,rect.height)
+        const paint=()=>{
+          if(!l.to||!l.from)return
+          const preview=new Map<string,PdfStroke[]>()
+          for(const a of l.targets)preview.set(a.id,transformInk(a.strokes??[],l.from,l.to))
+          setInkEditBox(l.to);setErasePreview(preview)
+        }
+        if(final){if(editRaf.current!==null)window.cancelAnimationFrame(editRaf.current);editRaf.current=null;paint()}
+        else if(editRaf.current===null)editRaf.current=window.requestAnimationFrame(()=>{editRaf.current=null;paint()})
+      }
+      return
+    }
     let changed = false
     for (let i = 0; i < samples.length; i += 1) {
       const p = pointInRect(samples[i], rect)
       if (d.tool === 'eraser') eraseAlong(p, rect)
       else if (d.trace?.add(p, rect, final && i === samples.length - 1)) changed = true
+    }
+    if(d.snapEnabled&&d.trace){
+      const last=d.trace.points[d.trace.points.length-1]
+      const moved=!d.snapAnchor||Math.hypot((last.x-d.snapAnchor.x)*rect.width,(last.y-d.snapAnchor.y)*rect.height)>3
+      if(moved){
+        d.snapAnchor=last
+        if(d.snapTimer!==undefined)window.clearTimeout(d.snapTimer)
+        if(d.snapped){d.snapped=undefined;d.trace.showSnap(null)}
+        if(!final)d.snapTimer=window.setTimeout(()=>{
+          if(drawRef.current!==d||!d.trace)return
+          const shape=snapInkShape(d.trace.points,rect.width,rect.height)
+          if(shape){d.snapped=shape.points;d.trace.showSnap(shape.points)}
+        },450)
+      }
     }
     if (changed && !final) d.trace?.requestPaint()
   }
@@ -2330,6 +2400,34 @@ export const PdfPages = memo(function PdfPages({
     if (commit) sampleDraw(event, true)
     drawRef.current = null
     releaseGesture(d)
+    if(d.lasso){
+      const l=d.lasso
+      if(!commit){setErasePreview(null);setInkEditBox(null);return}
+      if(l.mode==='select'){
+        const rect=d.frame.getBoundingClientRect(),p=l.start
+        let polygon=l.points
+        const b=inkBox([{points:polygon.map(q=>[q.x,q.y]),color:'',width:1,opacity:1}])
+        if(!b||Math.hypot(b.w*rect.width,b.h*rect.height)<10){
+          const x=8/rect.width,y=8/rect.height
+          polygon=[{x:p.x-x,y:p.y-y},{x:p.x+x,y:p.y-y},{x:p.x+x,y:p.y+y},{x:p.x-x,y:p.y+y}]
+        }
+        const ids=l.targets.filter(a=>lassoHits(a.strokes??[],polygon)).map(a=>a.id)
+        setInkSelection(ids.length?{page:d.page,ids}:null)
+      }else if(l.from&&l.to&&annotationActions){
+        const from=l.from,to=l.to
+        if(Math.abs(from.x-to.x)+Math.abs(from.y-to.y)+Math.abs(from.w-to.w)+Math.abs(from.h-to.h)<1e-5){setErasePreview(null);setInkEditBox(null);return}
+        const patches=l.targets.map(a=>{const strokes=transformInk(a.strokes??[],from,to);return {id:a.id,strokes,rects:[inkRect(strokes)]}})
+        editBusy.current=true
+        void (async()=>{
+          try{
+            if(annotationActions.updateInkGroup)await annotationActions.updateInkGroup(patches)
+            else for(const {id,...patch} of patches)await annotationActions.update(id,patch)
+          }catch(err){console.warn('笔迹变换保存失败',err);setInkEditError('部分笔迹未能保存，请重试。已保存的笔迹可以撤销。')}
+          finally{editBusy.current=false;setErasePreview(null);setInkEditBox(null)}
+        })()
+      }
+      return
+    }
     if (d.tool === 'eraser') {
       const session = eraseRef.current
       eraseRef.current = null
@@ -2341,7 +2439,7 @@ export const PdfPages = memo(function PdfPages({
     const trace = d.trace
     if (!trace) return
     if (!commit) { trace.dispose(); return }
-    trace.flush()
+    trace.flush(true)
     if (d.tool === 'laser') {
       trace.finishLaser()
       const timer = window.setTimeout(() => {
@@ -2352,7 +2450,7 @@ export const PdfPages = memo(function PdfPages({
       return
     }
     if (!annotationActions) { trace.dispose(); return }
-    const rect = bboxOf(trace.points)
+    const rect = bboxOf(d.snapped??trace.points)
     const base = {
       source: 'en' as const,
       start: 0, end: 0, color: d.annotationColor, line_style: null,
@@ -2361,7 +2459,13 @@ export const PdfPages = memo(function PdfPages({
     const strokeOf = (points: InkPoint[]): PdfStroke => ({
       points: points.map(p => [p.x, p.y]),
       ...trace.style,
+      ...(trace.ink?{ink:trace.metadata(points)}:{}),
     })
+    if(d.snapped){
+      const stroke:PdfStroke={points:d.snapped.map(p=>[p.x,p.y]),...trace.style}
+      saveInk(d,{...base,block_id:DRAW_STROKE_BLOCK_ID,kind:'ink',strokes:[stroke]},rect,'形状标注')
+      return
+    }
     if (d.tool === 'rect') {
       if (rect.w < .01 || rect.h < .01) { trace.dispose(); return }
       const outline = rectangleOutline(trace.points[0], trace.points[1] ?? trace.points[0])
@@ -2414,6 +2518,18 @@ export const PdfPages = memo(function PdfPages({
       }}
       onPointerDown={(event) => {
         if (isDrawTool) {
+          if(event.pointerType==='pen'&&fingerPanRef.current){
+            const finger=fingerPanRef.current;fingerPanRef.current=null
+            try{event.currentTarget.releasePointerCapture(finger.id)}catch{/* already released */}
+          }
+          // In pen-only mode a deliberate finger drag can navigate the page;
+          // during/recently after pen contact, ignore the probable palm instead.
+          if(activeTool==='pen'&&writingPrefs().stylusOnly&&event.pointerType==='touch'&&event.isPrimary&&!drawRef.current&&
+             (!lastPenSeen.current||performance.now()-lastPenSeen.current>=500)){
+            const view=scrollRef.current
+            if(view){fingerPanRef.current={id:event.pointerId,x:event.clientX,y:event.clientY,left:view.scrollLeft,top:view.scrollTop};event.preventDefault();try{event.currentTarget.setPointerCapture(event.pointerId)}catch{/* unavailable */}}
+            return
+          }
           if (beginDraw(event)) {
             if (activeTool === 'eraser') updateEraserRing(event.clientX, event.clientY)
             hideAutoHighlightTip()
@@ -2427,6 +2543,9 @@ export const PdfPages = memo(function PdfPages({
         beginBlankSelection(event)
       }}
       onPointerMove={(event) => {
+        if(event.pointerType==='pen')lastPenSeen.current=performance.now()
+        const finger=fingerPanRef.current
+        if(finger?.id===event.pointerId&&scrollRef.current){event.preventDefault();scrollRef.current.scrollLeft=finger.left+finger.x-event.clientX;scrollRef.current.scrollTop=finger.top+finger.y-event.clientY;return}
         if (activeTool === 'eraser') updateEraserRing(event.clientX, event.clientY)
         if (drawRef.current) {
           if (event.pointerId === drawRef.current.pointerId) { event.preventDefault(); sampleDraw(event) }
@@ -2439,6 +2558,7 @@ export const PdfPages = memo(function PdfPages({
         if (eraserRingRef.current) eraserRingRef.current.style.opacity = '0'
       }}
       onPointerUp={(event) => {
+        if(fingerPanRef.current?.id===event.pointerId){fingerPanRef.current=null;try{event.currentTarget.releasePointerCapture(event.pointerId)}catch{/* already released */}return}
         if (drawRef.current) {
           endDraw(event, true)
           return
@@ -2447,9 +2567,11 @@ export const PdfPages = memo(function PdfPages({
         endBlankSelection(event, true)
       }}
       onLostPointerCapture={(event) => {
+        if(fingerPanRef.current?.id===event.pointerId)fingerPanRef.current=null
         if (drawRef.current?.pointerId === event.pointerId) endDraw(event, false)
       }}
       onPointerCancel={(event) => {
+        if(fingerPanRef.current?.id===event.pointerId){fingerPanRef.current=null;try{event.currentTarget.releasePointerCapture(event.pointerId)}catch{/* already released */}return}
         if (drawRef.current) {
           endDraw(event, false)
           return
@@ -2459,6 +2581,7 @@ export const PdfPages = memo(function PdfPages({
       }}
     >
 
+      {active && inkEditError && <div className="pdf-ink-save-error" role="alert"><span>{inkEditError}</span><button onClick={()=>setInkEditError('')}>关闭</button></div>}
       {active && failedInk.length > 0 && (
         <div className="pdf-ink-save-error" role="alert">
           <span>{failedInk.length} 条笔迹尚未保存，已保留在页面上。</span>
@@ -2478,7 +2601,7 @@ export const PdfPages = memo(function PdfPages({
           file={effectivePdfUrl ?? undefined}
           loading={null}
           onLoadStart={() => setPdfReady(false)}
-          onLoadSuccess={() => setPdfReady(true)}
+          onLoadSuccess={doc => { setPdfReady(true); onDocumentLoaded?.(doc) }}
           onLoadError={() => {
             // 原文侧先退到后端直链（本机副本/blob 失效时常见），再不行才改用页图
             if (pdfSide === 'source' && !paperId.startsWith('localpdf-') && !apiPdfFallback && pdfUrl !== apiPdfUrl) {
@@ -2588,6 +2711,7 @@ export const PdfPages = memo(function PdfPages({
                         pdfSide={pdfSide}
                         erasePreview={erasePreview}
                       />
+                      {selectionOverlay(page)}
                       {(() => {
                         if (!focusAnnotation) return null
                         const focused = (annotations ?? []).find(
@@ -2681,6 +2805,7 @@ export const PdfPages = memo(function PdfPages({
                       pdfSide={pdfSide}
                       erasePreview={erasePreview}
                     />
+                    {selectionOverlay(page)}
                   </div>
                   <figcaption>第 {page} 页</figcaption>
                 </figure>

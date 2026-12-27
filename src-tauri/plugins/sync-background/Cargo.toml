@@ -1,0 +1,12 @@
+[package]
+name = "tauri-plugin-sync-background"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.77.2"
+links = "tauri-plugin-sync-background"
+
+[dependencies]
+tauri = { version = "2", default-features = false }
+
+[build-dependencies]
+tauri-plugin = { version = "2.7", features = ["build"] }

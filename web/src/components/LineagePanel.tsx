@@ -11,6 +11,7 @@ import { IconNetwork } from './icons'
 import type { Paper } from '../types'
 import { hasOffline } from '../lib/offlineStore'
 import { canUseBackendPaper } from '../lib/localLlm'
+import { LocalLineagePanel } from './LocalLineagePanel'
 
 interface Props {
   paper: Paper
@@ -115,16 +116,8 @@ export function LineagePanel({ paper, paperId, onOpenSettings, settingsVersion =
   }, [settingsVersion, needsConfig, generate])
 
   if (localOnly) {
-    const evidence = paper.blocks.filter(b => /\[(?:\d+[\s,;–-]*)+\]|\([^)]{1,70}\b(?:19|20)\d{2}[a-z]?[^)]{0,30}\)/.test(b.text)).slice(0, 12)
-    const references = paper.blocks.filter(b => /^(references|bibliography|参考文献)\s*$/i.test(b.section || b.text.trim())).slice(0, 12)
-    return <div className="lineage">
-      <p className="lineage-hint">本机文献可以查看文字层中确实存在的引用片段。未连接完整解析服务时，暂不推断文献间的关系，也不会虚构来源。</p>
-      {!evidence.length && !references.length && <p>未找到明确的引用片段；扫描 PDF 需要先 OCR。</p>}
-      {[...new Map([...evidence, ...references].map(b=>[b.id,b])).values()].map(b=>
-        <div className="ln-item" key={b.id}><div className="ln-year">P{b.page}</div><div className="ln-body"><p className="ln-borrow">{b.text.slice(0,1000)}</p></div></div>
-      )}
-      <button className="btn" onClick={() => void generate()}>检查连接并刷新</button>
-    </div>
+    return <LocalLineagePanel paper={paper} paperId={paperId} onOpenSettings={onOpenSettings}
+      settingsVersion={settingsVersion} onTryRemote={()=>void generate()}/>
   }
 
   if (loading) {

@@ -104,6 +104,7 @@ interface Props {
   onSaved?: (settings: ModelSettings) => void
   onLibraryChanged?: () => void
   initialKind?: ModelKind
+  initialConnection?: boolean
 }
 
 type SettingsTab = 'models' | 'reading' | 'scholar' | 'sync' | 'storage' | 'review' | 'about'
@@ -127,7 +128,7 @@ const SETTINGS_SECTIONS: Array<{ title: string; entries: SettingsEntry[] }> = [
   ] },
   { title: '文献管理', entries: [
     { id: 'scholar', label: '检索数据源', subtitle: 'Semantic Scholar、CORE 与检索密钥', icon: FileSearch, tone: 'purple', hint: '管理文献检索服务。免密钥来源仍可直接使用；所填的密钥只用于相关检索服务。' },
-    { id: 'sync', label: '同步与连接', subtitle: 'Zotero、学术阅读、手机同步、浏览器插件', mobileSubtitle: 'Zotero、学术阅读、离线同步包、服务器连接', icon: FolderSync, tone: 'blue', hint: '在其他软件和设备之间导入或同步文献。每个入口会说明支持的方向与内容。' },
+    { id: 'sync', label: '同步与连接', subtitle: 'Zotero、学术阅读、手机同步、浏览器插件', mobileSubtitle: 'Zotero、学术阅读、自动设备同步', icon: FolderSync, tone: 'blue', hint: '在其他软件和设备之间导入或同步文献。每个入口会说明支持的方向与内容。' },
     { id: 'storage', label: '存储与数据', subtitle: '文献库位置、运行依赖', mobileSubtitle: '本机离线文献与存储空间', icon: Database, tone: 'slate', hint: '管理文献数据的保存位置与本机空间。运行依赖收进高级设置。' },
   ] },
   { title: '应用', entries: [
@@ -176,6 +177,7 @@ type TestState =
   | { kind: 'error'; message: string }
 
 interface EditorState {
+  contextWindowTokens?: number
   mode: 'preset' | 'custom' | 'edit'
   kind: ModelKind
   id?: string
@@ -223,6 +225,7 @@ function draftProfile(editor: EditorState, saved?: ModelProfile): ModelProfile {
     label: editor.label || editor.model || 'draft',
     baseUrl: normalizeBaseUrl(editor.baseUrl),
     model: editor.model.trim(),
+    contextWindowTokens: editor.contextWindowTokens,
     apiKey: editedKey(saved, editor.baseUrl, editor.apiKey),
     keyConfigured: editor.apiKey.trim() ? undefined : saved?.keyConfigured,
     keySource: editor.apiKey.trim() ? undefined : saved?.keySource,
@@ -336,6 +339,7 @@ export function SettingsDialog({
   onSaved,
   onLibraryChanged,
   initialKind: requestedKind,
+  initialConnection = false,
 }: Props) {
   const initialKind = requestedKind ?? 'answer'
   const [settings, setSettings] = useState<ModelSettings>(loadModelSettings)
@@ -467,10 +471,10 @@ export function SettingsDialog({
     if (!open) return
     setSettings(loadModelSettings())
     setKind(initialKind)
-    setTab('models')
-    setConnectionSection('files')
+    setTab(initialConnection ? 'sync' : 'models')
+    setConnectionSection(initialConnection ? 'connection' : 'files')
     setAboutSection('version')
-    setCompactDetail(Boolean(requestedKind))
+    setCompactDetail(initialConnection || Boolean(requestedKind))
     setSyncTarget(null)
     indexScrollTop.current = 0
     listScrollTop.current = 0
@@ -482,7 +486,7 @@ export function SettingsDialog({
     setInstallError('')
     setInstallProgress(null)
 
-  }, [open, initialKind, requestedKind])
+  }, [open, initialKind, requestedKind, initialConnection])
 
   const runUpdateCheck = useCallback(async (force = false) => {
     setUpdateChecking(true)
@@ -713,6 +717,7 @@ export function SettingsDialog({
       label: model.label,
       baseUrl: model.baseUrl,
       model: model.model,
+      contextWindowTokens: model.contextWindowTokens,
       apiKey: '',
       provider: model.provider,
       keyUrl: model.keyUrl,
@@ -738,7 +743,7 @@ export function SettingsDialog({
   const sameAddress = original && editor && normalizeBaseUrl(editor.baseUrl) === original.baseUrl
   const keepKey = Boolean(sameAddress && original?.apiKey)
   const draft = editor ? draftProfile(editor, original) : null
-  const draftReady = !saving && isModelReady(draft)
+  const draftReady = !saving && isModelReady(draft) && (editor?.contextWindowTokens === undefined || (Number.isInteger(editor.contextWindowTokens) && editor.contextWindowTokens>=8192 && editor.contextWindowTokens<=262144))
   const draftVision = draft && modelSupportsVision(draft)
 
   const saveEditor = async () => {
@@ -770,6 +775,7 @@ export function SettingsDialog({
         models[models.indexOf(existing)] = {
           ...existing,
           apiKey: draft.apiKey,
+          contextWindowTokens: draft.contextWindowTokens ?? existing.contextWindowTokens,
           label: editor.presetModel?.label ?? draft.model,
           provider: editor.preset.id,
           keyUrl: editor.preset.keyUrl,
@@ -1165,6 +1171,13 @@ export function SettingsDialog({
                 </>
               )}
 
+              {editor.kind === 'answer' && <div className="reader-context-window-field">
+                <label className="field-label" htmlFor="context-window">上下文窗口（Token · 可选）</label>
+                <input id="context-window" className="input" type="number" min={8192} max={262144} step={1024}
+                  value={editor.contextWindowTokens ?? ''} placeholder="32768（未知时保守估算）"
+                  onChange={event => patchEditor({contextWindowTokens:event.target.value ? Number(event.target.value) : undefined})}/>
+                <p className="hint">请填写服务商公布的模型上下文上限；留空按 32k 估算。实际可用长度仍以服务商为准。</p>
+              </div>}
               <label className="field-label" htmlFor="key">
                 API Key
               </label>
