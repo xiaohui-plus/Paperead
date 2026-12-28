@@ -19,6 +19,7 @@ import {
 } from '../lib/researchApi'
 
 import './workspace-file-tree.css'
+import { WorkspaceTransferDialog } from './WorkspaceTransferDialog'
 
 interface Props {
   projectId: string
@@ -93,6 +94,7 @@ export function WorkspaceFileTree({
   const [draft, setDraft] = useState('')
   const [busy, setBusy] = useState(false)
   const inputRef = useRef<HTMLInputElement>(null)
+  const [transfer,setTransfer] = useState<{mode:'export'|'import';path?:string}|null>(null)
 
   const cancelDirectoryRequests = useCallback(() => {
     epoch.current++
@@ -365,6 +367,7 @@ export function WorkspaceFileTree({
         </nav>
         {compact && <button type="button" className="workspace-tree-search-button" aria-label="筛选文件" title="筛选已展开目录中的文件" aria-expanded={searchOpen} onClick={() => { setSearchOpen(v => !v); setSearch('') }}><IconSearch /></button>}
         {!compact && toolbarActions}
+        {!compact && <button type="button" className="icon-btn project-explorer-refresh" title="加密传输" aria-label="加密传输" onClick={()=>setTransfer({mode:'import'})}><IconClipboard /></button>}
         {clipboard && (
           <button
             className="icon-btn project-explorer-refresh"
@@ -389,7 +392,7 @@ export function WorkspaceFileTree({
           </button>
         )}
         {!compact && <button className="icon-btn project-explorer-refresh" title="刷新" onClick={refresh}><IconRefresh /></button>}
-        {compact && <details className="workspace-tree-more-menu"><summary title="目录操作" aria-label="目录操作">⋯</summary><div><button type="button" onClick={event => { refresh(); event.currentTarget.closest('details')?.removeAttribute('open') }}><IconRefresh />刷新目录</button>{toolbarActions && <div className="workspace-tree-menu-extra">{toolbarActions}</div>}</div></details>}
+        {compact && <details className="workspace-tree-more-menu"><summary title="目录操作" aria-label="目录操作">⋯</summary><div><button type="button" onClick={event => { refresh(); event.currentTarget.closest('details')?.removeAttribute('open') }}><IconRefresh />刷新目录</button><button type="button" onClick={event=>{event.currentTarget.closest('details')?.removeAttribute('open');setTransfer({mode:'import'})}}><IconClipboard />加密传输</button>{toolbarActions && <div className="workspace-tree-menu-extra">{toolbarActions}</div>}</div></details>}
       </div>
 
       {compact && searchOpen && <div className="workspace-tree-search-input"><IconSearch /><input autoFocus value={search} onChange={event => setSearch(event.target.value)} placeholder="筛选已展开目录…" aria-label="筛选已展开目录" /></div>}
@@ -404,6 +407,7 @@ export function WorkspaceFileTree({
         {renderBranch('')}
       </div>
 
+      {transfer && <WorkspaceTransferDialog projectId={projectId} projectName={projectName||baseName(rootLabel)} initialMode={transfer.mode} initialPath={transfer.path} files={Object.values(directories).flatMap(listing=>listing.items.filter(entry=>!entry.isDir).map(entry=>entry.path))} onClose={()=>setTransfer(null)} onImported={refresh}/>}
       {menu && (
         <div
           className="project-tree-menu"
@@ -425,6 +429,7 @@ export function WorkspaceFileTree({
               打开预览
             </button>
           )}
+          {!menu.entry.isDir && <button type="button" onClick={()=>{setTransfer({mode:'export',path:menu.entry.path});setMenu(null)}}><IconClipboard />生成加密传输文件</button>}
           <button type="button" onClick={() => startRename(menu.entry)}>
             <IconEdit />
             重命名

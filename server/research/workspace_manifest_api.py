@@ -1,10 +1,13 @@
 """Local-only, deliberately invoked workspace manifest endpoints."""
+import json
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Query, Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
+from starlette.concurrency import run_in_threadpool
 
 from server.research.workspace_manifest import ManifestConflict, WorkspaceManifestStore
+from server.research.workspace_transfer import MAX_JSON, WorkspaceTransfer
 
 
 class BindIn(BaseModel):
@@ -30,9 +33,37 @@ class RenameIn(RemoveIn):
     target: str = Field(min_length=1, max_length=2048)
 
 
+class ExportIn(BaseModel):
+    workspace_id: str = Field(min_length=32, max_length=32)
+    cursor: int = Field(ge=0)
+    paths: list[str] = Field(default_factory=list, max_length=100)
+    tombstones: list[str] = Field(default_factory=list, max_length=100)
+    confirmed: bool = False
+
+
+class TransferIn(BaseModel):
+    workspace_id: str = Field(min_length=32, max_length=32)
+    cursor: int = Field(ge=0)
+    payload: dict
+    confirmed: bool = False
+
+
+async def bounded_json(request: Request, model):
+    content = bytearray()
+    async for block in request.stream():
+        if len(content) + len(block) > MAX_JSON:
+            raise HTTPException(413, "workspace transfer package too large")
+        content.extend(block)
+    try:
+        return model.model_validate(json.loads(content))
+    except (ValueError, ValidationError, RecursionError):
+        raise HTTPException(400, "invalid workspace transfer body")
+
+
 def workspace_manifest_router(store):
     router = APIRouter(prefix="/projects/{project_id}/workspace-manifest")
     manifests = WorkspaceManifestStore(store.root / "workspace-manifests.db")
+    transfers = WorkspaceTransfer(manifests)
 
     def root(request: Request, project_id: str):
         if (not request.client or request.client.host not in {"127.0.0.1", "::1", "localhost", "testclient"}
@@ -100,5 +131,30 @@ def workspace_manifest_router(store):
     def changes(request: Request, project_id: str, workspace_id: str = Query(min_length=32, max_length=32),
                 after: int = Query(0, ge=0), limit: int = Query(100, ge=1, le=100)):
         return run(manifests.changes, project_id, root(request, project_id), workspace_id, after, limit)
+
+    @router.post("/transfer/export")
+    async def export_transfer(request: Request, project_id: str):
+        bound_root = root(request, project_id)
+        body = await bounded_json(request, ExportIn)
+        if not body.confirmed:
+            raise HTTPException(400, "explicit confirmation required")
+        return await run_in_threadpool(run, transfers.export, project_id, bound_root,
+                                       body.workspace_id, body.cursor, body.paths, body.tombstones)
+
+    @router.post("/transfer/preview")
+    async def preview_transfer(request: Request, project_id: str):
+        bound_root = root(request, project_id)
+        body = await bounded_json(request, TransferIn)
+        return await run_in_threadpool(run, transfers.receive, project_id, bound_root,
+                                       body.workspace_id, body.cursor, body.payload, apply=False)
+
+    @router.post("/transfer/import")
+    async def import_transfer(request: Request, project_id: str):
+        bound_root = root(request, project_id)
+        body = await bounded_json(request, TransferIn)
+        if not body.confirmed:
+            raise HTTPException(400, "explicit confirmation required")
+        return await run_in_threadpool(run, transfers.receive, project_id, bound_root,
+                                       body.workspace_id, body.cursor, body.payload, apply=True)
 
     return router

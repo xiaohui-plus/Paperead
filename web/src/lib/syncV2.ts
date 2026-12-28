@@ -872,3 +872,24 @@ export async function restoreSyncV2Doc(id:string){if(!state)return;const old=sta
 export async function syncV2ForgetCached(id:string){if(!state)return;const g=docForLocal(state,id);delete state.docs[g];delete state.hashes[id];await persist();publishCatalog(state)}
 
 export function syncV2Managed(id:string){if(!state)return false;const g=isSyncV2Placeholder(id)?id.slice(7):docForLocal(state,id);return !!state.records[docKey(g)]}
+
+/** Explicit portable workspace package operations. Never expose the paired group key. */
+export async function workspaceTransferReady(){
+ await hydrate();return !!state&&!state.paused
+}
+export async function encryptPairedWorkspaceTransfer(plain:Uint8Array){
+ await hydrate();const s=state
+ if(!s||s.paused)throw new Error('请先完成设备配对并恢复同步')
+ const {sealWorkspacePackage}=await import('./workspaceTransferCrypto')
+ const packet=await sealWorkspacePackage(s.credentials.group,s.credentials.key,plain)
+ if(state!==s||s.paused)throw new Error('设备配对状态已更改')
+ return packet
+}
+export async function decryptPairedWorkspaceTransfer(packet:Uint8Array){
+ await hydrate();const s=state
+ if(!s||s.paused)throw new Error('请先完成设备配对并恢复同步')
+ const {unsealWorkspacePackage}=await import('./workspaceTransferCrypto')
+ const plain=await unsealWorkspacePackage(s.credentials.group,s.credentials.key,packet)
+ if(state!==s||s.paused)throw new Error('设备配对状态已更改')
+ return plain
+}
