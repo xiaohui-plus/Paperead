@@ -171,7 +171,7 @@ try:
   a.fill('[aria-label="Zotero API Key"]','desktop-synthetic-key');a.click('.zotero-connect-actions button.primary');a.expect("desktop-fixture");a.expect("Remote chosen")
   assert not any(c[0]=="download" for c in calls)
   a.click('.zotero-folder');a.expect("Reading folder")
-  a.click('[aria-label="网格"]');assert a.js("!!document.querySelector('.zotero-paper-list.grid')")
+  a.click('[aria-label="网格"]');wait(lambda:a.js("!!document.querySelector('.zotero-paper-list.grid')"))
   a.click('[aria-label="列表"]');a.fill('[aria-label="检索 Zotero"]','chosen');wait(lambda:a.js("document.querySelectorAll('.zotero-paper').length===1"))
   a.click('.zotero-paper-open');a.expect('2026-03-12');a.expect('10.0000/synthetic')
   assert not any(c[0]=='download' for c in calls)
