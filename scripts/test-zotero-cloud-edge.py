@@ -14,7 +14,11 @@ run=root/".tmp"/("zotero-cloud-edge-"+uuid.uuid4().hex[:8]);run.mkdir(parents=Tr
 fixture=root/"web"/(".zotero-cloud-fixture-"+uuid.uuid4().hex[:8]);fixture.mkdir()
 store=LibraryStore(run/"desktop-library")
 def pdf(label):
- d=pymupdf.open();p=d.new_page();p.insert_text((50,50),label);value=d.tobytes();d.close();return value
+ d=pymupdf.open()
+ for index in range(3):
+  p=d.new_page();p.insert_text((50,50),label+" / Page "+str(index+1))
+  for y in range(90,710,30):p.insert_text((50,y),"Synthetic page text for continuous scrolling.",fontsize=11)
+ value=d.tobytes();d.close();return value
 local_a=store.add("chosen.pdf",pdf("desktop chosen"),{"title":"Chosen local"})
 local_b=store.add("other.pdf",pdf("desktop other"),{"title":"Unselected local"})
 remote=pdf("remote synthetic content");remote2=pdf("other remote")
@@ -178,19 +182,25 @@ try:
   a.fill('[aria-label="Zotero API Key"]','desktop-synthetic-key');a.click('.zotero-connect-actions button.primary');a.expect("desktop-fixture");a.expect("Remote chosen")
   assert not any(c[0]=="download" for c in calls)
   assert a.js("[...document.querySelectorAll('.zotero-paper-icon img')].every(n=>getComputedStyle(n).display!=='none') && document.querySelectorAll('.zotero-paper-icon img').length===5")
-  assert a.js("document.querySelector('.zotero-folder').getBoundingClientRect().width >= document.querySelector('.zotero-folder-grid').clientWidth-2")
+  assert a.js("document.querySelector('.zotero-folder').getBoundingClientRect().width >= document.querySelector('.cloud-dense-table').getBoundingClientRect().width-25 && [...document.querySelectorAll('.cloud-dense-row')].every(r=>parseFloat(getComputedStyle(r).height)<=34&&parseFloat(getComputedStyle(r).height)>=28) && document.querySelector('.cloud-dense-table').scrollWidth<=document.querySelector('.cloud-dense-table').clientWidth+1")
+  assert a.js("(()=>{const r=document.querySelector('.zotero-folder'),b=r.querySelector('b'),i=r.querySelector('svg');return Math.abs(b.getBoundingClientRect().top+b.getBoundingClientRect().height/2-i.getBoundingClientRect().top-i.getBoundingClientRect().height/2)<4})()")
   a.snap("desktop-folder-list.png");a.click('.zotero-folder');a.expect("Reading folder");wait(lambda:any(c[0]=="GET" and "collections/COLL0001/items/top" in c[1] for c in calls))
   a.click('[aria-label="网格"]');wait(lambda:a.js("!!document.querySelector('.zotero-paper-list.grid')"))
   a.click('[aria-label="列表"]');a.fill('[aria-label="检索 Zotero"]','chosen');wait(lambda:a.js("document.querySelectorAll('.zotero-paper').length===1"))
   a.click('.zotero-paper-open');wait(lambda:a.js("!!document.querySelector('.zotero-desktop-preview-rail canvas')"))
-  assert a.js("!!document.querySelector('.zotero-desktop-preview-rail') && !document.querySelector('.zotero-overlay') && document.querySelector('[role=tab][aria-selected=true]').textContent==='PDF 预览'")
+  assert a.js("!!document.querySelector('.zotero-desktop-preview-rail') && !document.querySelector('.zotero-overlay') && document.querySelector('[role=tab][aria-selected=true]').textContent==='预览'")
   assert [c for c in calls if c[0]=='download']==[['download','ATTACH01']] and len(store.list())==2
   geometry=a.js("(()=>{const n=document.querySelector('.zotero-desktop-preview-rail'),r=n.getBoundingClientRect(),c=getComputedStyle(n);return {top:r.top,bottom:r.bottom,height:r.height,width:r.width,innerHeight,visual:visualViewport.height,cssHeight:c.height,cssMinHeight:c.minHeight,cssMaxHeight:c.maxHeight,flex:c.flex,mainTop:document.querySelector('.library-main').getBoundingClientRect().top,scale:devicePixelRatio}})()")
   assert geometry["bottom"]<=geometry["innerHeight"]+1,geometry
+  assert a.js("document.querySelector('.cloud-compact-preview-header').getBoundingClientRect().height<=37 && document.querySelector('.pdf-preview-toolbar').getBoundingClientRect().bottom<=innerHeight+1 && document.querySelector('.pdf-preview-compact .pdf-preview-hint')===null")
+  wait(lambda:a.js("!!document.querySelector('[data-preview-page=\"0\"] .react-pdf__Page__textContent span') || !!document.querySelector('[data-preview-page=\"0\"] .textLayer span')"))
   a.snap("desktop-direct-preview.png")
+  a.js("(()=>{const scroll=document.querySelector('.zotero-desktop-preview-rail .pdf-preview-scroll');const page=scroll.querySelector('[data-preview-page=\"1\"]');scroll.scrollTop=page.offsetTop-scroll.offsetTop;return true})()")
+  wait(lambda:a.js("document.querySelector('.zotero-desktop-preview-rail .pdf-preview-scroll').scrollTop>0 && !!document.querySelector('[data-preview-page=\"1\"] canvas')"))
+  a.snap("desktop-direct-preview-page2.png")
   a.click('.zotero-preview-tabs button:nth-child(2)');a.expect('2026-03-12');a.expect('10.0000/synthetic');a.expect('Lei Shi');a.expect('Synthetic editor');a.expect('Research Series');a.expect('Graph');a.expect('Synthetic abstract')
   assert a.js("!!document.querySelector('.cloud-document-inspector[role=complementary]') && !document.querySelector('.zotero-overlay')")
-  assert a.js("document.querySelector('.cloud-inspector-actions').getBoundingClientRect().bottom<=innerHeight+1")
+  assert a.js("document.querySelector('.cloud-compact-save').getBoundingClientRect().bottom<=innerHeight+1 && getComputedStyle(document.querySelector('.cloud-inspector-actions')).display==='none'")
   a.snap("desktop-inspector.png")
   a.click('.zotero-cloud-toolbar >button.zotero-icon')
   a.click('.zotero-paper-open')
@@ -198,7 +208,7 @@ try:
   a.click('.zotero-cloud-toolbar >button.zotero-icon')
   a.click('.zotero-preview-tabs button:first-child');wait(lambda:a.js("!!document.querySelector('.zotero-desktop-preview-rail canvas')"));assert len(store.list())==2
   assert [c for c in calls if c[0]=='download']==[['download','ATTACH01']]
-  a.click('.zotero-inline-save button.primary');a.expect("打开本机");assert len(store.list())==3
+  a.click('.cloud-compact-save');a.expect("打开本机");assert len(store.list())==3
   a.click('[aria-label="关闭文献预览"]');a.fill('[aria-label="检索 Zotero"]','');a.expect("Remote unselected")
   a.click('.zotero-cloud-actions button.primary');a.expect("Chosen local")
   assert a.js("document.querySelectorAll('.zotero-upload-picker input[type=checkbox]:checked').length===0")

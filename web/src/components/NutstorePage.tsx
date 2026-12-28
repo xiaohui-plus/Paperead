@@ -1,5 +1,6 @@
 import {lazy,Suspense,useEffect,useMemo,useRef,useState} from 'react'
 import {CloudDocumentInspector} from './CloudDocumentInspector'
+import {CloudPreviewHeader} from './CloudPreviewHeader'
 import type {PdfPreviewMetadata} from '../research/preview/PdfViewer'
 import nutstoreLogo from '../assets/nutstore.png'
 import pdfTypeIcon from '../assets/file-icons/pdf.svg'
@@ -251,7 +252,7 @@ export function NutstorePage({onNav,onOpenPaper}:Props){
        {label:'PDF 作者',value:pdfMetadata[inspectedKey]?.authors},
        {label:'页数',value:pdfMetadata[inspectedKey]?.pages},
      ]:[]
- const renderPreview=(preview:Preview)=><>   <div className="nutstore-preview-body">{preview.error&&!preview.blob?<div className="nutstore-empty"><p>{preview.error}</p><button className="btn ghost" onClick={()=>void openPreview(preview.item)}>重试</button></div>:preview.blob?isPdf(preview.item)?urlState?.blob===preview.blob&&<Suspense fallback={<div className="nutstore-empty">正在渲染 PDF…</div>}><PdfViewer key={urlState.url} url={urlState.url} title={titleOf(preview.item)} onMetadata={metadata=>{if(alive.current&&previewToken.current===preview.token)setPdfMetadata(old=>({...old,[savedKey(preview.item)]:metadata}))}}/></Suspense>:<div className="nutstore-markdown"><Suspense fallback={<p>正在渲染…</p>}><Markdown text={markdownState?.blob===preview.blob?markdownState.text:""} localDocument/></Suspense>{preview.blob.size>1024*1024&&<p>预览已截取前 1 MB，保存后可阅读全文。</p>}</div>:<div className="nutstore-empty"><CloudDownload size={32}/><h3>正在读取云端文献</h3><progress max={100} value={preview.progress}/><span>{preview.progress}%</span></div>}</div>
+ const renderPreview=(preview:Preview)=><>   <div className="nutstore-preview-body">{preview.error&&!preview.blob?<div className="nutstore-empty"><p>{preview.error}</p><button className="btn ghost" onClick={()=>void openPreview(preview.item)}>重试</button></div>:preview.blob?isPdf(preview.item)?urlState?.blob===preview.blob&&<Suspense fallback={<div className="nutstore-empty">正在渲染 PDF…</div>}><PdfViewer key={urlState.url} url={urlState.url} title={titleOf(preview.item)} compact={sidePreview} onMetadata={metadata=>{if(alive.current&&previewToken.current===preview.token)setPdfMetadata(old=>({...old,[savedKey(preview.item)]:metadata}))}}/></Suspense>:<div className="nutstore-markdown"><Suspense fallback={<p>正在渲染…</p>}><Markdown text={markdownState?.blob===preview.blob?markdownState.text:""} localDocument/></Suspense>{preview.blob.size>1024*1024&&<p>预览已截取前 1 MB，保存后可阅读全文。</p>}</div>:<div className="nutstore-empty"><CloudDownload size={32}/><h3>正在读取云端文献</h3><progress max={100} value={preview.progress}/><span>{preview.progress}%</span></div>}</div>
    {preview.error&&preview.blob&&<div className="nutstore-preview-error" role="alert">{preview.error}</div>}</>
  const selectPreviewTab=()=>{
   setInspectorTab('preview')
@@ -260,7 +261,7 @@ export function NutstorePage({onNav,onOpenPaper}:Props){
  return <div className="library workspace-glass workspace-nutstore" data-mobile-list={mobile?mobileView:undefined}>
   <Sidebar active="nutstore" settingsOpen={settings} onNav={key=>{setSettings(false);if(key!=='nutstore')onNav(key)}} onSettings={()=>setSettings(true)}/>
   <main className="library-main nutstore-main">
-   <div className="cloud-library-with-inspector"><div className="cloud-library-main">
+   <div className="cloud-library-with-inspector cloud-dense-layout"><div className="cloud-library-main">
    <header className="library-head nutstore-page-head"><div><h1>坚果云</h1><p>{connected?'已连接 · 按需下载':'个人云文献库'}</p></div>{connected&&<button className="btn primary nutstore-upload-btn" disabled={!!batch} onClick={openUpload}><CloudUpload size={17}/><span>{mobile?'上传':'上传文献'}</span></button>}</header>
    {!connectedReady?<div className="nutstore-empty">正在读取连接…</div>:!connected?<div className="nutstore-empty"><img src={nutstoreLogo} alt="" width={32} height={32}/><h3>坚果云未连接</h3><button className="btn primary" onClick={()=>setSettings(true)}>前往设置</button></div>:<>
     <div className="nutstore-toolbar"><div className="nutstore-tabs" aria-label="云端目录"><button data-active={tab==='files'} onClick={()=>chooseTab('files')}>我的网盘</button><button data-active={tab==='vault'} onClick={()=>chooseTab('vault')}>已上传文献</button></div>{mobile&&<button className="nutstore-icon-button nutstore-mobile-view-toggle" aria-label={mobileView==='list'?'切换网格':'切换列表'} title={mobileView==='list'?'切换网格':'切换列表'} onClick={toggleMobileView}>{mobileView==='list'?<LayoutGrid size={18}/>:<List size={19}/>}</button>}<button className="nutstore-icon-button" aria-label="刷新" title="刷新" onClick={()=>{setEpoch(x=>x+1);void tick()}}><RefreshCw size={17}/></button></div>
@@ -285,7 +286,7 @@ export function NutstorePage({onNav,onOpenPaper}:Props){
           {selecting&&(folderItem?<i className="nutstore-dense-check-spacer"/>:<input type="checkbox" aria-label={'选择 '+titleOf(item)} disabled={!isReadable(item)} checked={selected.has(key)} onChange={()=>setSelected(v=>toggle(v,key))}/>)}
           <button className="nutstore-file-open" disabled={selecting&&!folderItem&&!isReadable(item)} onClick={activate} title={titleOf(item)}><span className={'nutstore-file-icon'+(folderItem?' folder':'')}>{folderItem?<Folder size={19}/>:<img className="nutstore-filetype" src={mobileTypeIcon(item)} alt=""/>}</span><b className="nutstore-dense-title">{titleOf(item)}</b></button>
          </div>
-         <span className="cloud-dense-status" data-local={downloaded}>{fileStatus}</span>
+         <span className="cloud-dense-status" data-saved={downloaded}>{fileStatus}</span>
          <span className="cloud-dense-date" title={dateText(date)}>{compactDate(date)}</span>
          <span className="cloud-dense-kind" title={folderItem?'文件夹':typeText(item)}>{folderItem?'文件夹':typeText(item)}</span>
          <span className="cloud-dense-size">{folderItem?'':row.size>0?(row.size<1024?row.size+' B':sizeText(row.size)):'—'}</span>
@@ -314,11 +315,10 @@ export function NutstorePage({onNav,onOpenPaper}:Props){
      primaryDisabled={(!inspectedSaved&&!isReadable(inspectorItem))||!!batch||checkingKey===inspectedKey}
      previewLabel={isPdf(inspectorItem)?'预览 PDF':'预览文件'} onPreview={()=>void openPreview(inspectorItem)}
      previewDisabled={!isReadable(inspectorItem)||!!batch} onClose={closeInspector}/>}
-   {inspectorItem&&sidePreview&&connected&&<aside className="nutstore-side-preview nutstore-preview" role="complementary" aria-label="云端文献预览">
-    <header className="nutstore-side-header"><span className="cloud-inspector-source"><img src={nutstoreLogo} alt=""/>坚果云</span><div className="nutstore-side-tabs" role="tablist" aria-label="文献视图"><button role="tab" aria-selected={inspectorTab==='preview'} disabled={!isReadable(inspectorItem)} onClick={selectPreviewTab}>预览</button><button role="tab" aria-selected={inspectorTab==='info'} onClick={()=>setInspectorTab('info')}>信息</button></div><button className="nutstore-icon-button" aria-label="关闭文献详情" onClick={closeInspector}><X size={19}/></button></header>
-    <div className="nutstore-side-title" title={titleOf(inspectorItem)}>{titleOf(inspectorItem)}</div>
+   {inspectorItem&&sidePreview&&connected&&<aside className="nutstore-side-preview nutstore-preview cloud-compact-preview" role="complementary" aria-label="云端文献预览">
+    <CloudPreviewHeader tab={inspectorTab} onTab={tab=>tab==='preview'?selectPreviewTab():setInspectorTab('info')} tabsClass="nutstore-side-tabs" title={titleOf(inspectorItem)} onClose={closeInspector} closeLabel="关闭文献详情" saved={!!inspectedSaved} saving={preview?.saving} previewDisabled={!isReadable(inspectorItem)} saveDisabled={(!inspectedSaved&&!isReadable(inspectorItem))||!!batch||checkingKey===inspectedKey||!!(preview&&!preview.blob&&!preview.error)} onSave={()=>inspectedSaved?onOpenPaper(inspectedSaved):preview?.blob?void savePreview():void saveItems([inspectorItem])}/>
     {inspectorTab==='preview'?preview&&itemKey(preview.item)===itemKey(inspectorItem)?renderPreview(preview):<div className="nutstore-empty">正在准备预览…</div>:<div className="cloud-inspector-scroll nutstore-side-info"><dl className="cloud-inspector-fields">{inspectorFields.filter(f=>f.value!=null&&String(f.value).trim()!=='').map((field,i)=><div key={field.label+i}><dt>{field.label}</dt><dd>{field.value}</dd></div>)}</dl></div>}
-    <footer className="cloud-inspector-actions nutstore-side-actions"><button className="btn primary" disabled={(!inspectedSaved&&!isReadable(inspectorItem))||!!batch||!!preview?.saving||checkingKey===inspectedKey||!!(preview&&!preview.blob&&!preview.error)} onClick={()=>inspectedSaved?onOpenPaper(inspectedSaved):preview?.blob?void savePreview():void saveItems([inspectorItem])}>{inspectedSaved?<Check size={16}/>:<CloudDownload size={16}/>} {inspectedSaved?'打开本机':'保存到文献库'}</button></footer>
+
    </aside>}
    </div>
   </main>

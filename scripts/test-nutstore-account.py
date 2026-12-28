@@ -253,7 +253,7 @@ def select_inspector(browser,title,mobile=False,expected_meta=False):
   fetched=[json.loads(line)['path'] for line in logfile.read_text('utf8').splitlines() if json.loads(line)['method']=='GET'][before:]
   assert fetched and all(title in path for path in fetched),'only selected document should be fetched, potentially in multiple bounded ranges'
   assert browser.js("document.querySelector('.nutstore-side-preview').getBoundingClientRect().left>=document.querySelector('.cloud-library-main').getBoundingClientRect().right")
-  assert browser.js("document.documentElement.scrollWidth<=innerWidth && document.querySelector('.nutstore-side-preview').scrollWidth<=document.querySelector('.nutstore-side-preview').clientWidth+1 && document.querySelector('.nutstore-side-preview').getBoundingClientRect().bottom<=innerHeight+1 && document.querySelector('.nutstore-side-actions .btn').getBoundingClientRect().bottom<=innerHeight+1")
+  assert browser.js("document.documentElement.scrollWidth<=innerWidth && document.querySelector('.nutstore-side-preview').scrollWidth<=document.querySelector('.nutstore-side-preview').clientWidth+1 && document.querySelector('.nutstore-side-preview').getBoundingClientRect().bottom<=innerHeight+1 && document.querySelector('.cloud-compact-save').getBoundingClientRect().bottom<=innerHeight+1")
   return before
  wait(lambda:browser.js("!!document.querySelector('.cloud-document-inspector')"),30,'details panel')
  wait(lambda:browser.js("document.querySelector('.cloud-inspector-source img')?.naturalWidth===32"),20,'official favicon')
@@ -281,7 +281,7 @@ def back_to_details(browser,title):
   wait(lambda:browser.js("!!document.querySelector('.cloud-document-inspector')"),30,'return to details')
  wait(lambda:browser.js("document.querySelector('.cloud-inspector-fields').innerText.includes("+json.dumps(title)+") && document.querySelector('.cloud-inspector-fields').innerText.includes('Fixture Author') && document.querySelector('.cloud-inspector-fields').innerText.includes('PDF 标题')"),30,'real PDF Title/Author metadata')
 
-def close_inspector(browser):browser.click('.nutstore-side-header>button' if browser.js("!!document.querySelector('.nutstore-side-preview')") else '.cloud-inspector-header button')
+def close_inspector(browser):browser.click('.cloud-compact-close' if browser.js("!!document.querySelector('.nutstore-side-preview')") else '.cloud-inspector-header button')
 
 a=b=None
 try:
@@ -343,7 +343,7 @@ try:
  wait(lambda:a.js("document.querySelector('.nutstore-side-preview .pdf-preview-scroll').scrollTop>0 && !!document.querySelector('.nutstore-side-preview [data-preview-page=\"1\"] canvas')"),50,'continuous second-page preview inside independently scrolling right panel')
  a.shot('desktop-inline-preview-page2.png')
 
- back_to_details(a,'Cloud Browse Fixture');a.shot('desktop-details.png');gets=get_count();a.click('.cloud-inspector-actions .btn.primary');wait(lambda:len(store.list())==before+1,45,'explicit desktop save');wait(lambda:a.js("document.querySelector('.cloud-inspector-actions .btn.primary').textContent.includes('打开本机')"),30);assert get_count()==gets,'reuse already previewed exact blob';close_inspector(a)
+ back_to_details(a,'Cloud Browse Fixture');a.shot('desktop-details.png');gets=get_count();a.click('.cloud-compact-save');wait(lambda:len(store.list())==before+1,45,'explicit desktop save');wait(lambda:a.js("document.querySelector('.cloud-compact-save').textContent.includes('打开本机')"),30);assert get_count()==gets,'reuse already previewed exact blob';close_inspector(a)
  assert not account_folder.exists(),'save must not auto upload'
  if '--desktop-preview-only' in sys.argv:
   print('PASS desktop colored types, Markdown/PDF side preview, metadata tabs, explicit save and no automatic upload',flush=True);raise SystemExit(0)

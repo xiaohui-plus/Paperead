@@ -100,13 +100,14 @@
  .workspace-zotero .zotero-icon,.workspace-zotero .zotero-view-toggle button{min-height:26px;padding:3px 5px}
  .workspace-zotero .cloud-dense-count{font-size:11px;margin:2px 3px}
  .workspace-zotero .cloud-dense-table .zotero-paper-info .zotero-paper-wide-meta{display:none}
- .workspace-zotero .cloud-dense-table .zotero-paper-info{display:block}
+ .workspace-zotero .cloud-dense-table .zotero-paper-info{display:block;min-width:0}
+ .workspace-zotero .cloud-dense-table .zotero-paper-info b{display:block;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
  .workspace-zotero .cloud-dense-table .zotero-paper-open{gap:6px;display:flex;align-items:center}
  .workspace-zotero .cloud-dense-table .zotero-paper-icon{width:18px;height:20px}
  .workspace-zotero .cloud-dense-table .zotero-paper-icon .zotero-mobile-file-type{width:18px;height:20px}
  .workspace-zotero .cloud-dense-table .zotero-folder{width:100%;background:transparent;color:inherit}
  .workspace-zotero .cloud-dense-table .zotero-folder span{display:block}
- .workspace-zotero .cloud-dense-table .zotero-folder .cloud-dense-name{display:flex}
+ .workspace-zotero .cloud-dense-table .zotero-folder .cloud-dense-name{display:flex;flex-direction:row;justify-content:flex-start;align-items:center;gap:6px}
  .workspace-zotero .cloud-dense-table .zotero-folder .cloud-dense-name svg{fill:#d6e8fa;stroke:#5287b5}
  .workspace-zotero .cloud-dense-table .zotero-folder>.cloud-dense-action{fill:none}
  .workspace-zotero .zotero-desktop-preview-rail.cloud-compact-preview .cloud-inspector-fields>div{padding:4px 0;font-size:11px}

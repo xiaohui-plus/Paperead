@@ -28,7 +28,7 @@ export function ZoteroCloudPage({onNav,onOpenPaper}:Props){
  const [items,setItems]=useState<CloudZoteroItem[]>([]),[total,setTotal]=useState(0),[next,setNext]=useState(0),[hasMore,setHasMore]=useState(false)
  const [query,setQuery]=useState(''),[debounced,setDebounced]=useState(''),[view,setView]=useState<'list'|'grid'>(()=>localStorage.getItem('paperead.zotero.view')==='grid'?'grid':'list')
  const [loading,setLoading]=useState(false),[moreLoading,setMoreLoading]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState(''),[refresh,setRefresh]=useState(0)
- const [selecting,setSelecting]=useState(false),[selected,setSelected]=useState<Set<string>>(new Set()),[saved,setSaved]=useState<Record<string,string>>({})
+ const [selecting,setSelecting]=useState(false),[selected,setSelected]=useState<Set<string>>(new Set()),[saved,setSaved]=useState<Record<string,string>>({}),[knownPdf,setKnownPdf]=useState<Record<string,boolean>>({})
  const [detailItem,setDetailItem]=useState<CloudZoteroItem|null>(null),[detail,setDetail]=useState<CloudZoteroDetails|null>(null),[detailLoading,setDetailLoading]=useState(false),[detailError,setDetailError]=useState('')
  const [preview,setPreview]=useState<Preview|null>(null),[url,setUrl]=useState(''),[settings,setSettings]=useState(false)
  const [wide,setWide]=useState(()=>window.matchMedia('(min-width:820px)').matches),[detailTab,setDetailTab]=useState<'preview'|'info'>('preview')
@@ -38,7 +38,7 @@ export function ZoteroCloudPage({onNav,onOpenPaper}:Props){
  const scope=status.userId+':'+status.libraryType+':'+status.groupId
  useEffect(()=>{alive.current=true;return()=>{alive.current=false;previewToken.current++;loadToken.current++}},[])
  useEffect(()=>{const t=window.setTimeout(()=>setDebounced(query.trim()),250);return()=>window.clearTimeout(t)},[query])
- useEffect(()=>{setFolder('');setItems([]);setCollections([]);setSaved({});setSelected(new Set());detailToken.current++;setDetailItem(null);setDetail(null);setPreview(null);setUploadOpen(false);previewToken.current++;setQuery('')},[scope,status.configured])
+ useEffect(()=>{setFolder('');setItems([]);setCollections([]);setSaved({});setKnownPdf({});setSelected(new Set());detailToken.current++;setDetailItem(null);setDetail(null);setPreview(null);setUploadOpen(false);previewToken.current++;setQuery('')},[scope,status.configured])
  useEffect(()=>{if(!status.verified)return;let live=true;void zoteroCloudCollections().then(v=>{if(live)setCollections(v)}).catch(e=>{if(live)setError(err(e))});return()=>{live=false}},[scope,status.verified,refresh])
  const load=async(append=false)=>{
   if(!status.verified)return
@@ -62,7 +62,7 @@ export function ZoteroCloudPage({onNav,onOpenPaper}:Props){
  const localId=(i:CloudZoteroItem)=>saved[i.key]||i.local_id
  const showDetail=async(i:CloudZoteroItem)=>{
   const token=++detailToken.current;previewToken.current++;setPreview(null);setDetailTab('preview');setDetailItem(i);setDetail(null);setDetailLoading(true);setDetailError('')
-  try{const value=await zoteroCloudDetails(i);if(alive.current&&token===detailToken.current){setDetail(value);if(wide&&value.preview_key)void openPreview(i,true,true)}}
+  try{const value=await zoteroCloudDetails(i);if(alive.current&&token===detailToken.current){setDetail(value);setKnownPdf(old=>({...old,[i.key]:!!value.preview_key}));if(wide&&value.preview_key)void openPreview(i,true,true)}}
   catch(e){if(alive.current&&token===detailToken.current)setDetailError(err(e))}
   finally{if(alive.current&&token===detailToken.current)setDetailLoading(false)}
  }
@@ -93,7 +93,8 @@ export function ZoteroCloudPage({onNav,onOpenPaper}:Props){
    setNotice('已上传 '+successes+' 篇'+(errors.length?'；失败 '+errors.length+' 篇：'+errors[0]:''));setUploadOpen(false);setUploads(new Set());setRefresh(v=>v+1)
   }finally{operation.current=false;setBatch('')}
  }
- const attachmentState=(i:CloudZoteroItem)=>localId(i)||i.imported?'已保存':i.pdf?'云端 PDF':i.attachment_unknown?'附件待检查':'无云端 PDF'
+ const hasCloudPdf=(i:CloudZoteroItem)=>!!i.pdf||knownPdf[i.key]===true
+ const attachmentState=(i:CloudZoteroItem)=>localId(i)||i.imported?'已保存':hasCloudPdf(i)?'云端 PDF':knownPdf[i.key]===false?'无云端 PDF':i.attachment_unknown?'附件待检查':'无云端 PDF'
  const dense=wide&&view==='list'
  const selectedItems=items.filter(i=>selected.has(i.key)&&readable(i)&&!localId(i)&&!i.imported)
  const localRows=locals.filter(p=>!p.uploaded&&p.title.toLowerCase().includes(uploadQuery.trim().toLowerCase()))
@@ -136,12 +137,12 @@ export function ZoteroCloudPage({onNav,onOpenPaper}:Props){
    {loading?<div className="zotero-empty">正在读取 Zotero 文献…</div>:<><div className={"zotero-result-heading"+(dense?" cloud-dense-count":"")}>{total} 篇文献</div><div className={'zotero-paper-list '+view+(dense?' cloud-dense-table':'')} data-selecting={selecting}>
     {dense&&<div className="cloud-dense-header">{selecting&&<span/>}<span className="cloud-dense-name">名称</span><span className="cloud-dense-status">状态</span><span className="cloud-dense-date">日期</span><span className="cloud-dense-kind">类型</span><span className="cloud-dense-size">作者</span><span/></div>}
     {dense&&!debounced&&children.map(c=><button key={c.key} className="zotero-folder cloud-dense-row" type="button" onClick={()=>goto(c.key)} title={c.name}>{selecting&&<span/>}<span className="cloud-dense-name"><Folder size={18}/><b>{c.name}</b></span><span className="cloud-dense-status">{c.items} 项</span><span className="cloud-dense-date"/><span className="cloud-dense-kind">文件夹</span><span className="cloud-dense-size"/><ChevronRight className="cloud-dense-action" size={15}/></button>)}
-    {items.map(i=><article key={i.key} className={'zotero-paper'+(dense?' cloud-dense-row':'')} data-selected={selected.has(i.key)} data-focused={detailItem?.key===i.key}>
+    {items.map(i=><article key={i.key} className={'zotero-paper'+(dense?' cloud-dense-row':'')} data-selected={selected.has(i.key)} data-focused={detailItem?.key===i.key} onClick={dense?event=>{if(!(event.target as HTMLElement).closest("button,input")){if(selecting){if(readable(i)&&!i.imported&&!localId(i))setSelected(v=>toggle(v,i.key))}else void showDetail(i)}}:undefined}>
       {selecting&&<input type="checkbox" aria-label={'选择 '+i.title} checked={selected.has(i.key)} disabled={!readable(i)||i.imported||!!localId(i)} onChange={()=>setSelected(v=>toggle(v,i.key))}/>}
-      <button className={'zotero-paper-open'+(dense?' cloud-dense-name':'')} onClick={()=>selecting?(readable(i)&&!i.imported&&!localId(i)?setSelected(v=>toggle(v,i.key)):undefined):void showDetail(i)} title={i.title}><div className="zotero-paper-icon"><img className="zotero-mobile-file-type" src={i.pdf||localId(i)||i.imported?pdfFileIcon:recordFileIcon} alt=""/></div><div className="zotero-paper-info"><b>{i.title}</b><small className="zotero-paper-wide-meta">{[i.authors,i.year,i.publication].filter(Boolean).join(' · ')||'Zotero 文献'}</small><small className="zotero-paper-wide-meta">{localId(i)||i.imported?'已保存到文献库':i.pdf?'PDF 可下载':i.attachment_unknown?'打开检查附件':'无云端 PDF'}</small><small className="zotero-paper-mobile-meta"><span>{i.authors||i.year||i.publication||"Zotero 文献"}</span><span className="zotero-mobile-status">{attachmentState(i)}</span></small></div></button>
-      {dense&&<><span className="cloud-dense-status" data-saved={!!(localId(i)||i.imported)} title={attachmentState(i)}>{attachmentState(i)}</span><span className="cloud-dense-date" title={i.date_added}>{i.year||i.date_added?.slice(0,10)||"—"}</span><span className="cloud-dense-kind" title={itemTypeName(i.item_type)}>{i.pdf||localId(i)||i.imported?"PDF":itemTypeName(i.item_type)||"条目"}</span><span className="cloud-dense-size" title={i.authors}>{i.authors||"—"}</span></>}
+      <button className={'zotero-paper-open'+(dense?' cloud-dense-name':'')} onClick={()=>selecting?(readable(i)&&!i.imported&&!localId(i)?setSelected(v=>toggle(v,i.key)):undefined):void showDetail(i)} title={i.title}><div className="zotero-paper-icon"><img className="zotero-mobile-file-type" src={hasCloudPdf(i)||localId(i)||i.imported?pdfFileIcon:recordFileIcon} alt=""/></div><div className="zotero-paper-info"><b>{i.title}</b><small className="zotero-paper-wide-meta">{[i.authors,i.year,i.publication].filter(Boolean).join(' · ')||'Zotero 文献'}</small><small className="zotero-paper-wide-meta">{localId(i)||i.imported?'已保存到文献库':hasCloudPdf(i)?'PDF 可下载':knownPdf[i.key]===false?'无云端 PDF':i.attachment_unknown?'打开检查附件':'无云端 PDF'}</small><small className="zotero-paper-mobile-meta"><span>{i.authors||i.year||i.publication||"Zotero 文献"}</span><span className="zotero-mobile-status">{attachmentState(i)}</span></small></div></button>
+      {dense&&<><span className="cloud-dense-status" data-saved={!!(localId(i)||i.imported)} title={attachmentState(i)}>{attachmentState(i)}</span><span className="cloud-dense-date" title={i.date_added}>{i.year||i.date_added?.slice(0,10)||"—"}</span><span className="cloud-dense-kind" title={itemTypeName(i.item_type)}>{hasCloudPdf(i)||localId(i)||i.imported?"PDF":itemTypeName(i.item_type)||"条目"}</span><span className="cloud-dense-size" title={i.authors}>{i.authors||"—"}</span></>}
       {selecting&&dense&&<span className="cloud-dense-action"/>}
-      {!selecting&&<button className={'zotero-icon zotero-download'+(dense?' cloud-dense-action':'')} aria-label={(localId(i)?'打开 ':i.pdf?'下载 ':'详情 ')+i.title} title={localId(i)?'打开本地':i.pdf?'下载到文献库':'查看文献详情'} disabled={!!batch} onClick={()=>localId(i)?onOpenPaper(localId(i)!):i.pdf&&!i.imported?void download([i]):void showDetail(i)}>{localId(i)?<Check size={17}/>:i.pdf&&!i.imported?<CloudDownload size={18}/>:<ChevronRight size={19}/>}</button>}
+      {!selecting&&<button className={'zotero-icon zotero-download'+(dense?' cloud-dense-action':'')} aria-label={(localId(i)?'打开 ':hasCloudPdf(i)?'下载 ':'详情 ')+i.title} title={localId(i)?'打开本地':hasCloudPdf(i)?'下载到文献库':'查看文献详情'} disabled={!!batch} onClick={()=>localId(i)?onOpenPaper(localId(i)!):hasCloudPdf(i)&&!i.imported?void download([i]):void showDetail(i)}>{localId(i)?<Check size={17}/>:hasCloudPdf(i)&&!i.imported?<CloudDownload size={18}/>:<ChevronRight size={19}/>}</button>}
     </article>)}
    </div>{!items.length&&(!children.length||!!debounced)&&<div className="zotero-empty"><img src={zoteroLogo} alt=""/><p>{debounced?'没有匹配的文献':'当前目录暂无文献'}</p></div>}{hasMore&&<button className="btn ghost zotero-more" disabled={moreLoading} onClick={()=>void load(true)}>{moreLoading?'加载中…':'加载更多'}</button>}</>}
    </div>
