@@ -306,6 +306,7 @@ async function applyPending(s:State){
   try{if(await applyRecord(s,op)){applied.add(op.id);modified=true}}catch{/* retry only the failed local materialization */}
  }
  if(modified)changed()
+ return modified
 }
 async function receive(s:State,wire:WireEvent,route:Route){
  let op:SyncOp
@@ -670,12 +671,23 @@ export function tick():Promise<void>{
   try{
    const {group,device}=s.credentials
    const background=await drainNativeSyncBackground(group,device)
+   if(s.paused)return
+   // Snapshot local mutations before merging any queued remote change, even offline.
+   for(const [key,op] of Object.entries(s.records))if((op.kind==='request'||op.kind==='rtc')&&(op.value as RequestValue)?.expires<Date.now()){delete s.records[key];delete s.outbox[op.id]}
+   if(background.events.length||Date.now()-lastScan>3500){lastScan=Date.now();await scan(s);await persist()}
+   if(s.paused)return
    if(background.events.length||background.accepted.length){
     for(const wire of background.events)await receive(s,wire,'cloud')
     for(const id of background.accepted){const item=s.outbox[id];if(item){item.sent.cloud=true;if(!local()||item.sent.lan)delete s.outbox[id]}}
     await persist()
     await confirmNativeSyncBackground(group,device,background.events.map(wire=>wire.id),background.accepted)
    }
+   // Native receipts and previously persisted records must materialize without a network.
+   // Persist local identity mappings before probing any LAN/cloud endpoint.
+   if(s.paused)return
+   if(await applyPending(s))await persist()
+   publishCatalog(s)
+   if(s.paused)return
    if(local()&&Date.now()-lastLan>15000){lastLan=Date.now();await refreshLan(s)}
    const clients:Partial<Record<Route,RelayClient>>={}
    const connectionErrors:unknown[]=[]
@@ -690,10 +702,6 @@ export function tick():Promise<void>{
     if(!clients.lan){const cloud=await clientFor(s,'cloud');if(cloud)clients.cloud=cloud}
    }
    const route:Route|null=clients.lan?'lan':clients.cloud?'cloud':null
-   // Snapshot local mutations BEFORE applying received changes, preventing remote edits
-   // from erasing local unsent edits. No upload occurs without explicit pairing.
-   for(const [key,op] of Object.entries(s.records))if((op.kind==='request'||op.kind==='rtc')&&(op.value as RequestValue)?.expires<Date.now()){delete s.records[key];delete s.outbox[op.id]}
-   if(Date.now()-lastScan>3500){lastScan=Date.now();await scan(s);await persist()}
    scheduleVault(s)
    if(!route){
     pruneDirect(s)
