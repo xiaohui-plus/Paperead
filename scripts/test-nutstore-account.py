@@ -331,7 +331,8 @@ try:
  a.shot('desktop-colored-folder.png')
  a.click('.nutstore-dense-row[data-folder=true]');wait(lambda:a.js("document.querySelector('.nutstore-file-list')?.innerText.includes('\u4e91\u7aef\u539f\u6587.pdf')"),30,'folder list')
  wait(lambda:a.js("[...document.querySelectorAll('.nutstore-filetype')].length>=2 && [...document.querySelectorAll('.nutstore-filetype')].every(i=>i.complete&&i.naturalWidth>0)"),20,'desktop file type icons')
- assert a.js("[...document.querySelectorAll('.nutstore-filetype')].some(i=>i.src.includes('pdf.svg')) && [...document.querySelectorAll('.nutstore-filetype')].some(i=>i.src.includes('markdown.svg'))")
+ # Vite inlines small SVG assets in production, so validate the original distinctive vector colours as well as dev URLs.
+ assert a.js("(()=>{const icons=[...document.querySelectorAll('.nutstore-filetype')];const check=(i,name,colour)=>i.src.includes(name+'.svg')||decodeURIComponent(i.src).toLowerCase().includes(colour);return icons.some(i=>check(i,'pdf','#ef5350'))&&icons.some(i=>check(i,'markdown','#42a5f5'))})()")
  assert a.js("(()=>{const t=document.querySelector('.cloud-dense-table'),h=t.querySelector('.cloud-dense-header'),rows=[...t.querySelectorAll('.cloud-dense-row')];return rows.length>=2&&h.innerText.includes('修改日期')&&h.innerText.includes('类型')&&h.innerText.includes('大小')&&rows.every(r=>{const b=r.querySelector('.nutstore-dense-title');return parseFloat(getComputedStyle(r).height)>=28&&parseFloat(getComputedStyle(r).height)<=34&&getComputedStyle(b).whiteSpace==='nowrap'&&b.getBoundingClientRect().width>0})&&t.scrollWidth<=t.clientWidth+1&&document.documentElement.scrollWidth<=innerWidth})()"),'dense single-line desktop rows and independent columns'
  a.shot('desktop-colored-types.png')
 
