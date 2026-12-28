@@ -28,6 +28,8 @@ export interface UpdateInfo {
   fallback_urls?: string[]
   sha256?: string
   size?: number
+  availability?: 'available' | 'up-to-date' | 'unavailable'
+  unavailable_reason?: string
 }
 
 /** Android 正式官网稳定清单优先，仅缺失/网络不可达时由原生层回退可信旧源。 */
@@ -59,11 +61,17 @@ export interface UpdateProgress {
     | 'launching'
     | 'up-to-date'
     | 'failed'
+    | 'idle' | 'cancelling' | 'cancelled' | 'permission-required' | 'installer-opened' | 'unavailable'
   version?: string
   downloaded?: number
   total?: number
   percent?: number
   message?: string
+  attempt?: number
+  active?: boolean
+  error_code?: string
+  retryable?: boolean
+  permission_granted?: boolean
   /**
    * 事件来源：manual（设置页主动更新）、menu（帮助菜单）、background（后台预下载）。
    * 设置页只消费 manual，避免后台下载的进度把正在显示的进度条拉回去。
@@ -103,6 +111,9 @@ export function loadUpdateCache(): UpdateCache | null {
   try {
     const raw = JSON.parse(localStorage.getItem(CACHE_KEY) || 'null')
     if (!raw || !raw.checkedAt || !raw.data) return null
+    // Discard cached pre-safety-gate APK manifests (including the withdrawn .50).
+    if (isAndroidApp() && (!raw.data.availability ||
+        raw.data.has_update && (!isNewerVersion(raw.data.latest,'0.2.50') || !/^[a-f0-9]{64}$/i.test(raw.data.sha256||'')))) return null
     return { checkedAt: normalizeCheckedAt(raw.checkedAt), data: raw.data as UpdateInfo }
   } catch {
     return null
@@ -117,7 +128,7 @@ export function loadUpdateCache(): UpdateCache | null {
  */
 export async function getCurrentVersion(): Promise<string> {
   const invoke = tauriInvoke()
-  if (invoke && isDesktopApp()) {
+  if (invoke && (isDesktopApp() || isAndroidApp())) {
     try {
       const version = await invoke('plugin:app|version')
       if (version) return String(version)
@@ -125,6 +136,7 @@ export async function getCurrentVersion(): Promise<string> {
       /* 回退到后端版本 */
     }
   }
+  if (isAndroidApp()) return BUNDLED_VERSION // never use the paired PC version
   try {
     const res = await fetch('/api/health', {
       signal: AbortSignal.timeout(1500),
@@ -137,7 +149,16 @@ export async function getCurrentVersion(): Promise<string> {
   return BUNDLED_VERSION
 }
 
-interface AndroidUpdatePayload {
+export class UpdateActionError extends Error {
+  constructor(public code:string,message:string,public retryable=true) {super(message);this.name='UpdateActionError'}
+}
+interface NativeUpdateResult {status?:string;error_code?:string;error?:string;retryable?:boolean;version?:string}
+function assertNativeSuccess(raw:NativeUpdateResult|undefined) {
+ if(raw?.status==='error')throw new UpdateActionError(raw.error_code||'update_failed',raw.error||'更新未完成，请重试。',raw.retryable!==false)
+}
+interface AndroidUpdatePayload extends NativeUpdateResult {
+  availability?: UpdateInfo['availability']
+  unavailable_reason?: string
   current?: string
   latest?: string
   has_update?: boolean
@@ -161,6 +182,11 @@ async function checkAndroidUpdate(): Promise<UpdateInfo> {
   const raw = ((await invoke('check_apk_update', {
     endpoints: ANDROID_UPDATE_ENDPOINTS,
   })) || {}) as AndroidUpdatePayload
+  assertNativeSuccess(raw)
+  if(raw.has_update && !isNewerVersion(String(raw.latest||''),'0.2.50'))return {
+   current:String(raw.current||BUNDLED_VERSION),latest:'',has_update:false,notes:'',pub_date:'',url:'',
+   release_url:ANDROID_RELEASE_PAGE,availability:'unavailable',unavailable_reason:'暂无可用安全更新，请等待正式版本。'
+  }
   return {
     current: String(raw.current || ''),
     latest: String(raw.latest || ''),
@@ -173,11 +199,13 @@ async function checkAndroidUpdate(): Promise<UpdateInfo> {
     fallback_urls: Array.isArray(raw.fallback_urls) ? raw.fallback_urls : [],
     sha256: String(raw.sha256 || ''),
     size: Number(raw.size) || 0,
+    availability: raw.availability,
+    unavailable_reason: raw.unavailable_reason,
   }
 }
 
 /** force=false 时后端可能直接返回当天缓存；force=true 会重新拉取更新清单。 */
-export async function checkUpdate(force = false): Promise<UpdateInfo> {
+async function performUpdateCheck(force = false): Promise<UpdateInfo> {
   let info: UpdateInfo
   if (isAndroidApp()) {
     // 安卓壳连的是电脑后端，桌面版的版本号不代表 APK 版本，必须走原生检查
@@ -209,8 +237,24 @@ export async function checkUpdate(force = false): Promise<UpdateInfo> {
   info = { ...info, has_update: info.has_update && isNewerVersion(info.latest, info.current) }
   const checkedAt = Number(info.checked_at) || Date.now()
   const cached: UpdateCache = { checkedAt, data: info }
-  localStorage.setItem(CACHE_KEY, JSON.stringify(cached))
+  try { localStorage.setItem(CACHE_KEY, JSON.stringify(cached)) } catch { /* optional cache */ }
   return { ...info, checked_at: checkedAt }
+}
+
+let checkTask: Promise<UpdateInfo> | null = null
+let latestCheckAttempt=0,latestCheckResult:UpdateInfo|null=null,latestCheckError:unknown=null
+/** Startup, Settings and manual refresh share one request. */
+export function checkUpdate(force=false):Promise<UpdateInfo> {
+ if(checkTask) return checkTask
+ if(!force&&Date.now()-latestCheckAttempt<60_000){
+  if(latestCheckResult)return Promise.resolve(latestCheckResult)
+  if(latestCheckError)return Promise.reject(latestCheckError)
+ }
+ latestCheckAttempt=Date.now();latestCheckResult=null;latestCheckError=null
+ const task=performUpdateCheck(force)
+ checkTask=task
+ void task.then(value=>{latestCheckResult=value;if(checkTask===task)checkTask=null},error=>{latestCheckError=error;if(checkTask===task)checkTask=null})
+ return task
 }
 
 export function updateIsStale(cache: UpdateCache | null = loadUpdateCache()): boolean {
@@ -218,8 +262,10 @@ export function updateIsStale(cache: UpdateCache | null = loadUpdateCache()): bo
 }
 
 /** 应用启动时调用：一天内只自动请求一次，失败静默。 */
+const AUTO_ATTEMPT_KEY='paperead.update.lastAutomaticAttempt'
 export async function autoCheckUpdate(): Promise<UpdateInfo | null> {
   if (!updateIsStale()) return null
+  try { const last=Number(localStorage.getItem(AUTO_ATTEMPT_KEY))||0;if(Date.now()-last<15*60*1000)return null;localStorage.setItem(AUTO_ATTEMPT_KEY,String(Date.now())) } catch { /* optional throttle */ }
   try {
     return await checkUpdate(false)
   } catch {
@@ -297,6 +343,74 @@ export async function watchUpdateProgress(
   }
 }
 
+let androidInstallTask:Promise<string>|null=null
+let androidProgress:UpdateProgress|null=null
+const androidListeners=new Set<(p:UpdateProgress)=>void>()
+function publishAndroidProgress(p:UpdateProgress) {
+ androidProgress=p
+ for(const listener of androidListeners) {try{listener(p)}catch{/* a closed dialog cannot break the download */}}
+}
+export function watchAndroidUpdateProgress(listener:(p:UpdateProgress)=>void):()=>void {
+ androidListeners.add(listener)
+ if(androidProgress)listener(androidProgress)
+ return ()=>androidListeners.delete(listener)
+}
+export async function getAndroidUpdateStatus():Promise<UpdateProgress|null>{
+ if(!isAndroidApp())return null
+ try{
+  const result=await tauriInvoke()?.('get_apk_update_status') as UpdateProgress|undefined
+  if(result?.stage){publishAndroidProgress(result);return result}
+ }catch{/* compatible with an older shell; UI still supports explicit retries */}
+ return null
+}
+export async function cancelApkUpdate(){
+ if(!isAndroidApp())return
+ const result=await tauriInvoke()?.('cancel_apk_update') as UpdateProgress|undefined
+ if(result?.stage)publishAndroidProgress(result)
+}
+export async function openApkInstallSettings(){
+ if(!isAndroidApp())return
+ const result=await tauriInvoke()?.('open_apk_install_settings') as NativeUpdateResult|undefined
+ assertNativeSuccess(result)
+}
+function installAndroid(info:UpdateInfo|undefined,onProgress?:(p:UpdateProgress)=>void):Promise<string>{
+ const unsubscribe=onProgress?watchAndroidUpdateProgress(onProgress):()=>{}
+ if(androidInstallTask){return androidInstallTask.finally(unsubscribe)}
+ const invoke=tauriInvoke()!
+ let running=true
+ const task=(async()=>{
+  if(!info?.url||!info.has_update||!isNewerVersion(info.latest,info.current)
+     ||!/^[a-f0-9]{64}$/i.test(info.sha256??'')||!Number.isSafeInteger(info.size)||Number(info.size)<=0)
+    throw new UpdateActionError('manifest_changed','更新清单无效，请重新检查更新。')
+  publishAndroidProgress({stage:'checking',version:info.latest,active:true,source:'manual',message:'正在确认最新安全版本…'})
+  // Poll actual native status; progress is bytes written, not estimated timers.
+  let pollPending=false
+  const poll=setInterval(async()=>{
+   if(pollPending||!running)return;pollPending=true
+   try {const result=await invoke('get_apk_update_status') as UpdateProgress|undefined;if(running&&result?.stage)publishAndroidProgress(result)}
+   catch {/* older shell/unavailable progress is not a download failure */}finally{pollPending=false}
+  },350)
+  try{
+   const result=await invoke('install_apk_update',{url:info.url,fallbackUrls:info.fallback_urls??[],sha256:info.sha256??'',version:info.latest,size:info.size??0}) as NativeUpdateResult|undefined
+   assertNativeSuccess(result)
+   running=false
+   const ready=result?.status==='ready'
+   publishAndroidProgress({stage:ready?'ready':'installer-opened',version:info.latest,active:false,source:'manual',
+    message:ready?'安装包已验证，返回应用后点击安装。':'请在系统安装页面确认安装。若取消，可返回重试。'})
+   return String(info.latest||'')
+  }catch(error){
+   running=false
+   const e=error instanceof UpdateActionError?error:new UpdateActionError('update_failed','更新未完成，请重试。')
+   const stage=e.code==='permission_required'?'permission-required':e.code==='cancelled'?'cancelled':e.code==='unavailable'?'unavailable':'failed'
+   publishAndroidProgress({stage,version:info.latest,active:false,source:'manual',message:e.message,error_code:e.code,retryable:e.retryable})
+   throw e
+  }finally{running=false;clearInterval(poll)}
+ })()
+ androidInstallTask=task
+ void task.then(()=>{if(androidInstallTask===task)androidInstallTask=null;unsubscribe()},()=>{if(androidInstallTask===task)androidInstallTask=null;unsubscribe()})
+ return task
+}
+
 /**
  * 桌面版交给 Tauri 更新器：重新检查、下载并启动安装程序；
  * Android 走原生插件：下载 APK 后调起系统安装器。
@@ -313,20 +427,7 @@ export async function installUpdateInApp(
   if (!invoke) {
     throw new Error('当前环境不支持自动安装，请下载安装包')
   }
-  if (isAndroidApp()) {
-    if (!info?.url || !info.has_update || !isNewerVersion(info.latest,info.current)
-        || !/^[a-f0-9]{64}$/i.test(info.sha256 ?? '') || !Number.isSafeInteger(info.size) || Number(info.size) <= 0) {
-      throw new Error('更新清单无效，请重新检查更新')
-    }
-    await invoke('install_apk_update', {
-      url: info.url,
-      fallbackUrls: info.fallback_urls ?? [],
-      sha256: info.sha256 ?? '',
-      version: info.latest,
-      size: info.size ?? 0,
-    })
-    return String(info.latest || '')
-  }
+  if (isAndroidApp()) return installAndroid(info,onProgress)
 
   let launched = false
   let launchedVersion = ''

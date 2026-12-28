@@ -18108,3 +18108,6 @@ button.reward-tile {
 /* File-type glyphs in desktop list view; grid retains the actual document cover. */
 html:not(.mobile-shell) .paper-card.is-list .paper-cover:has(.paper-file-type-icon){width:54px;height:62px;display:grid;place-items:center;background:transparent;border:0;box-shadow:none;padding:0}
 html:not(.mobile-shell) .paper-card.is-list .paper-file-type-icon{width:42px;height:50px;object-fit:contain;display:block}
+
+.update-notice{display:flex;align-items:center;gap:9px;flex-wrap:wrap;padding:10px 12px;margin:8px 0;background:var(--panel-bg,#eef3f9);border:1px solid var(--border,#dce5ef);border-radius:10px;font-size:12px;line-height:1.55;color:var(--muted,#637589)}
+.update-notice .btn,.update-install>.btn{margin-left:auto;font-size:12px;flex:none}

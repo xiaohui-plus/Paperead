@@ -16,6 +16,9 @@
     "allow-llm-cancel",
     "allow-check-apk-update",
     "allow-install-apk-update",
+    "allow-get-apk-update-status",
+    "allow-cancel-apk-update",
+    "allow-open-apk-install-settings",
     "allow-native-sync-background",
     "allow-nutstore-request",
     "allow-zotero-cloud-request"

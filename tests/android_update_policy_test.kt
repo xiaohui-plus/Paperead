@@ -18,5 +18,9 @@ fun main() {
     check(!p.artifactUrl("https://paperead.cn/updates/stable/artifacts/v0.2.51/$filename","0.2.52"))
     check(p.redirectUrl("https://gitee.com/deng_xiaohui/paperead/attach_files/123/download/$filename"))
     check(!p.redirectUrl("https://evil.test/$filename"))
+    check(p.mirrorAllowed(404,false) && !p.retryableTransport(404,false))
+    check(p.retryableTransport(null,true) && p.mirrorAllowed(502,false))
+    check(!p.mirrorAllowed(503,false) && !p.mirrorAllowed(403,false))
+    check(!p.mirrorAllowed(null,false) && !p.mirrorAllowed(200,false))
     println("Android updater trust policy PASS (stable / trusted sources / minimum version / SHA / size)")
 }

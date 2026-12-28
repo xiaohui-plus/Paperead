@@ -120,3 +120,33 @@ pub async fn install_apk_update(
         Err("当前平台不支持 APK 更新".to_string())
     }
 }
+
+// Status/cancel/permission operations are restricted to the Android updater plugin.
+// They never accept URLs, paths, or arbitrary plugin method names from the caller.
+#[cfg(target_os = "android")]
+async fn apk_operation(app: AppHandle<tauri::Wry>, method: &str) -> Result<serde_json::Value, String> {
+    let updater = app.state::<ApkUpdater<tauri::Wry>>().inner().clone();
+    updater.handle.run_mobile_plugin_async::<serde_json::Value>(method, serde_json::json!({}))
+        .await.map_err(|e| e.to_string())
+}
+#[tauri::command]
+pub async fn get_apk_update_status(app: AppHandle<tauri::Wry>) -> Result<serde_json::Value, String> {
+    #[cfg(target_os = "android")]
+    { apk_operation(app,"status").await }
+    #[cfg(not(target_os = "android"))]
+    { let _=app; Err("当前平台不支持 APK 更新".into()) }
+}
+#[tauri::command]
+pub async fn cancel_apk_update(app: AppHandle<tauri::Wry>) -> Result<serde_json::Value, String> {
+    #[cfg(target_os = "android")]
+    { apk_operation(app,"cancelUpdate").await }
+    #[cfg(not(target_os = "android"))]
+    { let _=app; Err("当前平台不支持 APK 更新".into()) }
+}
+#[tauri::command]
+pub async fn open_apk_install_settings(app: AppHandle<tauri::Wry>) -> Result<serde_json::Value, String> {
+    #[cfg(target_os = "android")]
+    { apk_operation(app,"openInstallSettings").await }
+    #[cfg(not(target_os = "android"))]
+    { let _=app; Err("当前平台不支持 APK 更新".into()) }
+}
