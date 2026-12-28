@@ -104,6 +104,8 @@ def test_explicit_local_http_flow(tmp_path):
     with TestClient(app) as client:
         assert client.get(base).status_code == 403
         assert client.get(base, headers=headers | {"Origin": "https://example.org"}).status_code == 403
+        assert client.get(base, headers=headers | {"Origin": "http://127.0.0.1:5173"}).status_code == 403
+        assert client.get(base, headers=headers | {"Origin": "http://testserver"}).status_code == 200
         assert client.get(base, headers=headers).json()["enabled"] is False
         assert client.post(base+"/bind", json={}, headers=headers).status_code == 400
         assert client.post(base+"/scan", json={"workspace_id": "a"*32, "cursor": 0, "paths": ["paper.md"]}, headers=headers).status_code == 409
