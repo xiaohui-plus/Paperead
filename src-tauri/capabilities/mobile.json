@@ -16,6 +16,7 @@
       "identifier": "opener:allow-open-url",
       "allow": [
         {"url": "https://www.zotero.org/settings/keys/new"},
+        {"url": "https://www.zotero.org/oauth/authorize[?]*"},
         {"url": "https://www.zotero.org/settings/keys"},
         {"url": "https://www.jianguoyun.com/d/login"},
         {"url": "https://help.jianguoyun.com/[?]p=2064"}

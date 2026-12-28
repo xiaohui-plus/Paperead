@@ -1,0 +1,23 @@
+[Unit]
+Description=Paperead mobile Zotero OAuth relay
+After=network-online.target
+Wants=network-online.target
+[Service]
+Type=simple
+DynamicUser=yes
+WorkingDirectory=/opt/paperead-zotero-oauth-v1
+EnvironmentFile=-/etc/paperead/zotero-mobile-oauth.env
+ExecStart=/usr/local/bin/node /opt/paperead-zotero-oauth-v1/zotero-oauth-relay.mjs
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+LimitCORE=0
+MemoryMax=128M
+TasksMax=32
+LimitNOFILE=512
+[Install]
+WantedBy=multi-user.target

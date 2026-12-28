@@ -90,6 +90,30 @@ window.__TAURI_INTERNALS__={invoke:async(cmd,args)=>{
  throw new Error('fixture native call unavailable');
 },transformCallback:()=>0,convertFileSrc:p=>p};
 """
+        if edition=='tablet-oauth':
+            stub += r"""
+const realFetch=window.fetch.bind(window); let binding, publicKey, pollCount=0;
+window.fetch=async(input,opts={})=>{
+ const url=typeof input==='string'?input:input instanceof URL?input.href:input.url;
+ if(!url.startsWith('https://paperead.cn/api/paperead/zotero-oauth-v1/'))return realFetch(input,opts);
+ const action=url.split('/').pop(), data=opts.body?JSON.parse(opts.body):{};
+ if(action==='status')return Response.json({available:true});
+ if(action==='start'){
+  if(data.write!==false)throw Error('unexpected write permission');
+  binding=data;publicKey=await crypto.subtle.importKey('jwk',data.public_key,{name:'RSA-OAEP',hash:'SHA-256'},false,['encrypt']);
+  return Response.json({session:'A'.repeat(43),authorize_url:'https://www.zotero.org/oauth/authorize?oauth_token=synthetic'});
+ }
+ if(action==='cancel')return Response.json({state:'cancelled'});
+ if(action==='poll'){
+  if(data.session!=='A'.repeat(43)||data.proof.length!==43)throw Error('missing binding');
+  if(++pollCount===1)return Response.json({state:'pending'});
+  const cipher=await crypto.subtle.encrypt({name:'RSA-OAEP'},publicKey,new TextEncoder().encode('synthetic-zotero-key'));
+  const ciphertext=btoa(String.fromCharCode(...new Uint8Array(cipher))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
+  return Response.json({state:'completed',ciphertext});
+ }
+ throw Error('unexpected OAuth fixture request');
+};
+"""
         if not mobile:stub="sessionStorage.setItem('paperead.dep-gate.skip','1');window.__openedOfficial=[];window.open=(url)=>{window.__openedOfficial.push(url);return null}"
         cdp('Page.addScriptToEvaluateOnNewDocument',{'source':stub})
         cdp('Page.navigate',{'url':base+('?edition=mobile' if mobile else '?edition=desktop')})
@@ -114,6 +138,20 @@ window.__TAURI_INTERNALS__={invoke:async(cmd,args)=>{
         if not mobile:
             expect("document.body.innerText.includes('在 Zotero 官网登录')")
             js("[...document.querySelectorAll('.cloud-account-modal button')].find(e=>e.textContent.includes('已有 API Key')).click()")
+        if edition=='tablet-oauth':
+            expect("document.body.innerText.includes('在 Zotero 官网登录')")
+            assert not js("document.querySelector('.cloud-account-modal input[type=checkbox]').checked")
+            screenshot('zotero-direct')
+            click('.cloud-account-modal .cloud-account-primary')
+            expect("window.__openedOfficial.includes('https://www.zotero.org/oauth/authorize?oauth_token=synthetic')")
+            expect("!!document.querySelector('.zotero-cloud-main')&&!document.querySelector('.settings-page')")
+            expect("document.querySelector('.zotero-cloud-main')?.textContent.includes('fixture-user')")
+            assert js("window.__accountTrace.some(a=>a.type==='zotero'&&a.action==='verify')")
+            screenshot('zotero-library')
+            assert not errors,errors[:2]
+            print('PASS tablet-oauth official browser, encrypted callback, native verification and direct cloud library',flush=True)
+            ws.close()
+            return
         expect("!!document.querySelector('[aria-label=\"Zotero API Key\"]')")
         time.sleep(.35)
         g=geometry();assert g['left']>=0 and g['right']<=g['viewportWidth']+1 and g['top']>=0 and g['bottom']<=g['viewportHeight']+1,g
@@ -154,6 +192,7 @@ window.__TAURI_INTERNALS__={invoke:async(cmd,args)=>{
 try:
     validate(390,844,'phone','Mozilla/5.0 (Linux; Android 16; PHZ110) AppleWebKit/537.36 Chrome/132 Mobile Safari/537.36')
     validate(1120,788,'tablet','Mozilla/5.0 (Linux; Android 17; Tablet) AppleWebKit/537.36 Chrome/132 Mobile Safari/537.36')
+    validate(1120,788,'tablet-oauth','Mozilla/5.0 (Linux; Android 17; Tablet) AppleWebKit/537.36 Chrome/132 Mobile Safari/537.36')
     validate(1366,768,'desktop','Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/132 Safari/537.36')
     print('RUN',run,flush=True)
 finally:server.shutdown();server.server_close()
