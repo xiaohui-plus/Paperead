@@ -35,12 +35,17 @@ def _to_pdf_url(url: str) -> str | None:
         path = path.replace("/html/", "/papers/")[:-5] + ".pdf"
     if host == "aclanthology.org" and re.fullmatch(r"/[A-Za-z0-9_.-]+/?", path) and not path.endswith(".pdf"):
         path = path.rstrip("/") + ".pdf"
+    if host == "proceedings.mlr.press":
+        match = re.fullmatch(r"/(v\d+)/([A-Za-z0-9_-]+)\.html", path)
+        if match:
+            volume, ident = match.groups()
+            return f"https://{host}/{volume}/{ident}/{ident}.pdf"
     if path.lower().endswith(".pdf"):
         return f"https://{host}{path}" + (f"?{parsed.query}" if parsed.query else "")
     return None
 
 
-def _candidate_urls(blocks: list[dict[str, Any]]) -> list[str]:
+def _candidate_urls(blocks: list[dict[str, Any]], normalize=_to_pdf_url) -> list[str]:
     """Prefer the note's own bibliographic header, not cited papers in its prose."""
     found: list[tuple[int, str]] = []
     header = True
@@ -56,11 +61,11 @@ def _candidate_urls(blocks: list[dict[str, Any]]) -> list[str]:
             continue
         for label, url in _LINK_RE.findall(text):
             score = 10 + (5 if re.search(r"论文|原文|arxiv|pdf|paper", label, re.I) else 0)
-            normalized = _to_pdf_url(url)
+            normalized = normalize(url)
             if normalized:
                 found.append((score, normalized))
         for url in _BARE_URL_RE.findall(text):
-            normalized = _to_pdf_url(url)
+            normalized = normalize(url)
             if normalized:
                 found.append((8, normalized))
         for ident in _ARXIV_ID_RE.findall(text):
