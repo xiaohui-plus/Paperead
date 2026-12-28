@@ -116,7 +116,7 @@ export function ZoteroCloudPage({onNav,onOpenPaper}:Props){
      {label:'版本',value:detail?.fields.edition},{label:'语言',value:detail?.fields.language},{label:'DOI',value:detailItem.doi},
      {label:'ISBN',value:detail?.fields.ISBN},{label:'ISSN',value:detail?.fields.ISSN},{label:'网址',value:detailItem.url},
      {label:'附件',value:detail?detail.attachments.length+' 个':undefined},
-     ...(detail?.attachments||[]).map((attachment,index)=>({label:'附件 '+(index+1),value:(attachment.filename||attachment.content_type||'未命名附件')+(attachment.key===detail.preview_key?' · 首个可预览 PDF':attachment.available_pdf?' · 其他云端 PDF':attachment.link_mode==='linked_file'?' · 本地链接':attachment.link_mode==='linked_url'?' · 网页链接':' · 非当前可预览 PDF')})),
+     ...(detail?.attachments||[]).map((attachment,index)=>({label:'附件 '+(index+1),value:(attachment.filename||attachment.content_type||'未命名附件')+(attachment.key===detail?.preview_key?' · 首个可预览 PDF':attachment.available_pdf?' · 其他云端 PDF':attachment.link_mode==='linked_file'?' · 本地链接':attachment.link_mode==='linked_url'?' · 网页链接':' · 非当前可预览 PDF')})),
      {label:'摘要',value:detail?.fields.abstractNote},{label:'添加日期',value:detail?.fields.dateAdded||detailItem.date_added},{label:'修改日期',value:detail?.fields.dateModified}
     ]}
     previewLabel="预览 PDF" onPreview={()=>void openPreview(detailItem)} previewDisabled={!localId(detailItem)&&!detail?.preview_key}
