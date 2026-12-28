@@ -64,6 +64,10 @@ jobs:
         shell: pwsh
         run: .venv-build\Scripts\python.exe scripts\set_version.py "${{ github.ref_name }}"
 
+      - name: Test Windows installer agent lock recovery
+        shell: pwsh
+        run: .\scripts\test-installer-agent-cleanup.ps1
+
       - name: Build frontend
         run: npm --prefix web run build
 

@@ -1,3 +1,26 @@
+!define PAPEREAD_STOP_AGENT_SCRIPT "${__FILEDIR__}\stop-installed-agent.ps1"
+
+; Old releases may leave Node workers with loaded sharp DLLs after the UI
+; exits. Run before overwriting files; scope cleanup to this installation.
+!macro NSIS_HOOK_PREINSTALL
+  InitPluginsDir
+  Push $0
+  Push $1
+  File /oname=$PLUGINSDIR\paperead-stop-agent.ps1 "${PAPEREAD_STOP_AGENT_SCRIPT}"
+  nsExec::ExecToStack /TIMEOUT=30000 '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\paperead-stop-agent.ps1" -InstallDir "$INSTDIR"'
+  Pop $0
+  Pop $1
+  DetailPrint "$1"
+  ${If} $0 != "0"
+    MessageBox MB_OK|MB_ICONEXCLAMATION "Paperead background files are still in use. Please close Paperead and run the installer again." /SD IDOK
+    Pop $1
+    Pop $0
+    Abort
+  ${EndIf}
+  Pop $1
+  Pop $0
+!macroend
+
 ; Tauri NSIS 安装钩子
 ; 保证安装/升级完成后桌面一定存在应用快捷方式：
 ; 默认模板只在完成页勾选或静默安装时创建，更新安装（/UPDATE）会跳过。
