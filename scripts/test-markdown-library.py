@@ -20,6 +20,7 @@ def wait(fn,sec=30):
  raise AssertionError(f'timed out: {err!r}')
 online=False
 requests=[]
+fixture_folders=[dict(id='testfolder',name='Computer folder',created_at=100,paper_count=0)]
 def block(i):
  return dict(id='b'+str(i),order=i,page=i,kind='para',level=0,section='',text='Synthetic study passage '+str(i),translated='Synthetic translation '+str(i),image_path=None,table_html='',caption='',translatable=True,bbox=[0,0,1,1])
 class Handler(http.server.SimpleHTTPRequestHandler):
@@ -34,7 +35,11 @@ class Handler(http.server.SimpleHTTPRequestHandler):
   if not online:return self.send_json({},503)
   if path=='/api/papers':
    return self.send_json({'papers':[dict(id='testpaper',title='Research reading fixture',authors='Test Author',filename='test.pdf',pages=3,size=pdf.stat().st_size,created_at=100,status='ready',error='',translated=3,blocks=3,thumb_url=None,file_url='/api/papers/testpaper/file')]})
-  if path=='/api/folders':return self.send_json({'folders':[dict(id='testfolder',name='Computer folder',created_at=100,paper_count=0)]})
+  if path=='/api/folders':
+   if self.command=='POST':
+    data=json.loads(self.rfile.read(int(self.headers.get('Content-Length','0'))));folder=dict(id='testfolder-'+uuid.uuid4().hex[:8],name=data['name'],created_at=100,paper_count=0);fixture_folders.append(folder)
+    return self.send_json(folder)
+   return self.send_json({'folders':fixture_folders})
   if path.endswith('/blocks'):return self.send_json(dict(paper_id='testpaper',title='Research reading fixture',authors='Test Author',affiliation='',page_count=3,page_sizes=[[595,842]]*3,columns=1,glossary={},translation_lang='zh-Hans',blocks=[block(i) for i in range(1,4)]))
   if path.endswith('/annotations'):return self.send_json({'annotations':[]})
   if path.endswith('/highlights'):return self.send_json({'highlights':[],'pages':{}})
@@ -136,7 +141,7 @@ try:
  assert abs(js("Number(document.querySelector('.markdown-reader-meter').getAttribute('aria-valuenow'))")-pct)<3
  click('.markdown-reader-header [aria-label="返回文献库"]')
  wait(lambda:js("!!document.querySelector('.paper-card[data-paper-id="+pid+"]')"))
- assert js("document.querySelector('.paper-card[data-paper-id="+pid+"] .cover-fallback').textContent==='MD'")
+ wait(lambda:js("(()=>{const cover=document.querySelector('.paper-card[data-paper-id="+pid+"] .document-cover-image');return !!cover&&cover.naturalWidth>0})()"))
  click('.mobile-new-folder');wait(lambda:js("!!document.querySelector('.mobile-library-edit input')"))
  js("document.querySelector('.mobile-library-edit input').focus()");cdp('Input.insertText',{'text':'Phone archive'})
  js("document.querySelector('.mobile-library-edit form').requestSubmit()")
@@ -191,7 +196,7 @@ try:
  snap('desktop-document-top.png')
  cdp('Page.reload');wait(lambda:js("document.querySelector('.markdown-reader-document h1')?.innerText==='Desktop notes'"))
  click('.markdown-reader-header [aria-label="返回文献库"]');wait(lambda:js("!!document.querySelector('.paper-card[data-paper-id="+did+"]')"))
- click('[aria-label="新建本机文件夹"]');wait(lambda:js("!!document.querySelector('.folder-create input')"))
+ click('.folders-head .icon-btn');wait(lambda:js("!!document.querySelector('.folder-create input')"))
  js("document.querySelector('.folder-create input').focus()")
  cdp('Input.insertText',{'text':'Desktop archive'})
  wait(lambda:js("document.querySelector('.folder-create input')?.value==='Desktop archive'"))
@@ -204,7 +209,7 @@ try:
  wait(lambda:js("!!document.querySelector('.paper-card[data-paper-id="+did+"]')"))
  snap('desktop-folder.png')
  assert not [r for r in requests if r[0]=='POST' and r[1].startswith('/api/papers')],requests
- print('PASS mobile offline/desktop online Markdown import, exact source, rendered table/code/formula, progress, reload, local folders, no server document upload',pid,did,pct)
+ print('PASS mobile offline/desktop online Markdown import, exact source, rendered table/code/formula, progress, reload, local/desktop folders, no server document upload',pid,did,pct)
  assert not errors,errors
 finally:
  browser.terminate();server.shutdown();vite.terminate();vitelog.close()

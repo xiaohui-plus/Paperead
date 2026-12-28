@@ -7,6 +7,7 @@ import remarkGfm from 'remark-gfm'
 import remarkMath from 'remark-math'
 import { normalizeMath } from '../lib/math'
 import { upgradeSvgMath } from '../lib/mermaidMath'
+import { markdownResourcePath } from '../lib/markdownPackage'
 
 /**
  * 流式输出时补上未闭合的 Markdown 标记。
@@ -137,17 +138,22 @@ export interface FileMentionController {
   open: (target: FileMentionTarget) => void
 }
 
+export type MarkdownResourceUrls = ReadonlyMap<string,{url:string;name:string;image:boolean}>
+
 export function Markdown({
   text,
   breaks = true,
   fileMention,
   localDocument = false,
+  localResources,
 }: {
   text: string
   breaks?: boolean
   fileMention?: FileMentionController
   localDocument?: boolean
+  localResources?: MarkdownResourceUrls
 }) {
+  const resourceFor=(href:string|undefined)=>{const path=href?markdownResourcePath(href):null;return path?localResources?.get(path):undefined}
   const remarkPlugins = breaks
     ? [remarkGfm, remarkMath, remarkBreaks]
     : [remarkGfm, remarkMath]
@@ -186,10 +192,17 @@ export function Markdown({
           },
           a: ({ node, ...props }) => {
             void node
+            if(localDocument){
+              const resource=resourceFor(props.href)
+              if(resource)return <a href={resource.url} download={resource.name} className="markdown-local-attachment">{props.children}</a>
+              if(!/^https?:\/\//i.test(props.href??''))return <span className="markdown-local-missing" title="未导入原始附件">{props.children}</span>
+            }
             return <a {...props} target="_blank" rel="noreferrer" />
           },
           ...(localDocument ? { img: ({node,src,alt}:any) => {
             void node
+            const resource=resourceFor(src)
+            if(resource?.image)return <img src={resource.url} alt={alt||resource.name} loading="lazy" decoding="async" className="markdown-imported-image"/>
             return <span className="markdown-local-image">[图片：{alt || src || '未命名'}] {typeof src === 'string' && /^https?:\/\//i.test(src) ? <a href={src} target="_blank" rel="noreferrer">打开图片</a> : <small>未导入原始附件</small>}</span>
           } } : {}),
           table: ({ node, ...props }) => {

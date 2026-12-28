@@ -7,6 +7,7 @@
  * 手机上只改译文（`saveOfflineBlocks`），不回传电脑，避免和电脑端的数据分叉。
  */
 import type { Annotation } from './library';
+import { readMarkdownPackage, isMarkdownImagePath, safeMarkdownPath, type MarkdownResource } from './markdownPackage';
 import { renderMarkdownCover, renderPdfCover, renderPdfBlobCover } from './documentCover';
 import { isMobileShell } from './mobile';
 import type { Block, Paper } from '../types';
@@ -232,7 +233,7 @@ function summarize(record: OfflineRecord): OfflineSummary {
     authors: record.authors,
     bytes: record.bytes,
     updatedAt: record.updatedAt,
-    hasPdf: Boolean(record.pdf) || record.assets.some((asset) => /\/page\/\d+\.png/.test(asset.path)),
+    hasPdf: record.source!=='markdown' && (Boolean(record.pdf) || record.assets.some((asset) => /\/page\/\d+\.png/.test(asset.path))),
     pages: Number(record.payload.page_count ?? 0),
     source: record.source ?? 'paper',
     coverRevision: record.coverRevision,
@@ -466,7 +467,8 @@ export async function saveLocalDocument(
 
 /** Plain UTF-8 Markdown document, including the exact uploaded source bytes.
  * Unlike StoryReader import, this keeps Markdown syntax intact and has no PDF. */
-export async function importLocalMarkdown(file:File):Promise<OfflineSummary>{
+export async function importLocalMarkdown(file:File):Promise<OfflineSummary>{return writeLocalMarkdown(file,[])}
+async function writeLocalMarkdown(file:File,resources:MarkdownResource[]):Promise<OfflineSummary>{
   if(!/\.(?:md|markdown)$/i.test(file.name))throw new Error('请选择 Markdown 文件（.md / .markdown）')
   if(file.size>10*1024*1024)throw new Error('单个 Markdown 文件不得超过 10 MB')
   if(!file.size)throw new Error('Markdown 文件为空')
@@ -478,11 +480,15 @@ export async function importLocalMarkdown(file:File):Promise<OfflineSummary>{
   const id='localmd-'+localId()
   const thumb=await renderMarkdownCover(text,title).catch(()=>null)
   const record:OfflineRecord={id,title,authors:'',payload:{filename:file.name,title,paper_id:id,page_count:0,blocks:[]},
-    pdf:null,thumb,coverRevision:thumb?1:undefined,assets:[{path:'markdown-original',blob:file}],bytes:file.size,updatedAt:Date.now(),source:'markdown'}
+    pdf:null,thumb,coverRevision:thumb?1:undefined,assets:[{path:'markdown-original',blob:file},...resources.map(resource=>({path:'markdown-resource/'+resource.path,blob:resource.blob}))],bytes:file.size+resources.reduce((sum,resource)=>sum+resource.blob.size,0),updatedAt:Date.now(),source:'markdown'}
   await putRecord(record)
   return summarize(record)
 }
-export interface LocalMarkdownDocument {id:string;title:string;filename:string;text:string;original:Blob;progress:number}
+export async function importLocalMarkdownZip(archive:File):Promise<OfflineSummary>{
+  const {file,resources}=await readMarkdownPackage(archive)
+  return writeLocalMarkdown(file,resources)
+}
+export interface LocalMarkdownDocument {id:string;title:string;filename:string;text:string;original:Blob;resources:MarkdownResource[];progress:number}
 export async function readLocalMarkdown(id:string):Promise<LocalMarkdownDocument|null>{
   if(!isLocalMarkdown(id))return null
   const record=await getRecord(id)
@@ -491,7 +497,7 @@ export async function readLocalMarkdown(id:string):Promise<LocalMarkdownDocument
   if(!original)return null
   const meta=await readLocalPdfMeta(id)
   return {id,title:record.title,filename:String(record.payload.filename??record.title+'.md'),
-    text:await original.text(),original,progress:meta.progress?.pct??0}
+    text:await original.text(),original,resources:record.assets.filter(asset=>asset.path.startsWith('markdown-resource/')&&safeMarkdownPath(asset.path.slice('markdown-resource/'.length))===asset.path.slice('markdown-resource/'.length)).map(asset=>({path:asset.path.slice('markdown-resource/'.length),blob:asset.blob,image:isMarkdownImagePath(asset.path)})),progress:meta.progress?.pct??0}
 }
 const localThumbs = new Map<string,string>()
 const localCoverTasks = new Map<string,Promise<string|null>>()

@@ -104,3 +104,7 @@
   .markdown-reader-document .md .markdown-code-block pre{padding:12px;}
   .markdown-reader-document .md-table th,.markdown-reader-document .md-table td{padding:.48em .64em;}
 }
+
+.markdown-reader-document .md .markdown-imported-image{max-width:100%;height:auto;object-fit:contain;margin:.35em 0;}
+.markdown-local-missing{color:#697587;text-decoration:underline dotted;cursor:default;}
+.markdown-local-attachment{font-weight:500;}

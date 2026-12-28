@@ -47,6 +47,7 @@ import {
   deleteOffline,
   importLocalPdf,
   importLocalMarkdown,
+  importLocalMarkdownZip,
   downloadPaper,
   listOffline,
   type OfflineSummary,
@@ -313,7 +314,7 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
       setUploading(true)
       const added:string[]=[]
       const errors:string[]=[]
-      let importedLocal=0,remoteCount=0
+      let importedLocal=0,remoteCount=0,importedPackages=0
       try{
         const remoteDocuments:File[]=[]
         const localDocx = localPdf && files.some(file=>/\.docx$/i.test(file.name))
@@ -329,14 +330,14 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
               if(activeFolderId&&(!mobile||isLocalFolder(activeFolderId)))await moveLocalPdf(item.id,activeFolderId,!mobile)
               added.push(item.id);importedLocal++
             }catch(error){errors.push(file.name+': '+errorText(error))}
-          }else if(/\.(?:md|markdown)$/i.test(file.name)||localPdf&&/\.pdf$/i.test(file.name)){
+          }else if(/\.(?:md|markdown|zip)$/i.test(file.name)||localPdf&&/\.pdf$/i.test(file.name)){
             try{
-              const item=/\.(?:md|markdown)$/i.test(file.name)?await importLocalMarkdown(file):await importLocalPdf(file)
+              const item=/\.zip$/i.test(file.name)?await importLocalMarkdownZip(file):/\.(?:md|markdown)$/i.test(file.name)?await importLocalMarkdown(file):await importLocalPdf(file)
               if(activeFolderId&&(!mobile||isLocalFolder(activeFolderId)))await moveLocalPdf(item.id,activeFolderId,!mobile)
-              added.push(item.id);importedLocal++
+              added.push(item.id);importedLocal++;if(/\.zip$/i.test(file.name))importedPackages++
             }catch(error){errors.push(file.name+': '+errorText(error))}
           }else if(/\.(?:pdf|docx)$/i.test(file.name))remoteDocuments.push(file)
-          else errors.push(file.name+': 仅支持 PDF / DOCX / Markdown')
+          else errors.push(file.name+': 仅支持 PDF / DOCX / Markdown / ZIP')
         }
         if(remoteDocuments.length){
           if(offlineMode)errors.push('尚未连接桌面服务，无法上传 PDF 或转换 DOCX；本机 Markdown 不受影响。')
@@ -349,6 +350,7 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
         }
         await refresh()
         const notice='已导入 '+added.length+' 篇'+(importedLocal&&!mobile?'（'+importedLocal+' 篇保存在本机）':'')+(remoteCount?'，PDF 正在解析':'')+
+          (importedPackages?'，ZIP 附件保存在本机':'')+
           (mobile&&importedLocal&&activeFolderId&&!isLocalFolder(activeFolderId)?'；已放入未归档':'')
         notify(errors.length?notice+'；'+errors[0]:notice,errors.length?'err':'ok')
         if((added.length===1&&!errors.length)||(remoteCount>0&&!importedLocal))onOpenPaper(added[0])
@@ -370,14 +372,14 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
         return
       }
       const documents = paths.filter((path) => /\.(?:pdf|docx)$/i.test(path))
-      const markdownCount=paths.filter(path=>/\.(?:md|markdown)$/i.test(path)).length
+      const markdownCount=paths.filter(path=>/\.(?:md|markdown|zip)$/i.test(path)).length
       if (!documents.length) {
-        notify(markdownCount?'请点击添加文章选择 Markdown 文件（保持本机存储）':'仅支持 PDF / DOCX / Markdown 文件', 'err')
+        notify(markdownCount?'请点击添加文章选择 Markdown / ZIP 资料包（保持本机存储）':'仅支持 PDF / DOCX / Markdown / ZIP 文件', 'err')
         return
       }
       setUploading(true)
       const added: PaperRow[] = []
-      const failures: string[] = []
+      const failures: string[] = markdownCount?[ '请通过添加文章选择 Markdown / ZIP 资料包' ]:[]
       try {
         for (const path of documents) {
           try {
@@ -1377,7 +1379,7 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
               ref={inputRef}
               data-library-file-import
               type="file"
-              accept="application/pdf,.pdf,.docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document,.md,.markdown,text/markdown"
+              accept="application/pdf,.pdf,.docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document,.md,.markdown,text/markdown,.zip,application/zip"
               multiple
               hidden
               onChange={(e) => {
@@ -1451,7 +1453,7 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
               ) : (
                 <div className="dropzone" onClick={() => inputRef.current?.click()}>
                   <IconUpload />
-                  <b>把 PDF / DOCX / Markdown 拖到这里，或点击上传</b>
+                  <b>把 PDF / DOCX / Markdown / ZIP 拖到这里，或点击上传</b>
                   <span>支持多选。上传后会自动解析版面、图表和公式，随后可一键翻译。</span>
                 </div>
               )

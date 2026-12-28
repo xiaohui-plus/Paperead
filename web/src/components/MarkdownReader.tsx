@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { Markdown } from './Markdown'
+import { Markdown, type MarkdownResourceUrls } from './Markdown'
+import { exportMarkdownPackage } from '../lib/markdownPackage'
 import { readLocalMarkdown, type LocalMarkdownDocument } from '../lib/offlineStore'
 import { saveLocalPdfProgress } from '../lib/localPdfState'
 import './markdown-reader.css'
@@ -8,7 +9,14 @@ interface Props {paperId:string;active?:boolean;onTitle?:(id:string,title:string
 export function MarkdownReader({paperId,active=true,onTitle,onBack}:Props) {
   const [doc,setDoc]=useState<LocalMarkdownDocument|null>(null)
   // Do not reparse and syntax-highlight the entire document on each scroll.
-  const renderedMarkdown=useMemo(()=>doc?<Markdown text={doc.text} breaks={false} localDocument/>:null,[doc])
+  const [resourceState,setResources]=useState<{id:string;urls:MarkdownResourceUrls}|null>(null)
+  useEffect(()=>{
+    const urls=new Map<string,{url:string;name:string;image:boolean}>()
+    for(const resource of doc?.resources??[])urls.set(resource.path,{url:URL.createObjectURL(resource.blob),name:resource.path.split('/').pop()!,image:resource.image})
+    setResources(doc?{id:doc.id,urls}:null)
+    return()=>{for(const resource of urls.values())URL.revokeObjectURL(resource.url)}
+  },[doc])
+  const renderedMarkdown=useMemo(()=>doc?<Markdown text={doc.text} breaks={false} localDocument localResources={resourceState?.id===doc.id?resourceState.urls:undefined}/>:null,[doc,resourceState])
   const [error,setError]=useState('')
   const [source,setSource]=useState(false)
   const [scale,setScale]=useState(1)
@@ -110,6 +118,14 @@ export function MarkdownReader({paperId,active=true,onTitle,onBack}:Props) {
     const url=URL.createObjectURL(doc.original),a=document.createElement('a')
     a.href=url;a.download=doc.filename;a.click();window.setTimeout(()=>URL.revokeObjectURL(url),1500)
   }
+  const downloadPackage=async()=>{
+    if(!doc?.resources.length)return
+    try{
+      const packageBlob=await exportMarkdownPackage(doc.filename,doc.original,doc.resources)
+      const url=URL.createObjectURL(packageBlob),a=document.createElement('a')
+      a.href=url;a.download=doc.filename.replace(/\.(?:md|markdown)$/i,'')+'.zip';a.click();window.setTimeout(()=>URL.revokeObjectURL(url),1500)
+    }catch{window.alert('Markdown ZIP 导出失败，请重试。')}
+  }
   const jumpHeading=(entry:typeof outline[number],index:number)=>{
     if(!wide)setOutlineOpen(false)
     requestAnimationFrame(()=>{
@@ -133,6 +149,7 @@ export function MarkdownReader({paperId,active=true,onTitle,onBack}:Props) {
         <button type="button" onClick={()=>{restored.current=false;setScale(v=>Math.min(1.6,Number((v+.1).toFixed(1))))}} aria-label="放大文字" disabled={scale>=1.6}>A+</button>
         <span className="markdown-tool-divider"/>
         <button type="button" disabled={!doc} onClick={download} title="下载原始 Markdown"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6"><path d="M12 4v11m-4-4 4 4 4-4M5 17v3h14v-3"/></svg><span>下载</span></button>
+        {!!doc?.resources.length&&<button type="button" onClick={()=>void downloadPackage()} title="下载 Markdown 资料包（附件仅保存在本机）" data-markdown-resource-download>ZIP</button>}
       </div>
     </header>
     <div className="markdown-reader-meter" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(pct)}><i style={{width:`${pct}%`}}/></div>
