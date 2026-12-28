@@ -5,6 +5,9 @@ use serde::{Deserialize, Serialize};
 const BASE: &str = "https://dav.jianguoyun.com/dav/";
 const MAX_BINARY: usize = 4 * 1024 * 1024 + 64;
 const MAX_BASE64: usize = 6 * 1024 * 1024;
+const MAX_RAW_UPLOAD: usize = 32 * 1024 * 1024;
+const MAX_UPLOAD_BASE64: usize = ((MAX_RAW_UPLOAD + 2) / 3) * 4;
+const ACCOUNT_FOLDER: &str = "Paperead Library";
 
 #[derive(Deserialize)]
 pub struct NutstoreRequest {
@@ -69,10 +72,15 @@ pub async fn nutstore_request(request: NutstoreRequest) -> Result<NutstoreRespon
     let listing=r.method=="LIST";
     let reading=r.method=="READ";
     let browse=listing||reading;
-    if (!browse&&!allowed(&r.method,&r.path)) || r.account.is_empty() || r.account.len()>254 || r.password.is_empty() || r.password.len()>256 || r.account.contains(':') || r.account.chars().chain(r.password.chars()).any(|c|c.is_control()) || r.body.len()>MAX_BASE64 || (r.method!="PUT" && !r.body.is_empty()) {
+    let creating=r.method=="CREATE_LIBRARY";
+    let publishing=r.method=="PUBLISH";
+    let account_write=creating||publishing;
+    if account_write && (r.segments.first().map(String::as_str)!=Some(ACCOUNT_FOLDER)||r.segments.len()!=(if creating{1}else{2})) {return Err("Invalid library path".into());}
+    if publishing && !r.segments.last().is_some_and(|v| [".pdf",".md",".markdown"].iter().any(|ext|v.to_lowercase().ends_with(*ext))) {return Err("Unsupported original".into());}
+    if (!browse&&!account_write&&!allowed(&r.method,&r.path)) || r.account.is_empty() || r.account.len()>254 || r.password.is_empty() || r.password.len()>256 || r.account.contains(':') || r.account.chars().chain(r.password.chars()).any(|c|c.is_control()) || r.body.len()>(if publishing{MAX_UPLOAD_BASE64}else{MAX_BASE64}) || (r.method!="PUT" && !publishing && !r.body.is_empty()) {
         return Err("无效的坚果云请求".into());
     }
-    let url=if browse {browse_url(&r.segments,listing)?}else{reqwest::Url::parse(&format!("{BASE}{}",r.path)).map_err(|_|"无效的网盘路径".to_string())?};
+    let url=if browse||account_write {browse_url(&r.segments,listing||creating)?}else{reqwest::Url::parse(&format!("{BASE}{}",r.path)).map_err(|_|"无效的网盘路径".to_string())?};
     let mut range_header=None;
     if reading {
         let file=r.segments.last().ok_or("无效的文献路径".to_string())?.to_lowercase();
@@ -83,9 +91,13 @@ pub async fn nutstore_request(request: NutstoreRequest) -> Result<NutstoreRespon
         range_header=Some(format!("bytes={offset}-{}",offset+length-1));
     }
     let mut body=STANDARD.decode(r.body).map_err(|_|"无效的加密文件".to_string())?;
-    if body.len()>MAX_BINARY || (r.method=="PUT" && body.len()<29) {return Err("文件分块大小无效".into());}
-    let client=reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).connect_timeout(std::time::Duration::from_secs(10)).timeout(std::time::Duration::from_secs(45)).build().map_err(|_|"无法连接坚果云".to_string())?;
-    let actual=if listing{"PROPFIND"}else if reading{"GET"}else{r.method.as_str()};
+    if body.len()>(if publishing{MAX_RAW_UPLOAD}else{MAX_BINARY}) || (publishing&&body.is_empty()) || (r.method=="PUT" && body.len()<29) {return Err("文件分块大小无效".into());}
+    if publishing {
+        let pdf=r.segments.last().is_some_and(|v|v.to_lowercase().ends_with(".pdf"));
+        if (pdf&&!body[..body.len().min(1024)].windows(5).any(|w|w==b"%PDF-")) || (!pdf&&(body.len()>10*1024*1024||std::str::from_utf8(&body).map_or(true,|v|v.trim().is_empty()))) {return Err("Invalid original".into());}
+    }
+    let client=reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).connect_timeout(std::time::Duration::from_secs(10)).timeout(std::time::Duration::from_secs(if account_write{150}else{45})).build().map_err(|_|"无法连接坚果云".to_string())?;
+    let actual=if listing{"PROPFIND"}else if reading{"GET"}else if creating{"MKCOL"}else if publishing{"PUT"}else{r.method.as_str()};
     let method=reqwest::Method::from_bytes(actual.as_bytes()).map_err(|_|"无效的请求".to_string())?;
     let mut builder=client.request(method,url).basic_auth(r.account,Some(r.password)).header("Accept-Encoding","identity");
     if listing {
@@ -100,7 +112,7 @@ pub async fn nutstore_request(request: NutstoreRequest) -> Result<NutstoreRespon
     }else if r.method=="PROPFIND" {
         body=b"<?xml version=\"1.0\"?><propfind xmlns=\"DAV:\"><prop><resourcetype/></prop></propfind>".to_vec();
         builder=builder.header("Depth","0").header("Content-Type","application/xml");
-    }else if r.method=="PUT" {builder=builder.header("Content-Type","application/octet-stream");}
+    }else if publishing {builder=builder.header("If-None-Match","*").header("Content-Type",if r.segments.last().is_some_and(|v|v.to_lowercase().ends_with(".pdf")){"application/pdf"}else{"text/markdown; charset=utf-8"});}else if r.method=="PUT" {builder=builder.header("Content-Type","application/octet-stream");}
     let response=builder.body(body).send().await.map_err(|_|"坚果云暂时无法连接".to_string())?;
     let status=response.status().as_u16();
     let byte_range=if reading {Some(response.headers().get("content-range").and_then(|v|v.to_str().ok()).unwrap_or("").to_string())}else{None};

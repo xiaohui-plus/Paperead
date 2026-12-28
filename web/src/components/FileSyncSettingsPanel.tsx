@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react'
-import { ChevronDown, Cloud } from 'lucide-react'
+import { ChevronDown } from 'lucide-react'
+import nutstoreLogo from '../assets/nutstore.png'
 import type { FileSyncTarget } from './FileSyncDialog'
 import zoteroIcon from '../assets/zotero.png'
 import scholareadIcon from '../assets/scholaread.png'
@@ -40,7 +41,7 @@ const TARGETS: Array<{
     action: '打开设备同步',
     icon: <img className="file-sync-target-logo" src={phoneIcon} alt="" />,
   },
-  {id:'nutstore',name:'坚果云',badge:'云文献库',description:'使用个人云空间加密保存原件，电脑离线也可按需下载。',action:'连接坚果云',icon:<Cloud size={26} strokeWidth={1.8}/>},
+  {id:'nutstore',name:'坚果云',badge:'云文献库',description:'使用个人云空间保存原件，同账号无需配对，按需下载。',action:'连接坚果云',icon:<img className="file-sync-target-logo" src={nutstoreLogo} alt=""/>},
 ]
 
 export function FileSyncSettingsPanel({

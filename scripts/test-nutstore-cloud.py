@@ -178,6 +178,7 @@ def open_nutstore(browser,mobile,connected=False):
 def connect(browser,password):
  expr="(()=>{const set=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set;for(const [sel,v] of [['.nutstore-form input[type=text]','synthetic@example.invalid'],['.nutstore-form input[type=password]',"+json.dumps(password)+"]]){const i=document.querySelector(sel);set.call(i,v);i.dispatchEvent(new Event('input',{bubbles:true}))}return true})()"
  browser.js(expr)
+ browser.js("(()=>{const d=document.querySelector('.nutstore-form details');d.open=true;d.querySelector('input[type=checkbox]').click();return true})()")
  browser.click('.nutstore-form button[type=submit]')
  wait(lambda:browser.js("!!document.querySelector('.nutstore-hero.is-connected')"),60,'connected Nutstore')
 
@@ -205,7 +206,7 @@ try:
  a=Browser('desktop');wait(lambda:a.js("!!document.querySelector('[data-library-file-import]')"),description='desktop library')
  assert not a.js("!!document.querySelector('[data-tour=nav-nutstore]')")
  open_nutstore(a,False)
- assert a.js("document.querySelector('.nutstore-form input[role=switch]').checked===false"),'default must be selective, not batch'
+ assert a.js("document.querySelector('.nutstore-form details input[type=checkbox]').checked===false"),'default must be account direct, legacy optional'
  connect(a,'desktop-fixture-pass');cloud_home(a)
  wait(lambda:a.js("document.querySelector('.nutstore-file-list')?.innerText.includes('论文资料')"),30,'root directory')
  assert not list(remote.rglob('manifest.bin'))

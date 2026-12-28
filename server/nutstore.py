@@ -13,6 +13,9 @@ DAV_BASE = "https://dav.jianguoyun.com/dav/"
 MAX_BINARY = 4 * 1024 * 1024 + 64
 MAX_JSON = 6 * 1024 * 1024
 MAX_FILE = 200 * 1024 * 1024
+MAX_RAW_UPLOAD = 32 * 1024 * 1024
+MAX_UPLOAD_JSON = ((MAX_RAW_UPLOAD + 2) // 3) * 4
+ACCOUNT_FOLDER = "Paperead Library"
 ROOT = "Paperead-v1/"
 GROUP = re.compile(r"Paperead-v1/[0-9a-f]{32}/")
 OBJECT = re.compile(r"Paperead-v1/[0-9a-f]{32}/[0-9a-f]{64}/")
@@ -58,11 +61,36 @@ def validate_browse(payload: dict):
     if type(offset) is not int or type(length) is not int or offset<0 or not 1<=length<=4*1024*1024 or offset+length>MAX_FILE:raise ValueError("invalid range")
     return "GET",path,user,password,f"bytes={offset}-{offset+length-1}"
 
+def validate_account_write(payload: dict):
+    mode=payload.get("method")
+    _,_,user,password,_=validate(dict(payload,method="PROPFIND",path="",body=""))
+    segments=payload.get("segments")
+    if mode=="CREATE_LIBRARY":
+        if segments!=[ACCOUNT_FOLDER] or payload.get("body"):raise ValueError("invalid library folder")
+        return "MKCOL",quote(ACCOUNT_FOLDER,safe="")+"/",user,password,b""
+    if mode!="PUBLISH" or not isinstance(segments,list) or len(segments)!=2 or segments[0]!=ACCOUNT_FOLDER:
+        raise ValueError("invalid library write")
+    # Reuse strict segment validation; the only writable directory contains raw originals.
+    _,path,_,_,_=validate_browse(dict(payload,method="LIST",body=""))
+    name=segments[1]
+    if not name.lower().endswith((".pdf",".md",".markdown")):raise ValueError("unsupported original")
+    encoded=payload.get("body")
+    if not isinstance(encoded,str) or len(encoded)>MAX_UPLOAD_JSON:raise ValueError("upload too large")
+    try:data=base64.b64decode(encoded,validate=True)
+    except (binascii.Error,ValueError):raise ValueError("invalid original") from None
+    if not data or len(data)>MAX_RAW_UPLOAD:raise ValueError("upload too large")
+    if name.lower().endswith(".pdf"):
+        if b"%PDF-" not in data[:1024]:raise ValueError("invalid PDF")
+    else:
+        if len(data)>10*1024*1024 or not data.decode("utf8").strip():raise ValueError("invalid Markdown")
+    return "PUT",path.rstrip("/"),user,password,data
+
 LIST_QUERY=b'<?xml version="1.0"?><propfind xmlns="DAV:"><prop><resourcetype/><displayname/><getcontentlength/><getlastmodified/><getetag/></prop></propfind>'
 
 async def request_nutstore(payload: dict, *, transport=None):
     mode=payload.get("method") if isinstance(payload,dict) else None
     browse=mode in ("LIST","READ")
+    account_write=mode in ("CREATE_LIBRARY","PUBLISH")
     headers={"Accept":"*/*","Accept-Encoding":"identity"}
     if browse:
         method,path,user,password,byte_range=validate_browse(payload)
@@ -74,12 +102,15 @@ async def request_nutstore(payload: dict, *, transport=None):
             if tag is not None:
                 if not isinstance(tag,str) or len(tag)>256 or not re.fullmatch(r'"[^"\x00-\x1f\x7f]+"',tag):raise ValueError("invalid etag")
                 headers["If-Match"]=tag
+    elif account_write:
+        method,path,user,password,body=validate_account_write(payload)
+        if mode=="PUBLISH":headers.update({"If-None-Match":"*","Content-Type":"application/pdf" if path.lower().endswith(".pdf") else "text/markdown; charset=utf-8"})
     else:
         method,path,user,password,body=validate(payload)
         if method=="PROPFIND":headers.update(Depth="0", **{"Content-Type":"application/xml"});body=PROBE
         elif method=="PUT":headers["Content-Type"]="application/octet-stream"
     # Only explicitly requested folder metadata or ciphertext/file chunks return to the client.
-    async with httpx.AsyncClient(transport=transport,timeout=httpx.Timeout(45,connect=10),follow_redirects=False,trust_env=False) as client:
+    async with httpx.AsyncClient(transport=transport,timeout=httpx.Timeout(150 if account_write else 45,connect=10),follow_redirects=False,trust_env=False) as client:
         async with client.stream(method,DAV_BASE+path,auth=httpx.BasicAuth(user,password),headers=headers,content=body) as response:
             status=response.status_code
             data=bytearray()
@@ -97,7 +128,7 @@ async def nutstore_endpoint(request: Request):
         raise HTTPException(403,"local access only")
     body=bytearray()
     async for chunk in request.stream():
-        if len(body)+len(chunk)>MAX_JSON+4096: raise HTTPException(413,"request too large")
+        if len(body)+len(chunk)>MAX_UPLOAD_JSON+16384: raise HTTPException(413,"request too large")
         body.extend(chunk)
     try:
         payload=json.loads(body)

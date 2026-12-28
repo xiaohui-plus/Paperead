@@ -10,7 +10,7 @@ import {
   IconUpdate,
 } from './icons'
 import { isMobileShell } from '../lib/mobile'
-import {Cloud} from 'lucide-react'
+import nutstoreLogo from '../assets/nutstore.png'
 import {nutstoreStatus,NUTSTORE_STATUS} from '../lib/nutstore'
 import {syncV2GroupId,SYNC_V2_STATUS} from '../lib/syncV2'
 import '../workspace-glass.css'
@@ -41,13 +41,13 @@ const NAV: { key: NavKey; label: string; icon: () => ReactElement }[] = [
   // 研究 / 写综述是本产品的智能体主入口，放在最前面
   { key: 'research', label: '科研助手', icon: IconCompass },
   { key: 'library', label: '文献库', icon: IconBook },
-  { key: 'nutstore', label: '坚果云', icon: ()=> <Cloud size={16} strokeWidth={1.8}/> },
+  { key: 'nutstore', label: '坚果云', icon: ()=> <img src={nutstoreLogo} width={18} height={18} alt="" style={{objectFit:'contain'}}/> },
   { key: 'notes', label: '笔记广场', icon: IconEdit },
   { key: 'search', label: '文献检索', icon: IconSearch },
 ]
 
 const COMPACT_NAV_QUERY = '(max-width: 819px)'
-const cloudAvailable=()=>nutstoreStatus().configured&&nutstoreStatus().group===syncV2GroupId()
+const cloudAvailable=()=>nutstoreStatus().configured&&(!nutstoreStatus().group||nutstoreStatus().group===syncV2GroupId())
 // Reading pages own their shell instance. Preserve the visual pill's actual
 // position across route remounts so a fast second tap continues its motion.
 let lastDockPosition: number | undefined

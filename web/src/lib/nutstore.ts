@@ -1,9 +1,10 @@
-/** Optional user-owned WebDAV object vault. The existing sync v2 group supplies
+/** Optional user-owned WebDAV object vault. The optional legacy sync v2 group supplies
  * the AES key and document identity. Nutstore sees only encrypted chunks.
+ * Independent account mode stores ordinary originals in the user account.
  * Application passwords are device-local; no password or plaintext PDF passes
  * through the Paperead public relay. */
 import {isNativeMobileShell} from './mobile'
-import {CHUNK_SIZE,MAX_FILE,base64,fromBase64,mac,seal,unseal,textBytes,type Credentials} from './syncV2Protocol'
+import {CHUNK_SIZE,MAX_FILE,base64,fromBase64,mac,seal,unseal,textBytes,sha256,type Credentials} from './syncV2Protocol'
 
 export const NUTSTORE_STATUS='paperead:nutstore-status'
 type Config={account:string;password:string;group:string;upload:boolean}
@@ -11,7 +12,7 @@ export type NutstoreStatus={configured:boolean;account:string;group:string;uploa
 export type VaultDoc={id:string;title:string;hash:string;size:number}
 type Checkpoint={next:number;ready:boolean;checkedAt:number}
 type Reply={status:number;body:string;range?:string|null}
-type Method='PROPFIND'|'MKCOL'|'GET'|'PUT'|'LIST'|'READ'
+type Method='PROPFIND'|'MKCOL'|'GET'|'PUT'|'LIST'|'READ'|'CREATE_LIBRARY'|'PUBLISH'
 type BrowseArgs={segments:string[];offset?:number;length?:number;ifMatch?:string}
 let config:Config|null=null,initializing:Promise<void>|null=null,uploading=false,downloads=0,generation=0
 let status:NutstoreStatus={configured:false,account:'',group:'',upload:false,busy:false,total:0,ready:0,current:'',percent:0,message:'未连接'}
@@ -19,6 +20,8 @@ let checkpoints:Record<string,Checkpoint>={},checkpointsGroup='',selectedHashes=
 let retryAt=0,lastRequest=0,requestTimes:number[]=[]
 let requestTail:Promise<unknown>=Promise.resolve()
 const ROOT='Paperead-v1/'
+export const NUTSTORE_ACCOUNT_FOLDER='Paperead Library'
+export const NUTSTORE_UPLOAD_LIMIT=32*1024*1024
 const DAY=86400000
 const validGroup=(s:string)=>/^[a-f0-9]{32}$/.test(s)
 const validHash=(s:string)=>/^[a-f0-9]{64}$/.test(s)
@@ -43,14 +46,14 @@ export async function startNutstore(){
    if(value){const secret=await get<CryptoKey>('local-device-key');if(!secret)throw new Error('missing key')
     const decoded=await crypto.subtle.decrypt({name:'AES-GCM',iv:new Uint8Array(value.iv),additionalData:textBytes('paperead-nutstore-local-v1')},secret,value.cipher)
     const parsed=JSON.parse(new TextDecoder().decode(decoded)) as Config
-    if(validGroup(parsed.group)&&parsed.account&&parsed.password)config=parsed
+    if((parsed.group===''||validGroup(parsed.group))&&parsed.account&&parsed.password)config=parsed.group?parsed:{...parsed,upload:false}
    }
-   if(config){checkpointsGroup=config.group;checkpoints=await get<Record<string,Checkpoint>>('progress:'+config.group)??{};selectedHashes=new Set(await get<string[]>('selected:'+config.group)??[]);publish({message:'已连接',ready:Object.values(checkpoints).filter(v=>v.ready).length})}
+   if(config?.group){checkpointsGroup=config.group;checkpoints=await get<Record<string,Checkpoint>>('progress:'+config.group)??{};selectedHashes=new Set(await get<string[]>('selected:'+config.group)??[]);publish({message:'已连接',ready:Object.values(checkpoints).filter(v=>v.ready).length})}else if(config)publish({message:'\u5df2\u8fde\u63a5'})
   }catch{config=null;publish({message:'请重新连接坚果云',error:'本机连接信息不可读取'})}
  })()
  return initializing
 }
-export async function nutstoreAvailable(group:string){await startNutstore();return config?.group===group}
+export async function nutstoreAvailable(group:string){await startNutstore();return validGroup(group)&&config?.group===group}
 class DavError extends Error{constructor(readonly code:number,message:string){super(message)}}
 function statusError(code:number){
  if(code===401||code===403)return '坚果云授权失败，请检查账号与第三方应用密码'
@@ -78,7 +81,7 @@ async function request(c:Config,method:Method,path:string,data?:Uint8Array,activ
     const {invoke}=await import('@tauri-apps/api/core')
     result=await invoke<Reply>('nutstore_request',{request:payload})
    }else{
-    const response=await fetch('/api/sync/v2/local/nutstore',{method:'POST',headers:{'Content-Type':'application/json','X-Paperead-Local-Action':'nutstore'},body:JSON.stringify(payload),cache:'no-store',signal:AbortSignal.timeout(55000)})
+    const response=await fetch('/api/sync/v2/local/nutstore',{method:'POST',headers:{'Content-Type':'application/json','X-Paperead-Local-Action':'nutstore'},body:JSON.stringify(payload),cache:'no-store',signal:AbortSignal.timeout(method==='PUBLISH'?180000:55000)})
     if(!response.ok)throw new DavError(response.status,statusError(response.status))
     result=await response.json() as Reply
    }
@@ -90,32 +93,32 @@ async function request(c:Config,method:Method,path:string,data?:Uint8Array,activ
 }
 function expect(result:Reply,allowed:number[]){if(!allowed.includes(result.status))throw new DavError(result.status,statusError(result.status));return result}
 async function verify(c:Config){expect(await request(c,'PROPFIND',''),[200,207])}
-export async function connectNutstore(input:{account:string;password:string;upload:boolean},group:string){
+export async function connectNutstore(input:{account:string;password:string;upload:boolean},group:string=''){
  await startNutstore()
  const account=input.account.trim(),password=input.password.trim()
- if(!validGroup(group))throw new Error('请先启用设备同步')
+ if(group&&!validGroup(group))throw new Error('请先启用设备同步')
  if(!account||!password||account.length>254||password.length>256||account.includes(':')||/[\u0000-\u001f\u007f]/.test(account+password))throw new Error('请输入坚果云账号和第三方应用密码')
- const next={account,password,group,upload:input.upload}
+ const next={account,password,group,upload:!!group&&input.upload}
  retryAt=0
  try{await verify(next)}catch(e){throw new Error(safeError(e))}
  await saveConfig(next)
  const changed=config?.group!==group||config?.account!==account
  config=next;generation++
- if(changed){checkpointsGroup=group;checkpoints={};selectedHashes=new Set();await put('progress:'+group,{});await put('selected:'+group,[])}
+ if(changed){checkpointsGroup=group;checkpoints={};selectedHashes=new Set();if(group){await put('progress:'+group,{});await put('selected:'+group,[])}}
  publish({message:'已连接',error:undefined,total:0,ready:Object.values(checkpoints).filter(v=>v.ready).length,current:'',percent:0})
 }
 export async function setNutstoreUpload(upload:boolean){
- await startNutstore();if(!config)return
+ await startNutstore();if(!config?.group)return
  const next={...config,upload};await saveConfig(next);config=next;generation++;publish({message:upload?'等待同步':'仅下载',error:undefined})
 }
 export async function disconnectNutstore(){
- await startNutstore();const previous=config;await put('config',null);if(previous)await put('selected:'+previous.group,[]);selectedHashes=new Set();config=null;generation++;retryAt=0;publish({message:'未连接',error:undefined,total:0,ready:0,current:'',percent:0,busy:false})
+ await startNutstore();const previous=config;await put('config',null);if(previous?.group)await put('selected:'+previous.group,[]);selectedHashes=new Set();config=null;generation++;retryAt=0;publish({message:'未连接',error:undefined,total:0,ready:0,current:'',percent:0,busy:false})
 }
-export function nutstoreHashReady(group:string,hash:string){return checkpointsGroup===group&&!!checkpoints[hash]?.ready}
-export function nutstoreHashQueued(group:string,hash:string){return config?.group===group&&selectedHashes.has(hash)&&!checkpoints[hash]?.ready}
+export function nutstoreHashReady(group:string,hash:string){return validGroup(group)&&checkpointsGroup===group&&!!checkpoints[hash]?.ready}
+export function nutstoreHashQueued(group:string,hash:string){return validGroup(group)&&config?.group===group&&selectedHashes.has(hash)&&!checkpoints[hash]?.ready}
 export async function queueNutstoreHashes(group:string,hashes:string[]){
  await startNutstore()
- if(!config||config.group!==group)throw new Error('请先连接当前文献库的坚果云')
+ if(!config||!validGroup(group)||config.group!==group)throw new Error('请先连接当前文献库的坚果云')
  for(const hash of hashes)if(validHash(hash))selectedHashes.add(hash)
  await put('selected:'+group,Array.from(selectedHashes))
  publish({message:'已加入云端上传队列',error:undefined})
@@ -126,7 +129,7 @@ export async function checkNutstoreAgain(){
  try{
   await verify(config)
   for(const cp of Object.values(checkpoints))cp.checkedAt=0
-  await put('progress:'+config.group,checkpoints);publish({message:'连接正常，等待同步',error:undefined})
+  if(config.group)await put('progress:'+config.group,checkpoints);publish({message:'连接正常，等待同步',error:undefined})
  }catch(e){publish({error:safeError(e),message:'连接待重试'});throw new Error(safeError(e))}
 }
 const sizeOK=(d:VaultDoc)=>validHash(d.hash)&&Number.isSafeInteger(d.size)&&d.size>0&&d.size<=MAX_FILE
@@ -252,7 +255,9 @@ export async function listNutstoreFiles(segments:string[]){
  await startNutstore();const c=config;if(!c)throw new Error('请先连接坚果云')
  if(!segments.every(safeSegment)||segments[0]?.toLowerCase()==='paperead-v1')throw new Error('无效的网盘目录')
  const gen=generation,active=()=>gen===generation
- const result=expect(await request(c,'LIST','',undefined,active,{segments}),[207])
+ const reply=await request(c,'LIST','',undefined,active,{segments})
+ if(active()&&reply.status===404&&segments.length===1&&segments[0]===NUTSTORE_ACCOUNT_FOLDER)return {entries:[],limited:false}
+ const result=expect(reply,[207])
  if(!active())throw new Error('坚果云已断开连接')
  return decodeNutstoreListing(new TextDecoder().decode(fromBase64(result.body)),segments)
 }
@@ -282,4 +287,27 @@ export async function readNutstoreFile(entry:NutstoreEntry,onProgress:(done:numb
   if(pdf&&!new TextDecoder().decode(await blob.slice(0,1024).arrayBuffer()).includes('%PDF-'))throw new Error('该文件不是有效 PDF')
   return blob
  }finally{downloads--}
+}
+
+/** Account-authorized raw original: no device pairing, no Paperead server/relay.
+ * The account owns the ordinary file; a content suffix + conditional PUT protects existing files. */
+export async function uploadNutstoreOriginal(filename:string,blob:Blob,isActive:()=>boolean=()=>true){
+ await startNutstore();const c=config
+ if(!c||c.group)throw new Error('\u8bf7\u8fde\u63a5\u575a\u679c\u4e91\u8d26\u53f7\u6a21\u5f0f')
+ if(!blob.size||blob.size>NUTSTORE_UPLOAD_LIMIT||!/\.(pdf|md|markdown)$/i.test(filename))throw new Error('\u4ec5\u652f\u6301 32 MB \u5185 PDF / Markdown \u6587\u4ef6')
+ const gen=generation,active=()=>gen===generation&&isActive()
+ const bytes=await blob.arrayBuffer(),hash=await sha256(bytes)
+ const ext=filename.match(/\.(pdf|md|markdown)$/i)![0].toLowerCase()
+ const stem=Array.from(filename.slice(0,-ext.length).normalize('NFC').replace(/[\/\\<>:"|?*%\u0000-\u001f\u007f]/g,'_').trim()).slice(0,48).join('')||'document'
+ const name=stem+' ['+hash.slice(0,16)+']'+ext,segments=[NUTSTORE_ACCOUNT_FOLDER,name]
+ if(!active())throw new Error('cancelled')
+ expect(await request(c,'CREATE_LIBRARY','',undefined,active,{segments:[NUTSTORE_ACCOUNT_FOLDER]}),[200,201,405])
+ const reply=await request(c,'PUBLISH','',new Uint8Array(bytes),active,{segments})
+ if(!active())throw new Error('cancelled')
+ if(reply.status===412){
+  const existing=(await listNutstoreFiles([NUTSTORE_ACCOUNT_FOLDER])).entries.find(row=>row.name===name&&row.size===blob.size&&row.readable)
+  if(existing&&active()&&await sha256(await (await readNutstoreFile(existing,undefined,active)).arrayBuffer())===hash&&active())return {name,already:true}
+  throw new Error('\u4e91\u7aef\u540c\u540d\u6587\u4ef6\u5b58\u5728\uff0c\u672a\u8986\u76d6')
+ }
+ expect(reply,[200,201,204]);return {name,already:false}
 }
