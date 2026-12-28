@@ -17,7 +17,7 @@ function harness(saved,incoming){
   './localPdfState':{listLocalFolders:()=>created,readAllLocalSyncState:async()=>new Map(),isLocalFolder:()=>true,createLocalFolder:name=>{const f={id:'local-folder',name,created_at:1};created.push(f);calls.push('materialize');return f}},
   './syncV2Protocol':{...protocol,RelayClient:class{async health(){calls.push('offline-probe');return false}}},'./syncV2P2P':{},
   './syncV2Background':{drainNativeSyncBackground:async()=>({events:queue,accepted:[]}),publishNativeSyncBackground:async()=>{},confirmNativeSyncBackground:async(group,device,events)=>{for(const wireId of events)assert.equal(current.records[folder.key].id,wireId,'receipt may be removed only after durable save');queue=[];calls.push('confirm')}},
-  './nutstore':{pumpNutstore:async()=>{}}
+  './nutstore':{pumpNutstore:async()=>{}}, './workspaceTransferRelay':{}, './workspaceTransferApi':{}, './workspaceAutoWatch':{}
  },{indexedDB,window:{dispatchEvent(){}},document:{hidden:false}})
  return {api,created,calls,saved:()=>current}
 }

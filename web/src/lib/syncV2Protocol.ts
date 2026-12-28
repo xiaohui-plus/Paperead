@@ -10,7 +10,7 @@ const unhex = (value:string) => Uint8Array.from(value.match(/../g)??[], n=>parse
 export async function sha256(value:BufferSource):Promise<string>{return hex(await crypto.subtle.digest('SHA-256',value))}
 export function base64(bytes:Uint8Array):string {let result='';for(let i=0;i<bytes.length;i+=16384)result+=String.fromCharCode(...bytes.subarray(i,i+16384));return btoa(result)}
 export function fromBase64(value:string):Uint8Array{return Uint8Array.from(atob(value),c=>c.charCodeAt(0))}
-export type SyncKind='doc'|'membership'|'folder'|'mark'|'progress'|'address'|'request'|'rtc'
+export type SyncKind='doc'|'membership'|'folder'|'mark'|'progress'|'address'|'request'|'rtc'|'workspace'
 export interface SyncOp {id:string;key:string;kind:SyncKind;clock:number;actor:string;base:string|null;value:unknown;deleted?:boolean;ephemeral?:boolean}
 export interface WireEvent {id:string;tag:string;clock:number;actor:string;cipher:string;ephemeral:boolean;seq?:number}
 export interface Credentials {group:string;device:string;verifier:string;key:string;admin:boolean;lan:string[];cloud:string}

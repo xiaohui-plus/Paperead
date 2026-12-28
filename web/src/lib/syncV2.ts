@@ -10,6 +10,9 @@ import { CLOUD_SYNC, CHUNK_SIZE, MAX_FILE, RelayClient, SyncHttpError, newId, ne
 
 import {DirectSession, directIce, validDescription, RTC_GRACE_MS, RTC_SIGNAL_TTL_MS, type DirectDescription, type DirectAnswer} from './syncV2P2P'
 import {publishNativeSyncBackground,drainNativeSyncBackground,confirmNativeSyncBackground} from './syncV2Background'
+import { validWorkspaceOffer, uploadWorkspacePackage, fetchWorkspacePackage, acknowledgeWorkspacePackage, WORKSPACE_OFFER_LIMIT, type WorkspaceOffer } from './workspaceTransferRelay'
+import { workspaceTransferApi } from './workspaceTransferApi'
+import { runWorkspaceWatch, WORKSPACE_WATCH_INTERVAL, type WorkspaceWatch } from './workspaceAutoWatch'
 import {startNutstore,nutstoreAvailable,connectNutstore,disconnectNutstore,pumpNutstore,downloadNutstore,nutstoreStatus,nutstoreHashReady,nutstoreHashQueued,queueNutstoreHashes,type VaultDoc} from './nutstore'
 
 export const SYNC_V2_CHANGED='paperead:sync-v2-changed'
@@ -20,7 +23,7 @@ type LocalDoc={id:string;meta:Doc;folderId:string|null;progress:ReadingProgress;
 type RequestValue={doc:string;transfer:string;target:string;source:string;start:number;route:Route;expires:number;rtc?:DirectDescription;rtcUntil?:number}
 type Job={doc:string;transfer:string;next:number;source:string;route:Route;requestedAt:number;total:number;error?:string;directFallback?:boolean;vault?:boolean;vaultRetryAt?:number}
 type Envelope={wire:WireEvent;sent:Partial<Record<Route,boolean>>}
-interface State {peerRoutes?:Record<string,Route>;paused?:boolean;version:2;credentials:Credentials;clock:number;records:Record<string,SyncOp>;baseline:Record<string,string>;docs:Record<string,string>;folders:Record<string,string>;hashes:Record<string,{revision:number;hash:string;size:number}>;outbox:Record<string,Envelope>;cursors:Record<Route,number>;downloads:Record<string,Job>;served:Record<string,number>;deletes:{key:string;kind:SyncKind}[];peers:Record<string,{verifier:string;revoked:boolean}>}
+interface State {workspaceWatch?:WorkspaceWatch;peerRoutes?:Record<string,Route>;paused?:boolean;version:2;credentials:Credentials;clock:number;records:Record<string,SyncOp>;baseline:Record<string,string>;docs:Record<string,string>;folders:Record<string,string>;hashes:Record<string,{revision:number;hash:string;size:number}>;outbox:Record<string,Envelope>;cursors:Record<Route,number>;downloads:Record<string,Job>;served:Record<string,number>;deletes:{key:string;kind:SyncKind}[];peers:Record<string,{verifier:string;revoked:boolean}>}
 type Invite={format:'paperead-sync-v2';group:string;key:string;invite:string;verifier:string;lan:string[];expires:number}
 export type SyncV2Issue='authorization'|'network'|'service'|'storage'
 export type SyncV2Status={enabled:boolean;paused?:boolean;busy:boolean;route:Route|null;peerRoute?:Route|null;direct?:boolean;message:string;issue?:SyncV2Issue;pending:number;devices:number;onlineDevices:number;lastSync:number;downloads:{doc:string;done:number;total:number}[]}
@@ -300,9 +303,9 @@ async function applyRecord(s:State,op:SyncOp):Promise<boolean>{
 const applied=new Set<string>()
 async function applyPending(s:State){
  let modified=false
- const order:Record<SyncKind,number>={folder:0,doc:1,membership:2,mark:3,progress:4,address:5,request:6,rtc:7}
+ const order:Record<SyncKind,number>={folder:0,doc:1,membership:2,mark:3,progress:4,address:5,request:6,rtc:7,workspace:8}
  for(const op of Object.values(s.records).sort((a,b)=>order[a.kind]-order[b.kind])){
-  if(op.actor===s.credentials.device||applied.has(op.id)||op.kind==='address'||op.kind==='request'||op.kind==='rtc')continue
+  if(op.actor===s.credentials.device||applied.has(op.id)||op.kind==='address'||op.kind==='request'||op.kind==='rtc'||op.kind==='workspace')continue
   try{if(await applyRecord(s,op)){applied.add(op.id);modified=true}}catch{/* retry only the failed local materialization */}
  }
  if(modified)changed()
@@ -311,6 +314,15 @@ async function applyPending(s:State){
 async function receive(s:State,wire:WireEvent,route:Route){
  let op:SyncOp
  try{op=await decodeEvent(s.credentials,wire)}catch{return} // Invalid authenticated envelope cannot overwrite local state.
+ // Workspace offers are targeted, short-lived, cloud-only. Never mirror
+ // an offer to LAN, materialize it in the literature library, or auto-import.
+ if(op.kind==='workspace'){
+  if(!local()||route!=='cloud'||!validWorkspaceOffer(op,s.credentials)||s.peers[op.actor]?.revoked)return
+  if(s.records[op.key])return
+  const incoming=Object.values(s.records).filter(x=>x.kind==='workspace'&&validWorkspaceOffer(x,s.credentials))
+  if(incoming.length>=WORKSPACE_OFFER_LIMIT)return
+  s.records[op.key]=op;s.clock=Math.max(s.clock,op.clock);return
+ }
  if(typeof op.key!=='string'||op.key.length>300||!['doc','membership','folder','mark','progress','address','request','rtc'].includes(op.kind))return
  const parts=op.key.split(':')
  const expected=op.kind==='address'?['address','presence']: [op.kind]
@@ -702,6 +714,12 @@ export function tick():Promise<void>{
     if(!clients.lan){const cloud=await clientFor(s,'cloud');if(cloud)clients.cloud=cloud}
    }
    const route:Route|null=clients.lan?'lan':clients.cloud?'cloud':null
+   // Only the explicit per-project/per-target opt-in file set is ever checked.
+   for(const [key,op] of Object.entries(s.records))if(op.kind==='workspace'&&!validWorkspaceOffer(op,s.credentials)){
+    delete s.records[key];const o=op.value as WorkspaceOffer
+    if(o?.transfer)await dbRemove('chunks',['workspace-package',s.credentials.group,o.transfer]).catch(()=>undefined)
+   }
+   if(local())void pumpWorkspaceWatch(s)
    scheduleVault(s)
    if(!route){
     pruneDirect(s)
@@ -713,7 +731,7 @@ export function tick():Promise<void>{
    }
    if(Date.now()-lastHeartbeat>25000||previousRoute!==route){
     lastHeartbeat=Date.now();previousRoute=route
-    await emit(s,'address:'+s.credentials.device,'address',{route,at:lastHeartbeat},false,true)
+    await emit(s,'address:'+s.credentials.device,'address',{route,at:lastHeartbeat,...(local()?{workspaceTransfer:1}:{})},false,true)
     await persist()
    }
    let successfulRoute:Route|null=null,relayUnavailable=false
@@ -892,4 +910,106 @@ export async function decryptPairedWorkspaceTransfer(packet:Uint8Array){
  const plain=await unsealWorkspacePackage(s.credentials.group,s.credentials.key,packet)
  if(state!==s||s.paused)throw new Error('设备配对状态已更改')
  return plain
+}
+
+
+let workspaceSendBusy=false, workspaceWatchBusy=false, lastWorkspaceWatchCheck=0
+const workspaceFetches=new Set<string>()
+export function workspaceRelayView(){
+ const s=state
+ if(!s||!local())return {peers:[] as string[],offers:[] as WorkspaceOffer[],watch:null as WorkspaceWatch|null}
+ const peers=Object.keys(s.peers).filter(id=>workspacePeer(s,id))
+ const offers=Object.values(s.records).filter((op):op is SyncOp&{value:WorkspaceOffer}=>validWorkspaceOffer(op,s.credentials)&&!s.peers[op.actor]?.revoked)
+  .map(op=>op.value).sort((a,b)=>b.expires-a.expires)
+ return {peers,offers,watch:s.workspaceWatch??null}
+}
+function workspacePeer(s:State,target:string,requireCapability=true){
+ const advertised=s.records['address:'+target]
+ return state===s&&!s.paused&&s.credentials.cloud===CLOUD_SYNC&&
+  !!s.peers[target]&&!s.peers[target].revoked&&target!==s.credentials.device&&
+  (!requireCapability||(advertised?.actor===target&&!advertised.deleted&&
+   (advertised.value as {workspaceTransfer?:number}|undefined)?.workspaceTransfer===1))
+}
+export async function sendPairedWorkspaceRelay(plain:Uint8Array,target:string,active:()=>boolean=()=>true){
+ await hydrate();const s=state
+ if(!s||!local()||!workspacePeer(s,target)||workspaceSendBusy||!active())throw new Error('选择有效的已配对设备并确认云端同步已开启')
+ workspaceSendBusy=true
+ try{
+  const packet=await encryptPairedWorkspaceTransfer(plain)
+  const c=await clientFor(s,'cloud')
+  if(!c||!workspacePeer(s,target)||!active())throw new Error('加密中转服务暂不可用')
+  const clock=++s.clock;await persist()
+  return await uploadWorkspacePackage(c,packet,target,clock,()=>workspacePeer(s,target)&&active())
+ }finally{workspaceSendBusy=false}
+}
+export async function fetchPairedWorkspaceRelay(o:WorkspaceOffer){
+ await hydrate();const s=state
+ if(!s||!local()||s.paused||s.credentials.cloud!==CLOUD_SYNC)throw new Error('请先恢复设备同步')
+ const op=s.records['workspace:'+o.transfer+':'+s.credentials.device]
+ if(!op||!validWorkspaceOffer(op,s.credentials)||!workspacePeer(s,o.source,false))throw new Error('工作区传输不可用')
+ o=op.value
+ const fetchId=s.credentials.group+':'+o.transfer
+ if(workspaceFetches.has(fetchId))throw new Error('此工作区文件正在接收，请稍后')
+ workspaceFetches.add(fetchId)
+ try{
+ const key=['workspace-package',s.credentials.group,o.transfer]
+ const active=()=>workspacePeer(s,o.source,false)&&state===s&&o.expires>Date.now()
+ let packet:Uint8Array
+ const cached=await dbGet<Blob>('chunks',key)
+ const c=await clientFor(s,'cloud')
+ if(cached){
+  packet=new Uint8Array(await cached.arrayBuffer())
+  if(packet.byteLength!==o.size||await sha256(new Uint8Array(packet))!==o.hash)throw new Error('本机工作区传输缓存校验失败')
+ }else{
+  if(!c)throw new Error('加密中转服务暂不可用')
+  packet=await fetchWorkspacePackage(c,o,active)
+  if(!active())throw new Error('配对状态已改变')
+  await dbPut('chunks',key,new Blob([new Uint8Array(packet)]))
+ }
+ // ACK only after the verified encrypted package is durable in local IndexedDB.
+ const plain=await decryptPairedWorkspaceTransfer(packet)
+ if(c&&active())await acknowledgeWorkspacePackage(c,o,active)
+ return plain
+ }finally{workspaceFetches.delete(fetchId)}
+}
+export async function forgetPairedWorkspaceRelay(transfer:string){
+ await hydrate();const s=state;if(!s)return
+ const key='workspace:'+transfer+':'+s.credentials.device
+ if(!s.records[key]||s.records[key].kind!=='workspace')return
+ await dbRemove('chunks',['workspace-package',s.credentials.group,transfer])
+ delete s.records[key];await persist();publish()
+}
+export async function enableWorkspaceAutoTransfer(input:{projectId:string;workspaceId:string;target:string;paths:string[];digest:string}){
+ await hydrate();const s=state
+ if(!s||!local()||!workspacePeer(s,input.target)||!input.paths.length||input.paths.length>100||
+   !/^[a-f0-9]{64}$/.test(input.digest))throw new Error('工作区自动发送设置无效')
+ const binding=await workspaceTransferApi.status(input.projectId)
+ if(binding.root_changed||binding.workspace_id!==input.workspaceId)throw new Error('请重新明确选择工作目录')
+ s.workspaceWatch={...input,paths:[...new Set(input.paths)],lastSent:Date.now()}
+ await persist();publish()
+}
+export async function stopWorkspaceAutoTransfer(){
+ await hydrate();const s=state;if(!s)return
+ delete s.workspaceWatch;await persist();publish()
+}
+async function pumpWorkspaceWatch(s:State){
+ const watch=s.workspaceWatch
+ if(!watch||watch.paused||workspaceWatchBusy||workspaceSendBusy||Date.now()-lastWorkspaceWatchCheck<WORKSPACE_WATCH_INTERVAL)return
+ lastWorkspaceWatchCheck=Date.now();workspaceWatchBusy=true
+ const active=()=>workspacePeer(s,watch.target)&&s.workspaceWatch===watch&&!watch.paused
+ try{
+  if(!active()){watch.paused=true;watch.issue='配对设备或云端同步不可用';await persist();publish();return}
+  const result=await runWorkspaceWatch(watch,{active,status:workspaceTransferApi.status,
+   selected:workspaceTransferApi.export,send:sendPairedWorkspaceRelay})
+  if(result.status==='paused'){watch.paused=true;watch.issue=result.issue;await persist();publish()}
+  if(result.status==='sent'&&active()){watch.digest=result.digest;watch.lastSent=Date.now();watch.issue=undefined;await persist();publish()}
+ }catch(e){
+  // Missing/moved/invalid files pause the explicit watch. A transient relay
+  // failure can retry at the next bounded scan; never widen the selected set.
+  if(active()){
+   watch.issue=e instanceof Error?e.message:'自动发送暂不可用'
+   if(/文件路径|工作区或文件状态|工作目录/.test(watch.issue))watch.paused=true
+   await persist().catch(()=>undefined);publish()
+  }
+ }finally{workspaceWatchBusy=false}
 }
