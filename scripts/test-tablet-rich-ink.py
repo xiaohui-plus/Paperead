@@ -14,10 +14,14 @@ root=pathlib.Path(__file__).resolve().parents[1]
 run=root/'.tmp'/'tablet-rich-ink-test';run.mkdir(parents=True,exist_ok=True)
 pdf=run/'mobile-study-test.pdf'
 doc=fitz.open()
-for i in range(3):
+for i in range(2):
  p=doc.new_page(width=595,height=842)
  p.insert_text((65,90),f'PAPEREAD MOBILE STUDY FIXTURE - PAGE {i+1}',fontsize=19)
  for y in range(125,760,40):p.insert_text((65,y),'An original test paragraph for reading, highlighting and annotation.',fontsize=12)
+# Real image-only page: no textLayer glyphs, but all pen marks must work.
+scan=fitz.open();scanpage=scan.new_page(width=595,height=842)
+for y in range(100,760,40):scanpage.insert_text((65,y),'Synthetic image-only study page.',fontsize=14)
+scanimage=scanpage.get_pixmap(matrix=fitz.Matrix(1.5,1.5));p=doc.new_page(width=595,height=842);p.insert_image(p.rect,stream=scanimage.tobytes('png'));scan.close()
 doc.save(pdf);doc.close()
 def wait(fn,sec=30):
  end=time.monotonic()+sec;err=None
@@ -120,8 +124,9 @@ try:
    for i,p in enumerate(pressures[1:],1):
     cdp('Input.dispatchMouseEvent',{'type':'mouseMoved','x':x+i*14,'y':y+(i%3)*5,'buttons':1,'pointerType':'pen','force':p});time.sleep(.035)
    cdp('Input.dispatchMouseEvent',{'type':'mouseReleased','x':x+112,'y':y,'button':'left','buttons':0,'clickCount':1,'pointerType':'pen','force':0})
- wait(lambda:js("document.querySelectorAll('.tablet-pen-button[data-brush]').length===4"))
- snap('tablet-four-pens.png')
+ wait(lambda:js("document.querySelectorAll('.tablet-pen-button[data-brush]').length===6"))
+ snap('tablet-six-pens.png')
+ js("(()=>{window.qaInkTiming=[];let latest=null;document.addEventListener('pointermove',e=>{if(e.pointerType==='pen'&&e.buttons)latest=performance.now()},true);new MutationObserver(rows=>{if(latest===null)return;for(const r of rows)if(r.target.matches?.('.pdf-draw-layer[data-pdf-live-ink=pen] path')&&r.attributeName==='d'){window.qaInkTiming.push(performance.now()-latest);latest=null;break}}).observe(document.body,{subtree:true,attributes:true,attributeFilter:['d']});return true})()" )
  classic=brush('tablet-pen');tap(classic)
  wait(lambda:js("!!document.querySelector('.tablet-pen-settings')"))
  tap('.tablet-pen-settings [aria-label=粉色]')
@@ -137,20 +142,72 @@ try:
  snap('tablet-brush-settings.png')
  tap('.tablet-pen-settings-close')
  stroke(3);wait(lambda:len(rows())==4)
+ gel=brush('tablet-gel');stroke(4);wait(lambda:len(rows())==5)
+ fine=brush('tablet-fineliner');stroke(5);wait(lambda:len(rows())==6)
  strokes=[a['strokes'][0] for a in rows()]
- measured=[dict(color=s['color'],width=s['width'],opacity=s['opacity'],mode=s['ink']['mode'],points=len(s['points']),pressure_min=min(s['ink']['pressure']) if s['ink'].get('pressure') else None,pressure_max=max(s['ink']['pressure']) if s['ink'].get('pressure') else None) for s in strokes]
+ measured=[dict(color=s['color'],width=s['width'],opacity=s['opacity'],mode=s['ink']['mode'],profile=s['ink'].get('profile'),points=len(s['points']),pressure_min=min(s['ink']['pressure']) if s['ink'].get('pressure') else None,pressure_max=max(s['ink']['pressure']) if s['ink'].get('pressure') else None) for s in strokes]
  print('saved strokes',measured,flush=True)
  assert any(s['ink']['mode']=='uniform' and abs(s['width']-1.6)<.01 and s['opacity']==1 for s in strokes)
  assert any(s['ink']['mode']=='pressure' and s['color']=='#666b73' and s['opacity']==.58 for s in strokes)
  assert any(s['ink']['mode']=='pressure' and s['color']=='#b83f4a' and s['width']>5.4 for s in strokes)
  assert classicRow['width']>2.6 and min(classicRow['ink']['pressure'])<.4 and max(classicRow['ink']['pressure'])>.7
- snap('tablet-four-strokes.png')
+ assert {s['ink'].get('profile') for s in strokes}=={'fountain','ballpoint','pencil','brush','gel','fineliner'},strokes
+ timing=sorted(js('window.qaInkTiming'));assert len(timing)>=6,timing
+ measuredTiming={'samples':len(timing),'median_ms':round(timing[len(timing)//2],2),'p95_ms':round(timing[min(len(timing)-1,int(len(timing)*.95))],2),'max_ms':round(timing[-1],2)}
+ print('browser pointermove-to-live-SVG mutation ms (not physical latency)',measuredTiming,flush=True)
+ snap('tablet-six-strokes.png')
+ # Finger is navigation by default for every tool; a pen stroke stays on the
+ # page and the original tool remains selected. Touch-only pinch changes PDF zoom.
+ time.sleep(.35)
+ view=boxes('.pdf-view');x=max(view['x']+200,180);y=view['y']+280
+ top=js("document.querySelector('.pdf-view').scrollTop")
+ touch('touchStart',[(x,y)]);touch('touchMove',[(x,y-80)]);touch('touchEnd',[]);time.sleep(.3)
+ assert len(rows())==6 and js("document.querySelector('.pdf-view').scrollTop")>=top+40,(top,js("document.querySelector('.pdf-view').scrollTop"))
+ width=js("document.querySelector('.pdf-page-frame').getBoundingClientRect().width")
+ touch('touchStart',[(x-50,y),(x+50,y)]);touch('touchMove',[(x-82,y),(x+82,y)]);touch('touchEnd',[])
+ wait(lambda:js("document.querySelector('.pdf-page-frame').getBoundingClientRect().width")>width*1.01,15)
+ assert len(rows())==6
+ js("document.querySelector('.pdf-view').scrollTop=0");time.sleep(.6)
+ # Actual pen inputs with underscore/wave tools on PDF text. No native
+ # selection or floating note editor is needed; marks are saved as ink.
+ span=js("(()=>{let e=[...document.querySelectorAll('.pdf-page-frame .textLayer span')].find(n=>{let r=n.getBoundingClientRect();return n.textContent.includes('original test paragraph')&&r.top>100&&r.bottom<620});if(!e)return null;let r=e.getBoundingClientRect();return{x:r.left+8,y:r.bottom+3,w:r.width};})()")
+ assert span, 'visible text fixture not found'
+ def mark(which,count,dy=0):
+  sel='.tablet-pen-button[data-tool='+which+']';tap(sel);wait(lambda:js("document.querySelector("+json.dumps(sel)+")?.getAttribute('aria-pressed')==='true'"))
+  x=span['x'];y=span['y']+dy;end=x+min(130,span['w']-14)
+  cdp('Input.dispatchMouseEvent',{'type':'mousePressed','x':x,'y':y,'button':'left','buttons':1,'clickCount':1,'pointerType':'pen','force':.7})
+  for i in range(1,8):cdp('Input.dispatchMouseEvent',{'type':'mouseMoved','x':x+(end-x)*i/8,'y':y,'buttons':1,'pointerType':'pen','force':.7});time.sleep(.02)
+  cdp('Input.dispatchMouseEvent',{'type':'mouseReleased','x':end,'y':y,'button':'left','buttons':0,'clickCount':1,'pointerType':'pen','force':0})
+  wait(lambda:len(rows())==count)
+ mark('underline',7);mark('wavy',8,7)
+ marks=[a for a in rows() if not a['strokes'][0].get('ink')]
+ assert len(marks)==2 and all(a['block_id']=='__draw_stroke__' for a in marks),marks
+ lines=sorted([a['strokes'][0]['points'] for a in marks],key=len)
+ assert len(lines[0])==2 and abs(lines[0][0][1]-lines[0][1][1])<1e-7 and len(lines[1])>8 and max(p[1] for p in lines[1])-min(p[1] for p in lines[1])>.001,lines
+ assert not js("!!document.querySelector('.selection-toolbar')")
+ snap('tablet-mark-tools.png')
+ # Finger never erases or draws with a marking tool active.
+ time.sleep(.35);touch('touchStart',[(x,y)]);touch('touchMove',[(x,y-55)]);touch('touchEnd',[]);time.sleep(.3);assert len(rows())==8
+ # Real scan page has no PDF text glyphs. Direct marks retain raw page geometry.
+ js("document.querySelector('.pdf-page[data-page=\"3\"]').scrollIntoView({block:'start'})")
+ wait(lambda:js("!!document.querySelector('.pdf-page[data-page=\"3\"] canvas')"),30)
+ time.sleep(.5)
+ assert js("document.querySelectorAll('.pdf-page[data-page=\"3\"] .textLayer span').length===0")
+ scanframe=boxes('.pdf-page[data-page=\"3\"] .pdf-page-frame');view=boxes('.pdf-view')
+ span={'x':max(scanframe['x']+100,view['x']+150),'y':max(scanframe['y']+160,view['y']+150),'w':200}
+ mark('underline',9);mark('wavy',10,24);mark('highlight',11,55)
+ scanmarks=[a for a in rows() if a['page']==3]
+ assert len(scanmarks)==3 and all(a['block_id']=='__draw_stroke__' for a in scanmarks),scanmarks
+ assert sorted(len(a['strokes'][0]['points']) for a in scanmarks)[:2]==[2,2]
+ assert any(a['kind']=='highlight' and a['strokes'][0]['opacity']<.5 for a in scanmarks)
+ snap('tablet-scan-marks.png')
+
  # Undo and redo via real app controls, then confirm hardware pressure storage survives reload.
- click('.mobile-reader-heading [aria-label=撤销]');wait(lambda:len(rows())==3)
+ click('.mobile-reader-heading [aria-label=撤销]');wait(lambda:len(rows())==10)
  # Redo may be exposed through the more menu. Verify saved remaining rows across reload.
  cdp('Page.reload');wait(lambda:js("document.querySelector('.tablet-pen-layer')?.dataset.active==='true'&&!!document.querySelector('.pdf-page-frame canvas')"),60)
- assert len(rows())==3
- assert js("localStorage.getItem('paperead.tabletInkBrush')")== 'tablet-brush'
+ assert len(rows())==10 and len([a for a in rows() if a['page']==3])==2
+ assert js("localStorage.getItem('paperead.tabletInkBrush')")== 'tablet-fineliner'
  assert js("JSON.parse(localStorage.getItem('paperead.penPrefs.tablet-brush')).inkHex")=='#b83f4a'
  assert js("!localStorage.getItem('paperead.penPrefs.pen')") # desktop pen never mutated
  # Reflow selection tools remain text-only (no unsupported freehand on HTML blocks).
@@ -161,8 +218,8 @@ try:
  assert js("!document.querySelector('.tablet-pen-button[data-brush]')")
  size(390,844);time.sleep(.4)
  assert js("!document.querySelector('.tablet-pen-tray')")
- (run/'results.json').write_text(json.dumps({'passed':True,'paper_fixture':pdf.name,'device':'Edge CDP tablet/phone simulation','strokes':measured,'undo_remaining':3,'checks':['four writing presets','real pressure and uniform lines','independent settings','undo','reload persistence','text-only reflow','phone tray absent','desktop pen preference unchanged']},ensure_ascii=False,indent=2),encoding='utf-8')
- print('PASS four independently configured tablet writing profiles, actual pen pressure/uniform strokes, undo, persisted reload, phone and reflow')
+ (run/'results.json').write_text(json.dumps({'passed':True,'paper_fixture':pdf.name,'device':'Edge CDP tablet/phone simulation','strokes':measured,'undo_remaining':10,'browser_event_to_live_svg_ms':measuredTiming,'checks':['six distinct nib profiles', 'finger navigation and pinch', 'stylus underline and wave','image-only PDF marks and highlighter','real pressure and uniform lines','independent settings','undo','reload persistence','text-only reflow','phone tray absent','desktop pen preference unchanged']},ensure_ascii=False,indent=2),encoding='utf-8')
+ print('PASS six nibs, finger pan/pinch, stylus underline/wave, undo, persistence, phone and reflow')
 finally:
  browser.terminate();server.shutdown();vite.terminate();vitelog.close()
  conf.unlink(missing_ok=True)

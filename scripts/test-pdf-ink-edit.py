@@ -107,7 +107,7 @@ try:
  snap('pen-saved-pressure.png')
  # Stylus-only switch rejects touch strokes without changing existing ink.
  tap('.tablet-pen-button[data-tool=pen]');wait(lambda:js("!!document.querySelector('.tablet-pen-settings')"))
- tap('.tablet-pen-settings [aria-label="仅手写笔落墨"]');assert js("window.prefs('pen').stylusOnly")
+ assert js("window.prefs('tablet-pen').stylusOnly")
  snap('pen-new-settings.png');tap('.tablet-pen-settings-close');time.sleep(.75)
  touch('touchStart',[(sx,sy+45)]);touch('touchMove',[(sx+80,sy+45)]);touch('touchEnd',[]);time.sleep(.4)
  assert js('window.saved.length')==1
@@ -148,7 +148,7 @@ try:
  # Enable opt-in shape snapping and hold a rough rectangle without releasing.
  js("document.querySelector('.tablet-pen-button[data-tool=pen]').scrollIntoView({block:'nearest',inline:'nearest'})");time.sleep(.2);click('.tablet-pen-button[data-tool=pen]');wait(lambda:js("window.currentTool==='pen'"));click('.tablet-pen-button[data-tool=pen]')
  wait(lambda:js("!!document.querySelector('.tablet-pen-settings')"))
- click('.tablet-pen-settings [aria-label="停笔吸附形状"]');assert js("window.prefs('pen').snapShape")
+ click('.tablet-pen-settings [aria-label="停笔吸附形状"]');assert js("window.prefs('tablet-pen').snapShape")
  click('.tablet-pen-settings-close')
  x,y=sx+220,sy+155
  shape=[(x,y),(x+35,y+1),(x+70,y),(x+72,y+30),(x+70,y+65),(x+35,y+64),(x,y+65),(x+1,y+30),(x,y)]

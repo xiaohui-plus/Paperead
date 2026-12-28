@@ -2,7 +2,7 @@
    on phones, and the desktop PdfAnnotToolbar retains its own styles/prefs. */
 .app.mobile-reader-app .tablet-pen-layer { display: contents; }
 .app.mobile-reader-app .tablet-pen-layer[data-active='false'],
-.app.mobile-reader-app:has(.mobile-sheet:not([data-sheet-hidden='true'])) .tablet-pen-layer { display: none; }
+.app.mobile-reader-app:has(.mobile-sheet:not(.tablet-reader-side-panel):not([data-sheet-hidden='true'])) .tablet-pen-layer { display: none; }
 .app.mobile-reader-app .mobile-reader-topbar .tablet-pen-tray {
   position: fixed;
   z-index: 3;
@@ -209,3 +209,4 @@
 .app.mobile-reader-app .tablet-pen-tray[data-dragging='true'] * {
   cursor:grabbing!important;transition:none!important;
 }
+.tablet-ink-hint{display:block;text-align:center;color:var(--text-muted,#667085);margin:0 0 6px;font-size:11px}

@@ -107,7 +107,7 @@ try:
  snap('pen-saved-pressure.png')
  # Stylus-only switch rejects touch strokes without changing existing ink.
  tap('.tablet-pen-button[data-tool=pen]');wait(lambda:js("!!document.querySelector('.tablet-pen-settings')"))
- tap('.tablet-pen-settings [aria-label="仅手写笔落墨"]');assert js("window.prefs('pen').stylusOnly")
+ assert js("document.querySelector('.tablet-pen-settings [aria-label=\"仅手写笔落墨\"]').getAttribute('aria-checked')==='true'")
  snap('pen-new-settings.png');tap('.tablet-pen-settings-close');time.sleep(.75)
  touch('touchStart',[(sx,sy+45)]);touch('touchMove',[(sx+80,sy+45)]);touch('touchEnd',[]);time.sleep(.4)
  assert js('window.saved.length')==1

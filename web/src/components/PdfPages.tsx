@@ -19,6 +19,7 @@ import { mergeWaveLineRects, waveRoomRatio } from '../lib/pdfWaveUnderline'
 import { InkBounds, InkTrace, pointInRect, pointerSamples, rectangleOutline, type InkPoint } from '../lib/pdfInkInput'
 import { inkBox, inkRect, lassoHits, moveInk, scaleInk, transformInk, snapInkShape } from '../lib/pdfInkEdit'
 import { savedInkPath, eraseInkStroke } from '../lib/pdfInkGeometry'
+import { snapPenMark } from '../lib/pdfPenMark'
 import { mediaUrl, isMobileShell } from '../lib/mobile'
 import { mobilePdfPixelRatio, mobilePdfRasterUrl } from '../lib/mobilePdfResolution'
 import type { Block, ReaderQuoteDraft } from '../types'
@@ -33,7 +34,7 @@ import type {
   ReadingHighlight,
 } from '../lib/library'
 import { ANNOTATION_COLOR_HEX } from '../lib/library'
-import { penPrefs, eraserPrefs, activeTabletInkBrush } from '../lib/annotationPrefs'
+import { penPrefs, eraserPrefs, activeTabletInkBrush, TABLET_INK_PROFILES } from '../lib/annotationPrefs'
 import { PdfMarginNotes } from './WordCommentMargin'
 import type { AnnotationActions } from './Annotations'
 import { PDF_VIEWPORT_RESIZED, PDF_PANE_PANNED } from '../lib/pdfViewport'
@@ -389,7 +390,8 @@ interface DrawGesture {
   page: number
   frame: HTMLElement
   capture: HTMLDivElement
-  tool: PdfDrawTool
+  tool: PdfDrawTool | 'underline' | 'wavy'
+  textMark?: 'highlight'|'underline'|'wavy'
   bounds: InkBounds
   trace: InkTrace | null
   annotationColor: AnnotationColor
@@ -992,6 +994,13 @@ export const PdfPages = memo(function PdfPages({
   // 工具状态由顶栏统一持有：hand＝平移；其余非空值为标注/绘制工具；null＝普通文本选择
   const pan = tool === 'hand'
   const activeTool: PdfAnnotTool | null = tool && tool !== 'hand' ? (tool as PdfAnnotTool) : null
+  // Match the tablet reader's physical-class gate; landscape phones remain reading-first.
+  const detectTabletInk = () => isMobileShell() && window.matchMedia('(min-width: 760px) and (min-height: 540px)').matches &&
+    !(/iPhone|iPod|Android.*Mobile/i.test(navigator.userAgent) && !/iPad/i.test(navigator.userAgent) && !(navigator.maxTouchPoints>0 && Math.min(screen.width,screen.height)>=760))
+  const [tabletInput,setTabletInput]=useState(detectTabletInk)
+  useEffect(()=>{const mq=window.matchMedia('(min-width: 760px) and (min-height: 540px)');const update=()=>setTabletInput(detectTabletInk());update();mq.addEventListener('change',update);return ()=>mq.removeEventListener('change',update)},[])
+  const tabletMarkMode = tabletInput && isPdfTextTool(activeTool)
+  const drawingMode = isPdfDrawTool(activeTool) || tabletMarkMode
   // 空白处拖选与页框 mouseup 可能各提交一次，用短时间去重避免建两条一样的标注
   const lastMarkRef = useRef<{ key: string; at: number } | null>(null)
   const [editing, setEditing] = useState<{
@@ -1052,7 +1061,7 @@ export const PdfPages = memo(function PdfPages({
       const el = autoTipRef.current
       if (!el) return
       const selection = window.getSelection()
-      if (pan || isPdfDrawTool(activeTool) || (selection && !selection.isCollapsed)) {
+      if (pan || drawingMode || (selection && !selection.isCollapsed)) {
         el.style.display = 'none'
         return
       }
@@ -1281,7 +1290,7 @@ export const PdfPages = memo(function PdfPages({
   // Mobile pinch zoom changes the PDF pane, not the surrounding application.
   useEffect(() => {
     const el = scrollRef.current
-    if (!el || !isMobileShell() || !active || isPdfDrawTool(activeTool)) return
+    if (!el || !isMobileShell() || !active || drawingMode) return
     let distance = 0
     const span = (touches: TouchList) => Math.hypot(touches[0].clientX-touches[1].clientX,touches[0].clientY-touches[1].clientY)
     const start = (e:TouchEvent) => {
@@ -1297,7 +1306,7 @@ export const PdfPages = memo(function PdfPages({
     el.addEventListener('touchstart',start,{passive:false});el.addEventListener('touchmove',move,{passive:false})
     el.addEventListener('touchend',end);el.addEventListener('touchcancel',end)
     return ()=>{el.removeEventListener('touchstart',start);el.removeEventListener('touchmove',move);el.removeEventListener('touchend',end);el.removeEventListener('touchcancel',end)}
-  }, [active,activeTool])
+  }, [active,activeTool,drawingMode])
 
   // 手型工具：pointer capture 保证指针移出容器后仍然跟手，拖到哪儿滚到哪儿
   const onPanPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
@@ -1976,7 +1985,7 @@ export const PdfPages = memo(function PdfPages({
     // 手型工具下是拖拽平移，不弹划词工具条
     if (pan) return
     // 自由绘制工具自己处理落笔，不做文本选择
-    if (isPdfDrawTool(activeTool)) return
+    if (drawingMode) return
     // 三击由 click 里的整行选区自己提交，这里不重复触发
     if (event.detail >= 3) return
     // 双击选词同样要弹工具条；双击命中已有批注时由双击处理逻辑清掉选区
@@ -1987,7 +1996,7 @@ export const PdfPages = memo(function PdfPages({
   const mobileSelectionRef = useRef(readSelection)
   mobileSelectionRef.current=readSelection
   useEffect(()=>{
-    if(!active || !isMobileShell() || !useTextLayer || pan || isPdfDrawTool(activeTool))return
+    if(!active || !isMobileShell() || !useTextLayer || pan || drawingMode)return
     let timer=0
     const changed=()=>{
       window.clearTimeout(timer)
@@ -2072,7 +2081,7 @@ export const PdfPages = memo(function PdfPages({
    * 双击仍走原逻辑切到批注栏，所以这里延时后再弹，双击会被取消。
    */
   const onFrameClick = (event: ReactMouseEvent<HTMLDivElement>) => {
-    if (isPdfDrawTool(activeTool)) return
+    if (drawingMode) return
     if (event.detail > 1 && pdfSide === 'zh') {
       // 三击：把原生选区扩到整行。译文层合并后一行就是一个 span，左右栏各自独立。
       if (event.detail === 3) {
@@ -2111,7 +2120,7 @@ export const PdfPages = memo(function PdfPages({
    * 图层的事件，而是用归一化坐标反查——既能双击定位，也不影响正常划词。
    */
   const onFrameDoubleClick = (event: ReactMouseEvent<HTMLDivElement>) => {
-    if (pan || isPdfDrawTool(activeTool)) return
+    if (pan || drawingMode) return
     if (peekTimer.current) {
       window.clearTimeout(peekTimer.current)
       peekTimer.current = null
@@ -2188,7 +2197,34 @@ export const PdfPages = memo(function PdfPages({
   }
 
   const lastPenSeen = useRef(0)
+  // Draw mode suppresses native touch-action; track finger-only navigation
+  // ourselves so every pen/marker/eraser remains selected during pan/pinch.
+  const fingers=useRef(new Map<number,{x:number;y:number}>())
+  const pinchDistance=useRef(0)
   const fingerPanRef=useRef<{id:number;x:number;y:number;left:number;top:number}|null>(null)
+  const distanceBetweenFingers=()=>{const a=[...fingers.current.values()];return a.length===2?Math.hypot(a[0].x-a[1].x,a[0].y-a[1].y):0}
+  const releaseFinger=(event:ReactPointerEvent<HTMLDivElement>)=>{
+    if(!fingers.current.delete(event.pointerId))return false
+    pinchDistance.current=distanceBetweenFingers()
+    try{if(event.currentTarget.hasPointerCapture(event.pointerId))event.currentTarget.releasePointerCapture(event.pointerId)}catch{}
+    return true
+  }
+  const cancelFingers=(view:HTMLDivElement)=>{const ids=[...fingers.current.keys()];fingers.current.clear();pinchDistance.current=0;for(const id of ids){try{if(view.hasPointerCapture(id))view.releasePointerCapture(id)}catch{}}}
+  const beginFinger=(event:ReactPointerEvent<HTMLDivElement>)=>{
+    if(drawRef.current || (lastPenSeen.current && performance.now()-lastPenSeen.current<250))return
+    fingers.current.set(event.pointerId,{x:event.clientX,y:event.clientY})
+    pinchDistance.current=distanceBetweenFingers()
+    event.preventDefault();try{event.currentTarget.setPointerCapture(event.pointerId)}catch{}
+  }
+  const moveFinger=(event:ReactPointerEvent<HTMLDivElement>)=>{
+    const prev=fingers.current.get(event.pointerId),view=scrollRef.current
+    if(!prev||!view)return false
+    event.preventDefault();fingers.current.set(event.pointerId,{x:event.clientX,y:event.clientY})
+    if(fingers.current.size===1){view.scrollLeft+=prev.x-event.clientX;view.scrollTop+=prev.y-event.clientY;if(fitComparison)view.dispatchEvent(new CustomEvent(PDF_PANE_PANNED,{bubbles:true}))}
+    else if(fingers.current.size===2){const next=distanceBetweenFingers(),base=pinchDistance.current,ratio=base?next/base:1;if(ratio>1.06||ratio<.94){zoomWheel.current?.(ratio>1?1:-1);pinchDistance.current=next}else if(!base)pinchDistance.current=next}
+    return true
+  }
+  useEffect(()=>{const view=scrollRef.current;if(view)cancelFingers(view)},[drawingMode,active,activeTool])
   const [erasePreview, setErasePreview] = useState<Map<string, PdfStroke[]> | null>(null)
   const eraseRef = useRef<EraseSession | null>(null)
   const erasePaintRaf = useRef<number | null>(null)
@@ -2249,7 +2285,7 @@ export const PdfPages = memo(function PdfPages({
     laserInk.current.clear()
   }, [])
 
-  const isDrawTool = isPdfDrawTool(activeTool)
+  const isDrawTool = drawingMode
 
   const frameAtPoint = (clientX: number, clientY: number) => {
     const el = document.elementFromPoint(clientX, clientY) as HTMLElement | null
@@ -2348,7 +2384,7 @@ export const PdfPages = memo(function PdfPages({
     node.style.opacity = '1'
   }
 
-  const writingPrefs = () => penPrefs(isMobileShell() && scrollRef.current?.closest('.app')?.querySelector('[data-pen-tray="tablet"]') ? activeTabletInkBrush() : 'pen')
+  const writingPrefs = () => penPrefs(tabletInput ? activeTabletInkBrush() : 'pen')
   const beginDraw = (event: ReactPointerEvent<HTMLDivElement>) => {
     const isPen = event.pointerType === 'pen'
     if (isPen) lastPenSeen.current = performance.now()
@@ -2356,16 +2392,18 @@ export const PdfPages = memo(function PdfPages({
     if (!active || !isDrawTool || !annotationActions || editBusy.current || drawRef.current || (!penEraser && event.button !== 0) || !event.isPrimary) return false
     if (event.pointerType === 'touch' && lastPenSeen.current>0 && performance.now()-lastPenSeen.current<500) return false
     if (activeTool==='pen' && writingPrefs().stylusOnly && !isPen) return false
+    if (tabletInput && event.pointerType==='touch' && (activeTool!=='pen'||writingPrefs().stylusOnly))return false
     const hit = frameAtPoint(event.clientX, event.clientY)
     if (!hit) return false
     event.preventDefault()
     try { event.currentTarget.setPointerCapture(event.pointerId) } catch { /* capture can be unavailable */ }
     const p = pointInRect(event.nativeEvent, hit.rect)
-    const drawTool = penEraser ? 'eraser' : activeTool as PdfDrawTool
+    const textMark = tabletMarkMode && isPdfTextTool(activeTool)?activeTool:undefined
+    const drawTool = penEraser ? 'eraser' : textMark==='highlight'?'marker':(activeTool as DrawGesture['tool'])
     const bounds = new InkBounds(hit.frame, hit.rect)
     const d: DrawGesture = {
       page: hit.page, frame: hit.frame, capture: event.currentTarget, pointerId: event.pointerId,
-      tool: drawTool, bounds, trace: null, annotationColor: 'blue',
+      tool: drawTool, bounds, trace: null, annotationColor: 'blue', textMark:penEraser?undefined:textMark,
     }
     drawRef.current = d
     if (drawTool === 'lasso') {
@@ -2402,12 +2440,13 @@ export const PdfPages = memo(function PdfPages({
     }
     // Style and coordinate system are captured at pointerdown, not read during
     // movement. The final annotation therefore exactly matches its preview.
-    const prefs = drawTool === 'pen' ? writingPrefs() : penPrefs(drawTool)
+    const prefs = drawTool === 'pen' ? writingPrefs() : penPrefs(textMark??drawTool)
+    const profile = tabletInput && drawTool==='pen'?TABLET_INK_PROFILES[activeTabletInkBrush()]:undefined
     d.annotationColor = prefs.color
     d.snapEnabled=drawTool==='pen'&&!prefs.straight&&prefs.snapShape===true
     d.trace = new InkTrace(hit.frame, drawTool, p, {
-      color: prefs.inkHex ?? ANNOTATION_COLOR_HEX[prefs.color], width: prefs.width, opacity: prefs.opacity,
-    }, (drawTool === 'pen' || drawTool === 'marker') && prefs.straight, {width:hit.rect.width,height:hit.rect.height,pressure:prefs.pressure!==false,stylus:isPen})
+      color: prefs.inkHex ?? ANNOTATION_COLOR_HEX[prefs.color], width: textMark==='highlight'?16:prefs.width, opacity: textMark==='highlight'?.38:prefs.opacity,
+    }, !!textMark||((drawTool === 'pen' || drawTool === 'marker') && prefs.straight), {width:hit.rect.width,height:hit.rect.height,pressure:prefs.pressure!==false,stylus:isPen,profile})
     return true
   }
 
@@ -2584,6 +2623,14 @@ export const PdfPages = memo(function PdfPages({
     const trace = d.trace
     if (!trace) return
     if (!commit) { trace.dispose(); return }
+    // On release, align near text baselines without hiding an unsnapped mark
+    // on a scanned PDF. No expensive glyph/layout reads during writing.
+    if(d.textMark&&trace.points.length>1){
+      const bounds=d.frame.getBoundingClientRect()
+      const rows=Array.from(d.frame.querySelectorAll('.textLayer span')).map(node=>{const a=node.getBoundingClientRect();return {left:a.left-bounds.left,right:a.right-bounds.left,top:a.top-bounds.top,bottom:a.bottom-bounds.top}})
+      const snapped=snapPenMark(trace.points[0],trace.points[trace.points.length-1],bounds.width,bounds.height,rows,d.textMark==='highlight')
+      if(snapped)trace.setMarkEndpoints(...snapped)
+    }
     trace.flush(true)
     if (d.tool === 'laser') {
       trace.finishLaser()
@@ -2595,7 +2642,8 @@ export const PdfPages = memo(function PdfPages({
       return
     }
     if (!annotationActions) { trace.dispose(); return }
-    const rect = bboxOf(d.snapped??trace.points)
+    const renderedPoints=trace.renderedPoints()
+    const rect = bboxOf(d.snapped??renderedPoints)
     const base = {
       source: 'en' as const,
       start: 0, end: 0, color: d.annotationColor, line_style: null,
@@ -2614,20 +2662,20 @@ export const PdfPages = memo(function PdfPages({
     if (d.tool === 'rect') {
       if (rect.w < .01 || rect.h < .01) { trace.dispose(); return }
       const outline = rectangleOutline(trace.points[0], trace.points[1] ?? trace.points[0])
-      saveInk(d, { ...base, block_id: '', kind: 'ink', strokes: [strokeOf(outline)] }, rect, '矩形框选区域')
+      saveInk(d, { ...base, block_id: tabletInput?DRAW_STROKE_BLOCK_ID:'', kind: 'ink', strokes: [strokeOf(outline)] }, rect, '矩形框选区域')
       return
     }
     // The server permits 20,000 points per stroke. Split unusually long
     // gestures without losing geometry; carry the shared endpoint across chunks.
     const strokes: PdfStroke[] = []
-    for (let i = 0; i < trace.points.length; i += 19999) {
-      const points = trace.points.slice(i, i + 20000)
+    for (let i = 0; i < renderedPoints.length; i += 19999) {
+      const points = renderedPoints.slice(i, i + 20000)
       if (i && points.length < 2) break
       strokes.push(strokeOf(points))
     }
     saveInk(d, {
       ...base, block_id: DRAW_STROKE_BLOCK_ID, kind: d.tool === 'marker' ? 'highlight' : 'ink', strokes,
-    }, rect, d.tool === 'marker' ? '荧光标记' : '手写标注')
+    }, rect, d.tool === 'marker' ? '荧光标记' : d.tool==='wavy'?'波浪线':d.tool==='underline'?'下划线':'手写笔迹')
   }
 
   const pages = Array.from({ length: total }, (_, index) => index + 1)
@@ -2636,7 +2684,7 @@ export const PdfPages = memo(function PdfPages({
     <div
       className={`pdf-view ${useTextLayer ? 'pdf-view-text' : ''}${fitComparison ? ' pdf-view-comparison' : ''}${
         pan ? ' is-pan' : ''
-      }${panning ? ' is-panning' : ''}${isPdfTextTool(activeTool) ? ' is-marking' : ''}${
+      }${panning ? ' is-panning' : ''}${isPdfTextTool(activeTool)&&!tabletMarkMode ? ' is-marking' : ''}${
         isDrawTool ? ' is-inking' : ''
       }`}
       data-tool={activeTool ?? (pan ? 'hand' : 'select')}
@@ -2663,6 +2711,8 @@ export const PdfPages = memo(function PdfPages({
       }}
       onPointerDown={(event) => {
         if (isDrawTool) {
+          if(tabletInput&&event.pointerType==='pen')cancelFingers(event.currentTarget)
+          if(tabletInput&&event.pointerType==='touch'&&(activeTool!=='pen'||writingPrefs().stylusOnly)){beginFinger(event);return}
           if(event.pointerType==='pen'&&fingerPanRef.current){
             const finger=fingerPanRef.current;fingerPanRef.current=null
             try{event.currentTarget.releasePointerCapture(finger.id)}catch{/* already released */}
@@ -2688,7 +2738,7 @@ export const PdfPages = memo(function PdfPages({
         beginBlankSelection(event)
       }}
       onPointerMove={(event) => {
-        if(event.pointerType==='pen')lastPenSeen.current=performance.now()
+        if(moveFinger(event))return
         const finger=fingerPanRef.current
         if(finger?.id===event.pointerId&&scrollRef.current){event.preventDefault();scrollRef.current.scrollLeft=finger.left+finger.x-event.clientX;scrollRef.current.scrollTop=finger.top+finger.y-event.clientY;if(fitComparison)scrollRef.current.dispatchEvent(new CustomEvent(PDF_PANE_PANNED,{bubbles:true}));return}
         if (activeTool === 'eraser') updateEraserRing(event.clientX, event.clientY)
@@ -2703,6 +2753,7 @@ export const PdfPages = memo(function PdfPages({
         if (eraserRingRef.current) eraserRingRef.current.style.opacity = '0'
       }}
       onPointerUp={(event) => {
+        if(releaseFinger(event))return
         if(fingerPanRef.current?.id===event.pointerId){fingerPanRef.current=null;try{event.currentTarget.releasePointerCapture(event.pointerId)}catch{/* already released */}return}
         if (drawRef.current) {
           endDraw(event, true)
@@ -2712,10 +2763,12 @@ export const PdfPages = memo(function PdfPages({
         endBlankSelection(event, true)
       }}
       onLostPointerCapture={(event) => {
+        if(releaseFinger(event))return
         if(fingerPanRef.current?.id===event.pointerId)fingerPanRef.current=null
         if (drawRef.current?.pointerId === event.pointerId) endDraw(event, false)
       }}
       onPointerCancel={(event) => {
+        if(releaseFinger(event))return
         if(fingerPanRef.current?.id===event.pointerId){fingerPanRef.current=null;try{event.currentTarget.releasePointerCapture(event.pointerId)}catch{/* already released */}return}
         if (drawRef.current) {
           endDraw(event, false)

@@ -1419,7 +1419,7 @@ export async function updateAnnotation(
     body: JSON.stringify(patch),
   })
   if(patch.strokes){
-    const signature=(strokes:PdfStroke[]|null|undefined)=>JSON.stringify((strokes??[]).map(x=>[x.points,x.color,x.width,x.opacity,x.ink?[x.ink.version,x.ink.width,x.ink.height,x.ink.mode,x.ink.pressure??null]:null]))
+    const signature=(strokes:PdfStroke[]|null|undefined)=>JSON.stringify((strokes??[]).map(x=>[x.points,x.color,x.width,x.opacity,x.ink?[x.ink.version,x.ink.width,x.ink.height,x.ink.mode,x.ink.pressure??null,x.ink.profile??null]:null]))
     if(signature(row.strokes)!==signature(patch.strokes))throw new Error('电脑端版本暂不支持原位修改笔迹，原笔迹已保留。')
   }
   return row

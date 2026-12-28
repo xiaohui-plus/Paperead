@@ -96,6 +96,12 @@ export const PdfPen = memo(function PdfPen({ tool, ink }: { tool: PdfAnnotTool |
         <path d="M7 22h14l2 6v32H5V28Z" fill={body} stroke={edge}/>
         <path d="M5 32h18v4H5Z" fill={ink}/><path d="M9 40h2v16H9Z" fill={metal}/>
       </>}
+      {tool === 'tablet-gel' && <>
+        <path d="M14 1 11 8h6Z" fill={ink}/><path d="M11 7h6l4 17H7Z" fill={metal} stroke={edge}/><path d="M7 24h14l2 8v28H5V32Z" fill={body} stroke={edge}/><rect x="5" y="31" width="18" height="10" rx="2" fill={ink} opacity=".7"/>
+      </>}
+      {tool === 'tablet-fineliner' && <>
+        <rect x="13" y="1" width="2" height="8" rx="1" fill={ink}/><path d="M11 8h6l3 10v8H8v-8Z" fill={metal}/><rect x="6" y="25" width="16" height="35" rx="2" fill={body} stroke={edge}/><rect x="6" y="29" width="16" height="4" fill={ink}/>
+      </>}
       {tool === 'tablet-pencil' && <>
         <path d="M14 1 7 18h14Z" fill="#e4bd83" stroke="#b39162" strokeWidth=".5"/>
         <path d="m14 1-2.5 6h5Z" fill={ink}/>

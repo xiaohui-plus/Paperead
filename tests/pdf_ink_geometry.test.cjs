@@ -27,3 +27,16 @@ test('pixel eraser crosses a sparse line between vertices, preserves interpolate
  assert.equal(eraseInkStroke(stroke,{x:.5,y:.8},600,800,25,'pixel')[0],stroke)
  const legacy={...stroke,ink:undefined};assert.equal(eraseInkStroke(legacy,{x:.5,y:.5},600,800,25,'pixel').length,2)
 })
+
+
+test('tablet nib profiles change geometry and preserve their identity through erasing and reload',()=>{
+ const inputs=samples(.45)
+ const styles=['fountain','ballpoint','pencil','brush','gel','fineliner']
+ const paths=styles.map(profile=>smoothInkPath(inputs,6,{...geom,profile}))
+ assert.equal(new Set(paths).size,styles.length)
+ const profile='brush';const meta={...geom,profile,pressure:inputs.map(p=>p.p)}
+ const stroke={points:inputs.map(p=>[p.x,p.y]),width:6,color:'#123456',opacity:.8,ink:meta}
+ assert.equal(savedInkPath(stroke),smoothInkPath(inputs,6,meta))
+ assert(eraseInkStroke(stroke,{x:.4,y:.5},600,800,8,'pixel').every(p=>p.ink.profile==='brush'))
+ assert.equal(validInk({...meta,profile:'unknown'},inputs.length),null)
+})

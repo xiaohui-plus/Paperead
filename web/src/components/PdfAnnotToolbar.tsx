@@ -3,7 +3,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalSto
 import { PenTool, Minus, Plus } from 'lucide-react'
 import {
   ERASER_SIZE_MAX, ERASER_SIZE_MIN, eraserPrefs, rememberEraserPrefs, type EraserPrefs,
-  penPrefs, rememberPenPrefs, resetPenPrefs, subscribePenPrefs, penPrefsRevision, type PenPrefs, type PenToolKey, isTabletInkBrush, isWritingPen, TABLET_INK_NAMES, TABLET_INK_COLORS,
+  penPrefs, rememberPenPrefs, resetPenPrefs, subscribePenPrefs, penPrefsRevision, type PenPrefs, type PenToolKey, isTabletInkBrush, isWritingPen, TABLET_INK_NAMES, TABLET_INK_COLORS, TABLET_INK_PROFILES, TABLET_INK_HINTS,
 } from '../lib/annotationPrefs'
 import { ANNOTATION_COLOR_HEX, type AnnotationColor } from '../lib/library'
 import { PDF_TOOLS, PdfToolIcon, type PdfAnnotTool, type PdfTool } from './Annotations'
@@ -94,13 +94,14 @@ export function PenSettings({ tool }: { tool: PenToolKey }) {
     <div className="pen-panel-title"><button type="button" onClick={() => resetPenPrefs(tool)}>重置</button><strong>{tabletBrush ? TABLET_INK_NAMES[tool] : nameOf(tool as PdfTool)}</strong><span /></div>
     <div className="pen-stroke-preview" aria-hidden="true">
       <svg viewBox="0 0 240 54" width="100%" height="54">
-        {handwriting && !prefs.straight ? <path transform="scale(240 54)" d={smoothInkPath(Array.from({length:40},(_,i)=>{const t=i/39;return {x:.06+t*.88,y:.55+Math.sin(t*Math.PI*3)*.23,p:.18+Math.sin(t*Math.PI)*.75}}),prefs.width,{width:240,height:54,mode:prefs.pressure===false?'uniform':'pressure'})} fill={ink} opacity={prefs.opacity}/> : tool === 'rect' ? <rect x="54" y="9" width="132" height="36" rx="1" fill="none" stroke={ink} strokeWidth={prefs.width} opacity={prefs.opacity} /> :
+        {handwriting && !prefs.straight ? <path transform="scale(240 54)" d={smoothInkPath(Array.from({length:40},(_,i)=>{const t=i/39;return {x:.06+t*.88,y:.55+Math.sin(t*Math.PI*3)*.23,p:.18+Math.sin(t*Math.PI)*.75}}),prefs.width,{width:240,height:54,mode:prefs.pressure===false?'uniform':'pressure',profile:tabletBrush?TABLET_INK_PROFILES[tool]:undefined})} fill={ink} opacity={prefs.opacity}/> : tool === 'rect' ? <rect x="54" y="9" width="132" height="36" rx="1" fill="none" stroke={ink} strokeWidth={prefs.width} opacity={prefs.opacity} /> :
           <path d={tool === 'wavy' ? 'M12 28q12 -8 24 0t24 0t24 0t24 0t24 0t24 0t24 0t24 0t24 0' :
             tool === 'underline' || tool === 'highlight' || prefs.straight ? 'M14 28H226' : 'M15 36C55 36 64 7 105 22S165 48 225 16'}
             stroke={ink} strokeWidth={draw ? prefs.width : preview ? 16 : 2.5} strokeOpacity={draw ? prefs.opacity : preview ? .42 : 1}
             fill="none" strokeLinecap="round" strokeLinejoin="round" />}
       </svg>
     </div>
+    {tabletBrush && <small className="tablet-ink-hint">{TABLET_INK_HINTS[tool]}</small>}
     {draw && <RangeSetting label="粗细" min={tool === 'marker' ? 4 : 1} max={tool === 'marker' ? 30 : 12} step={tool === 'marker' ? 1 : .2}
       value={prefs.width} format={v => v.toFixed(1)} onChange={width => update({ width })} />}
     {draw && tool !== 'laser' && <RangeSetting label="浓度" min={.1} max={1} step={.05} value={prefs.opacity}

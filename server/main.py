@@ -2611,6 +2611,7 @@ class PdfInkMetadataIn(BaseModel):
     height: float = Field(..., ge=1, le=20000)
     mode: str = Field(..., pattern="^(pressure|velocity|uniform)$")
     pressure: list[float] | None = Field(None, max_length=20000)
+    profile: str | None = Field(None, pattern="^(fountain|ballpoint|pencil|brush|gel|fineliner)$")
 
 
 class PdfStrokeIn(BaseModel):
@@ -2723,6 +2724,11 @@ async def add_annotation(paper_id: str, req: AnnotationIn) -> dict:
     if req.page is not None:
         rects = [rect.model_dump() for rect in (req.rects or [])]
         strokes = [stroke.model_dump() for stroke in (req.strokes or [])] or None
+        # Keep the original wire shape for legacy ink without a nib profile.
+        for stroke in strokes or []:
+            ink = stroke.get("ink")
+            if ink and ink.get("profile") is None:
+                ink.pop("profile", None)
         if not rects and not strokes:
             raise HTTPException(status_code=400, detail="PDF 标注缺少选区")
         if not req.quote.strip():

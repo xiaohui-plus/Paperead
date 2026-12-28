@@ -1,8 +1,8 @@
 /** Pointer sampling and one page-local SVG overlay. No React state or layout reads on the hot path. */
-import { smoothInkPath, type InkMetadata, type InkPoint } from './pdfInkGeometry'
+import { smoothInkPath, type InkMetadata, type InkPoint, type InkProfile } from './pdfInkGeometry'
 export type { InkPoint } from './pdfInkGeometry'
 export interface InkStyle { color: string; width: number; opacity: number }
-export type InkTool = 'pen' | 'marker' | 'rect' | 'laser'
+export type InkTool = 'pen' | 'marker' | 'rect' | 'laser' | 'underline' | 'wavy'
 export interface InkPointerSample { clientX: number; clientY: number; pressure?: number; pointerType?:string }
 const SVG_NS = 'http://www.w3.org/2000/svg'
 const roundUnit = (value: number) => Math.round(Math.min(1, Math.max(0, value)) * 1e6) / 1e6
@@ -34,6 +34,18 @@ export function rectangleOutline(a: InkPoint, b: InkPoint): InkPoint[] {
 
 const encode = (point: InkPoint) => `${point.x},${point.y}`
 
+/** A regular pen wave in page geometry; same shape when saved/zoomed. */
+export function waveInkPoints(a:InkPoint,b:InkPoint,width:number,height:number,inkWidth:number):InkPoint[]{
+  const dx=(b.x-a.x)*width,dy=(b.y-a.y)*height,len=Math.hypot(dx,dy)
+  if(len<2)return [a,b]
+  const amp=Math.max(1.4,inkWidth*.9),period=Math.max(8,inkWidth*4.8),steps=Math.min(1600,Math.max(2,Math.ceil(len/2)))
+  const cycles=Math.max(1,Math.round(len/period))
+  return Array.from({length:steps+1},(_,i)=>{const t=i/steps,at=Math.sin(t*cycles*Math.PI*2)*amp
+    return {x:roundUnit(a.x+(b.x-a.x)*t-dy/len*at/width),y:roundUnit(a.y+(b.y-a.y)*t+dx/len*at/height)}
+  })
+}
+
+
 /** An independent per-stroke buffer. All samples are collected synchronously;
  * only the SVG attribute write is RAF-gated. Serialize each freehand vertex once,
  * not the entire growing point array for every pointermove.
@@ -46,14 +58,16 @@ export class InkTrace {
   readonly tool: InkTool
   readonly style: InkStyle
   private readonly straight: boolean
+  private readonly geometry?: {width:number;height:number}
   private frameRequest: number | null = null
   private encoded: string
   private snapLine: SVGPolylineElement | null = null
-  constructor(frame: HTMLElement, tool: InkTool, first: InkPoint, style: InkStyle, straight: boolean, geometry?: {width:number;height:number;pressure:boolean;stylus:boolean}) {
+  constructor(frame: HTMLElement, tool: InkTool, first: InkPoint, style: InkStyle, straight: boolean, geometry?: {width:number;height:number;pressure:boolean;stylus:boolean;profile?:InkProfile}) {
     this.tool = tool
     this.style = style
-    this.straight = straight || tool === 'rect'
-    this.ink = tool==='pen'&&!this.straight&&geometry ? {version:1,width:geometry.width,height:geometry.height,mode:!geometry.pressure?'uniform':geometry.stylus?'pressure':'velocity'} : null
+    this.geometry = geometry
+    this.straight = straight || tool === 'rect' || tool === 'underline' || tool === 'wavy'
+    this.ink = tool==='pen'&&!this.straight&&geometry ? {version:1,width:geometry.width,height:geometry.height,mode:!geometry.pressure?'uniform':geometry.stylus?'pressure':'velocity',...(geometry.profile?{profile:geometry.profile}:{})} : null
     if(this.ink?.mode==='pressure'&&first.p==null)first={...first,p:.5}
     this.points = [first]
     this.encoded = encode(first)
@@ -107,6 +121,9 @@ export class InkTrace {
   private render(final=false) {
     const list = this.points
     if(this.ink){this.shape.setAttribute('d',smoothInkPath(list,this.style.width,this.ink,final));return}
+    if(this.tool === 'wavy') {
+      this.shape.setAttribute('points', this.renderedPoints().map(encode).join(' ')); return
+    }
     if (this.tool === 'rect') {
       this.shape.setAttribute('points', rectangleOutline(list[0], list[1] ?? list[0]).map(encode).join(' '))
     } else if (list.length === 1) {
@@ -116,6 +133,11 @@ export class InkTrace {
       this.shape.setAttribute('points', this.straight ? `${encode(list[0])} ${encode(list[1])}` : this.encoded)
     }
   }
+  /** Geometry used by both the live SVG and persisted polyline. */
+  renderedPoints(): InkPoint[] {
+    return this.tool==='wavy' && this.geometry ? waveInkPoints(this.points[0],this.points[1]??this.points[0],this.geometry.width,this.geometry.height,this.style.width) : this.points
+  }
+  setMarkEndpoints(start:InkPoint,end:InkPoint){this.points.splice(0,this.points.length,start,end)}
   showSnap(points:InkPoint[] | null) {
     this.snapLine?.remove(); this.snapLine=null
     this.shape.style.display=points?'none':''

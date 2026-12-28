@@ -3,13 +3,16 @@
 import { getStroke } from 'perfect-freehand'
 export interface InkPoint {x:number;y:number;p?:number}
 export type InkMode='pressure'|'velocity'|'uniform'
-export interface InkMetadata {version:1;width:number;height:number;mode:InkMode;pressure?:number[]}
+export const INK_PROFILES = ['fountain','ballpoint','pencil','brush','gel','fineliner'] as const
+export type InkProfile = typeof INK_PROFILES[number]
+export interface InkMetadata {version:1;width:number;height:number;mode:InkMode;pressure?:number[];profile?:InkProfile|null}
 export interface InkStrokeData {points:[number,number][];width:number;color:string;opacity:number;ink?:InkMetadata|null}
 const clamp=(n:number)=>Math.max(0,Math.min(1,n))
 const finite=(n:unknown):n is number=>typeof n==='number'&&Number.isFinite(n)
 export function validInk(ink:unknown,n:number):InkMetadata|null {
   const x=ink as InkMetadata|null
   if(!x||x.version!==1||!finite(x.width)||!finite(x.height)||x.width<1||x.height<1||x.width>20000||x.height>20000||!['pressure','velocity','uniform'].includes(x.mode))return null
+  if(x.profile!=null&&!INK_PROFILES.includes(x.profile))return null
   if(x.mode==='pressure'&&(!Array.isArray(x.pressure)||x.pressure.length!==n||x.pressure.some(p=>!finite(p)||p<0||p>1)))return null
   return x
 }
@@ -17,12 +20,28 @@ const fmt=(n:number)=>String(Math.round(n*1e7)/1e7)
 /** Limit the expensive outline calculation on unusually long uninterrupted
  * gestures, preserving all original samples for persistence and hit testing. */
 const MAX_OUTLINE_POINTS=1800
-export function smoothInkPath(points:InkPoint[],size:number,geometry:Pick<InkMetadata,'width'|'height'|'mode'>,last=true):string {
+export function smoothInkPath(points:InkPoint[],size:number,geometry:Pick<InkMetadata,'width'|'height'|'mode'|'profile'>,last=true):string {
   if(!points.length||!finite(size)||size<=0||geometry.width<=0||geometry.height<=0)return ''
-  const step=Math.max(1,Math.ceil(points.length/MAX_OUTLINE_POINTS))
+  // Limit preview work per frame; the original samples are always kept for save/hit tests.
+  const step=Math.max(1,Math.ceil(points.length/(last?MAX_OUTLINE_POINTS:640)))
   const subset=step===1?points:points.filter((_,i)=>i%step===0||i===points.length-1)
-  const input=subset.map(p=>[p.x*geometry.width,p.y*geometry.height,finite(p.p)?clamp(p.p):.5])
-  const outline=getStroke(input,{size,thinning:geometry.mode==='uniform'?0:.55,smoothing:.56,streamline:.42,simulatePressure:geometry.mode==='velocity',last,start:{cap:true},end:{cap:true}})
+  // Distinct nib response, not merely different default colors and sizes. The
+  // low streamline keeps the actual stylus tip near the display endpoint.
+  const profile=geometry.profile
+  const style=profile === 'fountain' ? {thinning:.72,smoothing:.39,streamline:.16,cap:true}
+    : profile === 'ballpoint' ? {thinning:.12,smoothing:.35,streamline:.12,cap:true}
+    : profile === 'pencil' ? {thinning:.52,smoothing:.18,streamline:.1,cap:true}
+    : profile === 'brush' ? {thinning:.9,smoothing:.3,streamline:.15,cap:true}
+    : profile === 'gel' ? {thinning:.24,smoothing:.56,streamline:.18,cap:true}
+    : profile === 'fineliner' ? {thinning:.04,smoothing:.28,streamline:.1,cap:true}
+    : {thinning:.55,smoothing:.56,streamline:.42,cap:true}
+  const input=subset.map(p=>{let pressure=finite(p.p)?clamp(p.p):.5
+    if(profile==='fountain')pressure=Math.sqrt(pressure)
+    if(profile==='brush')pressure=Math.pow(pressure,.65)
+    if(profile==='pencil')pressure=clamp(pressure*.82+.09+.055*Math.sin(p.x*geometry.width*1.31+p.y*geometry.height*.71))
+    return [p.x*geometry.width,p.y*geometry.height,pressure]
+  })
+  const outline=getStroke(input,{size,thinning:geometry.mode==='uniform'?0:style.thinning,smoothing:style.smoothing,streamline:style.streamline,simulatePressure:geometry.mode==='velocity',last:profile?true:last,start:{cap:style.cap},end:{cap:style.cap}})
   if(!outline.length)return ''
   const mapped=outline.map(p=>[p[0]/geometry.width,p[1]/geometry.height])
   // Filled closed spline interpolated through the outline, not a variable-width

@@ -1,6 +1,7 @@
 /** 记住荧光笔/批注各自上一次使用的颜色，直接点击图标时复用。 */
 
 import type { AnnotationColor } from './library'
+import type { InkProfile } from './pdfInkGeometry'
 
 const HL_KEY = 'paperead.lastHlColor'
 const CM_KEY = 'paperead.lastCommentColor'
@@ -92,12 +93,14 @@ export function rememberEraserPrefs(next: EraserPrefs): void {
 
 // Per-tool preferences: text marks retain their independent color, free-drawn tools
 // also persist width, opacity and straight-line mode. No unsupported controls.
-export const TABLET_INK_BRUSHES = ['tablet-pen', 'tablet-ballpoint', 'tablet-pencil', 'tablet-brush'] as const
+export const TABLET_INK_BRUSHES = ['tablet-pen', 'tablet-ballpoint', 'tablet-pencil', 'tablet-brush', 'tablet-gel', 'tablet-fineliner'] as const
 export type TabletInkBrush = typeof TABLET_INK_BRUSHES[number]
 export type PenToolKey = 'highlight' | 'underline' | 'wavy' | 'marker' | 'pen' | 'rect' | 'laser' | TabletInkBrush
 export const isTabletInkBrush = (tool: string): tool is TabletInkBrush => (TABLET_INK_BRUSHES as readonly string[]).includes(tool)
 export const isWritingPen = (tool: PenToolKey) => tool === 'pen' || isTabletInkBrush(tool)
-export const TABLET_INK_NAMES: Record<TabletInkBrush,string> = {'tablet-pen':'手写钢笔','tablet-ballpoint':'圆珠笔','tablet-pencil':'铅笔','tablet-brush':'软头笔'}
+export const TABLET_INK_NAMES: Record<TabletInkBrush,string> = {'tablet-pen':'手写钢笔','tablet-ballpoint':'圆珠笔','tablet-pencil':'铅笔','tablet-brush':'软头笔','tablet-gel':'中性笔','tablet-fineliner':'针管笔'}
+export const TABLET_INK_PROFILES: Record<TabletInkBrush,InkProfile> = {'tablet-pen':'fountain','tablet-ballpoint':'ballpoint','tablet-pencil':'pencil','tablet-brush':'brush','tablet-gel':'gel','tablet-fineliner':'fineliner'}
+export const TABLET_INK_HINTS: Record<TabletInkBrush,string> = {'tablet-pen':'鲜明笔锋 · 压感书写','tablet-ballpoint':'匀宽清晰 · 快速记录','tablet-pencil':'柔和石墨 · 轻压淡写','tablet-brush':'强压感 · 粗细变化','tablet-gel':'圆润平滑 · 正文书写','tablet-fineliner':'纤细匀宽 · 图表线条'}
 const TABLET_BRUSH_KEY = 'paperead.tabletInkBrush'
 export function tabletInkBrush(): TabletInkBrush {
   try { const key=localStorage.getItem(TABLET_BRUSH_KEY); if(key && isTabletInkBrush(key)) return key } catch { /* optional */ }
@@ -123,10 +126,12 @@ const PEN_KEY = 'paperead.penPrefs.'
 const penCache = new Map<PenToolKey, PenPrefs>()
 let penRevision = 0
 const defaultsForPen = (tool: PenToolKey): PenPrefs => {
-  if (tool === 'tablet-pen') return {...penPrefs('pen')}
-  if (tool === 'tablet-ballpoint') return {color:'blue',inkHex:'#2956a4',width:1.6,opacity:1,straight:false,pressure:false,stylusOnly:false,snapShape:false}
-  if (tool === 'tablet-pencil') return {color:'blue',inkHex:'#666b73',width:2,opacity:.58,straight:false,pressure:true,stylusOnly:false,snapShape:false}
-  if (tool === 'tablet-brush') return {color:'blue',inkHex:'#20242b',width:5.4,opacity:.92,straight:false,pressure:true,stylusOnly:false,snapShape:false}
+  if (tool === 'tablet-pen') return {...penPrefs('pen'),inkHex:'#20242b',width:3,stylusOnly:true}
+  if (tool === 'tablet-ballpoint') return {color:'blue',inkHex:'#2956a4',width:1.6,opacity:1,straight:false,pressure:false,stylusOnly:true,snapShape:false}
+  if (tool === 'tablet-pencil') return {color:'blue',inkHex:'#666b73',width:2,opacity:.58,straight:false,pressure:true,stylusOnly:true,snapShape:false}
+  if (tool === 'tablet-brush') return {color:'blue',inkHex:'#20242b',width:5.4,opacity:.92,straight:false,pressure:true,stylusOnly:true,snapShape:false}
+  if(tool === 'tablet-gel')return {color:'blue',inkHex:'#20242b',width:2.2,opacity:1,straight:false,pressure:true,stylusOnly:true,snapShape:false}
+  if(tool === 'tablet-fineliner')return {color:'blue',inkHex:'#20242b',width:1.2,opacity:1,straight:false,pressure:false,stylusOnly:true,snapShape:false}
   return ({
   color: tool === 'rect' || tool === 'laser' ? 'pink' : lastAnnotationColor(tool === 'highlight' || tool === 'marker' ? 'highlight' : 'comment'),
   width: tool === 'marker' ? 16 : tool === 'pen' ? 2.6 : tool === 'laser' ? 3 : 1.6,
@@ -149,8 +154,10 @@ export function penPrefs(tool: PenToolKey): PenPrefs {
         width: typeof raw.width === 'number' && Number.isFinite(raw.width) ? Math.min(30, Math.max(1, raw.width)) : defaults.width,
         opacity: typeof raw.opacity === 'number' && Number.isFinite(raw.opacity) ? Math.min(1, Math.max(.1, raw.opacity)) : defaults.opacity,
         straight: raw.straight === true,
-        pressure: raw.pressure !== false,
-        stylusOnly: raw.stylusOnly === true,
+        pressure: typeof raw.pressure === 'boolean' ? raw.pressure : defaults.pressure,
+        // Migrate prior implicit finger drawing to the pen-first default. An
+        // explicit choice in this release is remembered independently per brush.
+        stylusOnly: isTabletInkBrush(tool) && raw.inputVersion !== 2 ? true : raw.stylusOnly === true,
         snapShape: raw.snapShape === true,
         ...(isTabletInkBrush(tool) && validInkHex(raw.inkHex) ? {inkHex: raw.inkHex} : {}),
       }
@@ -166,7 +173,7 @@ function broadcastPenChange() {
 }
 export function rememberPenPrefs(tool: PenToolKey, next: PenPrefs) {
   penCache.set(tool, next)
-  try { localStorage.setItem(PEN_KEY + tool, JSON.stringify(next)) } catch { /* session setting is retained */ }
+  try { localStorage.setItem(PEN_KEY + tool, JSON.stringify({...next,...(isTabletInkBrush(tool)?{inputVersion:2}:{})})) } catch { /* session setting is retained */ }
   broadcastPenChange()
 }
 export function resetPenPrefs(tool: PenToolKey) {

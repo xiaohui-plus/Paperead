@@ -85,6 +85,8 @@ export function MobilePenBar({tool, onPick, textOnly, active = true, suspended =
     const measure = () => {
       if (drag.current?.mode === 'drag') { pendingMeasure.current = measure; return }
       const area = (workspace ?? app).getBoundingClientRect()
+      const side = workspace?.querySelector<HTMLElement>(':scope > .tablet-reader-side-panel')
+      const sideBox = side?.getBoundingClientRect()
       const bar = topbar.getBoundingClientRect()
       const navBox = nav?.getBoundingClientRect()
       const vv = window.visualViewport
@@ -94,14 +96,17 @@ export function MobilePenBar({tool, onPick, textOnly, active = true, suspended =
       const next = {
         left: Math.max(left, area.left) + gap,
         top: Math.max(top, area.top, bar.bottom) + gap,
-        right: Math.min(right, area.right) - gap,
+        right: Math.min(right, area.right, sideBox && sideBox.width > 0 ? sideBox.left : Infinity) - gap,
         bottom: Math.min(bottom, area.bottom, navBox && navBox.height > 0 ? navBox.top : Infinity) - gap,
       }
       setBounds(prev => sameBounds(prev, next) ? prev : next)
     }
     const ro = new ResizeObserver(measure)
     ro.observe(topbar); ro.observe(app)
-    if (workspace) ro.observe(workspace)
+    let observedSide:HTMLElement|null=null
+    const updateSide=()=>{const next=workspace?.querySelector<HTMLElement>(':scope > .tablet-reader-side-panel')??null;if(next!==observedSide){if(observedSide)ro.unobserve(observedSide);observedSide=next;if(next)ro.observe(next);measure()}}
+    const sideObserver=new MutationObserver(updateSide)
+    if(workspace){ro.observe(workspace);sideObserver.observe(workspace,{childList:true});updateSide()}
     if (nav) ro.observe(nav)
     const viewportChanged = () => {cancelGesture.current(); measure()}
     window.addEventListener('resize', viewportChanged)
@@ -111,6 +116,7 @@ export function MobilePenBar({tool, onPick, textOnly, active = true, suspended =
     return () => {
       pendingMeasure.current = null
       ro.disconnect()
+      sideObserver.disconnect()
       window.removeEventListener('resize', viewportChanged)
       window.visualViewport?.removeEventListener('resize', viewportChanged)
       window.visualViewport?.removeEventListener('scroll', measure)

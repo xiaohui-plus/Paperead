@@ -395,7 +395,7 @@ def test_pdf_ink_annotation_api(monkeypatch, tmp_path: Path):
         }
     ]
     pressure_strokes = [{**strokes[0], "ink": {"version": 1, "width": 600, "height": 800,
-                                              "mode": "pressure", "pressure": [0.1, 0.5, 0.9]}}]
+                                              "mode": "pressure", "pressure": [0.1, 0.5, 0.9], "profile": "fountain"}}]
     with TestClient(main.app) as client:
         # 手写笔迹：kind=ink + strokes 持久化
         pen = client.post(
@@ -441,6 +441,7 @@ def test_pdf_ink_annotation_api(monkeypatch, tmp_path: Path):
         assert [item["kind"] for item in listed] == ["ink", "highlight"]
         assert all(item["strokes"] for item in listed)
         assert listed[0]["strokes"][0]["ink"]["pressure"] == [0.1, 0.5, 0.9]
+        assert listed[0]["strokes"][0]["ink"]["profile"] == "fountain"
         assert listed[1]["strokes"][0].get("ink") is None
         split = {**pressure_strokes[0], "points": [[0.2, 0.3], [0.25, 0.32]], "ink": {**pressure_strokes[0]["ink"], "pressure": [0.1,0.3]}}
         patch = client.patch(f"/api/papers/p1/annotations/{row['id']}",json={"strokes":[split],"rects":bbox})
