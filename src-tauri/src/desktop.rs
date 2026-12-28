@@ -697,8 +697,7 @@ async fn checked_update(updater: &SourcedUpdater) -> Result<Option<Arc<tauri_plu
         Ok(Some(update)) => {
             let trusted = update.download_url.scheme() == "https" &&
                 if updater.official { stable_artifact_url(&update.download_url,&update.version) }
-                else { update.download_url.host_str() == Some("gitee.com")
-                    && update.download_url.path().starts_with("/deng_xiaohui/paperead/releases/download/") };
+                else { legacy_artifact_url(&update.download_url,&update.version) };
             let local_dev = cfg!(debug_assertions) && matches!(update.download_url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
             if !trusted && !local_dev { retain_verified_manifest(None); return Err("更新文件地址不可信".into()); }
             // The official channel uses version-bound signatures. Legacy Gitee
@@ -799,6 +798,23 @@ fn stable_artifact_url(value: &Url, version: &str) -> bool {
         && value.port().is_none() && value.username().is_empty() && value.password().is_none()
         && value.query().is_none() && value.fragment().is_none()
         && value.path() == format!("/updates/stable/artifacts/v{version}/Paperead_{version}_x64-setup.exe")
+}
+
+// The existing public Gitee manifest has historically referenced either repository's
+// versioned signed installer. Keep that compatibility, not arbitrary GitHub/Gitee URLs.
+fn legacy_artifact_url(value: &Url, version: &str) -> bool {
+    if value.scheme() != "https" || value.port().is_some() || !value.username().is_empty()
+        || value.password().is_some() || value.query().is_some() || value.fragment().is_some() {
+        return false;
+    }
+    let repo = match value.host_str() {
+        Some("gitee.com") => "/deng_xiaohui/paperead/releases/download",
+        Some("github.com") => "/xiaohui-plus/Paperead/releases/download",
+        _ => return false,
+    };
+    let filename = format!("Paperead_{version}_x64-setup.exe");
+    value.path() == format!("{repo}/v{version}/{filename}")
+        || (value.host_str() == Some("gitee.com") && value.path() == format!("{repo}/latest/{filename}"))
 }
 
 fn official_manifest_valid(raw: &serde_json::Value) -> bool {

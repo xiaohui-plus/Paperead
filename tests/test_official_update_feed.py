@@ -70,3 +70,17 @@ def test_official_gate_is_not_a_fallback(main, monkeypatch, response):
 def test_no_downgrade(main, monkeypatch):
     stub(main, monkeypatch,[httpx.Response(200,json=manifest(version="0.2.50"))])
     assert not asyncio.run(main.check_update(force=True))["has_update"]
+
+
+def test_existing_gitee_manifest_may_reference_fixed_github_repo(main, monkeypatch):
+    legacy = manifest("https://github.com/xiaohui-plus/Paperead/releases/download/v0.2.52/Paperead_0.2.52_x64-setup.exe")
+    calls = stub(main, monkeypatch, [httpx.Response(404),httpx.Response(200,json=legacy)])
+    result = asyncio.run(main.check_update(force=True))
+    assert result["has_update"] and result["source"] == main.UPDATE_ENDPOINTS[1] and len(calls)==2
+
+
+def test_gitee_manifest_cannot_reference_unrelated_github_repo(main, monkeypatch):
+    legacy = manifest("https://github.com/another/another/releases/download/v0.2.52/Paperead_0.2.52_x64-setup.exe")
+    calls = stub(main, monkeypatch, [httpx.Response(404),httpx.Response(200,json=legacy)])
+    result = asyncio.run(main.check_update(force=True))
+    assert not result["has_update"] and result["error"] and len(calls)==2

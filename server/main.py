@@ -882,14 +882,21 @@ async def _fetch_update() -> dict:
                 if official: raise RuntimeError("官网更新清单格式错误")
                 last_error = "更新清单格式不正确"
                 continue
+            version = str(raw["version"]).removeprefix("v")
+            platforms = raw.get("platforms")
+            platform = platforms.get("windows-x86_64") if isinstance(platforms,dict) else None
+            if not isinstance(platform,dict): raise RuntimeError("更新清单缺少 Windows 平台")
+            filename = f"Paperead_{version}_x64-setup.exe"
             if official:
-                version = str(raw["version"]).removeprefix("v")
-                platforms = raw.get("platforms")
-                platform = platforms.get("windows-x86_64") if isinstance(platforms,dict) else None
-                if not isinstance(platform,dict): raise RuntimeError("官网更新清单缺少 Windows 平台")
-                expected = f"https://paperead.cn/updates/stable/artifacts/v{version}/Paperead_{version}_x64-setup.exe"
-                if not re.fullmatch(r"\d+\.\d+\.\d+", version) or platform.get("url") != expected or not platform.get("signature"):
-                    raise RuntimeError("官网更新清单未通过校验")
+                allowed = {f"https://paperead.cn/updates/stable/artifacts/v{version}/{filename}"}
+            else:
+                allowed = {
+                    f"https://gitee.com/deng_xiaohui/paperead/releases/download/v{version}/{filename}",
+                    f"https://gitee.com/deng_xiaohui/paperead/releases/download/latest/{filename}",
+                    f"https://github.com/xiaohui-plus/Paperead/releases/download/v{version}/{filename}",
+                }
+            if not re.fullmatch(r"\d+\.\d+\.\d+", version) or platform.get("url") not in allowed or not platform.get("signature"):
+                raise RuntimeError("更新清单未通过校验")
             return _update_payload(raw, url)
     raise RuntimeError(last_error or "无法连接更新服务")
 
