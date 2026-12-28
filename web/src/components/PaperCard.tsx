@@ -8,6 +8,8 @@ import { MergeFolderPreview } from './MobileLibraryGrid'
 import './document-cover.css'
 import { isLocalLibraryDocument, isLocalMarkdown } from '../lib/localPdfState'
 import { IconBack, IconChevron, IconFolder, IconMore } from './icons'
+import pdfTypeIcon from '../assets/file-icons/pdf.svg'
+import markdownTypeIcon from '../assets/file-icons/markdown.svg'
 
 interface Props {
   paper: PaperRow
@@ -116,6 +118,8 @@ export function PaperCard({
   const readPct = Math.min(100, Math.max(0, paper.read_pct ?? 0))
   const finished = readPct >= 95
   const compactGrid = isMobileShell() && view === 'grid'
+  const compactList = isMobileShell() && view === 'list'
+  const listMeta=[isLocalMarkdown(paper.id)?'Markdown':paper.pages?`${paper.pages} 页`:'PDF',paper.size?sizeLabel(paper.size):'',paper.offline&&!isLocalLibraryDocument(paper.id)?'已下载':!hasPdf&&!isLocalLibraryDocument(paper.id)?'待获取':'',failed?'解析失败':busy?'解析中':'',readPct>0?(finished?'已读':`读至 ${Math.round(readPct)}%`):''].filter(Boolean).join(' · ')
 
   const positionFor = (view: 'root' | 'move') => {
     const anchor = anchorRef.current
@@ -223,7 +227,7 @@ export function PaperCard({
       onDragEnd={() => onDragEnd?.()}
     >
       <div className="paper-cover">
-        <DocumentCover paper={paper} large={view==='grid'}/>
+        {compactList?<img className="mobile-paper-type-icon" src={isLocalMarkdown(paper.id)?markdownTypeIcon:pdfTypeIcon} alt=""/>:<DocumentCover paper={paper} large={view==='grid'}/>}
         {paper.status !== 'ready' && (failed || !hasPdf) && (
           <span className="paper-status" data-status={paper.status}>
             {STATUS_LABEL[paper.status] ?? paper.status}
@@ -241,7 +245,7 @@ export function PaperCard({
         {compactGrid ? <div className="paper-meta compact-paper-meta">
           <span>{isLocalMarkdown(paper.id) ? 'MD' : paper.pages ? `${paper.pages} 页` : 'PDF'}</span>
           {readPct>0&&<span className="paper-read-label">{finished?'已读':Math.round(readPct)+'%'}</span>}
-        </div> : <>
+        </div> : compactList ? <div className="paper-meta mobile-paper-list-meta">{listMeta}</div> : <>
         <p className="paper-authors">{isLocalMarkdown(paper.id)?(paper.filename||'本机 Markdown'):paper.authors || '作者未知'}</p>
         <div className="paper-meta">
           {isLocalMarkdown(paper.id) ? 'Markdown 文档' : paper.pages ? `${paper.pages} 页` : '—'}

@@ -131,8 +131,12 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState<Filter>('all')
   const [sort, setSort] = useState<Sort>(() => loadSortPreference())
-  const [view, setView] = useState<'grid' | 'list'>(() => isMobileShell() && localStorage.getItem('paperead.mobile.libraryView')==='list'?'list':'grid')
-  useEffect(()=>{if(isMobileShell())localStorage.setItem('paperead.mobile.libraryView',view)},[view])
+  const [view, setView] = useState<'grid' | 'list'>(() => {
+    if (!isMobileShell()) return 'grid'
+    try {const saved=localStorage.getItem('paperead.mobile.libraryView.v2');if(saved==='grid'||saved==='list')return saved}catch{}
+    return window.matchMedia('(max-width:819px)').matches?'list':'grid'
+  })
+  useEffect(()=>{if(isMobileShell())try{localStorage.setItem('paperead.mobile.libraryView.v2',view)}catch{}},[view])
   const [manualOrder, setManualOrder] = useState<Record<string, string[]>>(() =>
     loadManualOrder(),
   )

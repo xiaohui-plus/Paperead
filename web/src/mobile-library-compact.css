@@ -313,3 +313,28 @@ html.mobile-shell .mobile-library-start-import {margin-top:14px;display:flex;ali
 html.mobile-shell .mobile-library-start-import svg {width:17px;height:17px}
 html.mobile-shell .mobile-library-start-folder {min-height:40px;border:0;background:transparent;color:#526e89;font-size:13px;padding:0 14px}
 html.mobile-shell .mobile-library-start button:focus-visible {outline:2px solid #719de1;outline-offset:3px}
+
+/* Small handset list: real file-type icon, 2-line title and a single status row.
+   Existing three-column cover grid remains an explicit view switch. */
+html.mobile-shell .mobile-home-grid.is-list {gap:0}
+html.mobile-shell .mobile-home-grid .paper-card.is-list {
+  min-height:74px;gap:10px;padding:10px 4px;align-items:center;position:relative;
+  background:transparent;border:0;border-bottom:1px solid #e0e7ef;border-radius:0;box-shadow:none;
+}
+html.mobile-shell .mobile-home-grid .paper-card.is-list .paper-cover {
+  width:44px;height:48px;min-height:0;aspect-ratio:auto;padding:0;background:none;
+  border:none;border-radius:0;display:grid;place-items:center;overflow:visible;box-shadow:none;
+}
+html.mobile-shell .mobile-home-grid .paper-card.is-list .mobile-paper-type-icon {width:34px;height:34px;display:block;object-fit:contain}
+html.mobile-shell .mobile-home-grid .paper-card.is-list .paper-body {min-width:0;flex:1;padding:0 42px 0 0;background:none}
+html.mobile-shell .mobile-home-grid .paper-card.is-list h3 {
+  font-size:14px;font-weight:600;line-height:1.35;letter-spacing:-.015em;margin:0 0 5px;
+  display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;min-height:0;
+}
+html.mobile-shell .mobile-home-grid .paper-card.is-list .mobile-paper-list-meta {display:block;font-size:11.5px;line-height:1.3;color:#77889a;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+html.mobile-shell .mobile-home-grid .paper-card.is-list .paper-actions {right:2px;top:50%;bottom:auto;transform:translateY(-50%);opacity:1}
+html.mobile-shell .mobile-home-grid .paper-card.is-list .paper-more-btn {width:34px;height:38px;min-height:38px;border:0;background:transparent;box-shadow:none;color:#627487;border-radius:8px}
+html.mobile-shell .mobile-home-grid .paper-card.is-list .paper-read {display:none}
+html.mobile-shell .mobile-home-grid .mobile-folder-tile.is-list {min-height:70px;gap:10px;padding:8px 4px;border:0;border-bottom:1px solid #e0e7ef;border-radius:0;background:transparent;box-shadow:none}
+html.mobile-shell .mobile-home-grid .mobile-folder-tile.is-list .mobile-folder-cover {width:48px;height:49px;flex:0 0 48px}
+html.mobile-shell .mobile-home-grid .mobile-folder-tile.is-list .mobile-folder-info h3 {font-size:14px;font-weight:600;line-height:1.35}
