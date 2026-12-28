@@ -17,6 +17,7 @@ fn main() {
             "check_apk_update",
             "install_apk_update",
             "native_sync_background",
+            "nutstore_request",
         ]),
     );
     tauri_build::try_build(attributes).expect("failed to run tauri-build");

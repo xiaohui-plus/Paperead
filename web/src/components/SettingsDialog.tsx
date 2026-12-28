@@ -128,7 +128,7 @@ const SETTINGS_SECTIONS: Array<{ title: string; entries: SettingsEntry[] }> = [
   ] },
   { title: '文献管理', entries: [
     { id: 'scholar', label: '检索数据源', subtitle: 'Semantic Scholar、CORE 与检索密钥', icon: FileSearch, tone: 'purple', hint: '管理文献检索服务。免密钥来源仍可直接使用；所填的密钥只用于相关检索服务。' },
-    { id: 'sync', label: '同步与连接', subtitle: 'Zotero、学术阅读、手机同步、浏览器插件', mobileSubtitle: 'Zotero、学术阅读、自动设备同步', icon: FolderSync, tone: 'blue', hint: '在其他软件和设备之间导入或同步文献。每个入口会说明支持的方向与内容。' },
+    { id: 'sync', label: '同步与连接', subtitle: 'Zotero、学术阅读、设备同步、坚果云', mobileSubtitle: 'Zotero、学术阅读、设备同步、坚果云', icon: FolderSync, tone: 'blue', hint: '在其他软件和设备之间导入或同步文献。每个入口会说明支持的方向与内容。' },
     { id: 'storage', label: '存储与数据', subtitle: '文献库位置、运行依赖', mobileSubtitle: '本机离线文献与存储空间', icon: Database, tone: 'slate', hint: '管理文献数据的保存位置与本机空间。运行依赖收进高级设置。' },
   ] },
   { title: '应用', entries: [

@@ -10,6 +10,7 @@ import { CLOUD_SYNC, CHUNK_SIZE, MAX_FILE, RelayClient, SyncHttpError, newId, ne
 
 import {DirectSession, directIce, validDescription, RTC_GRACE_MS, RTC_SIGNAL_TTL_MS, type DirectDescription, type DirectAnswer} from './syncV2P2P'
 import {publishNativeSyncBackground,drainNativeSyncBackground,confirmNativeSyncBackground} from './syncV2Background'
+import {startNutstore,nutstoreAvailable,connectNutstore,disconnectNutstore,pumpNutstore,downloadNutstore,nutstoreStatus,type VaultDoc} from './nutstore'
 
 export const SYNC_V2_CHANGED='paperead:sync-v2-changed'
 export const SYNC_V2_STATUS='paperead:sync-v2-status'
@@ -17,7 +18,7 @@ type Route='lan'|'cloud'
 type Doc={title:string;authors:string;filename:string;pages:number;size:number;hash:string;kind:'pdf'|'md';createdAt:number;owner:string}
 type LocalDoc={id:string;meta:Doc;folderId:string|null;progress:ReadingProgress;annotations:Annotation[]}
 type RequestValue={doc:string;transfer:string;target:string;source:string;start:number;route:Route;expires:number;rtc?:DirectDescription;rtcUntil?:number}
-type Job={doc:string;transfer:string;next:number;source:string;route:Route;requestedAt:number;total:number;error?:string;directFallback?:boolean}
+type Job={doc:string;transfer:string;next:number;source:string;route:Route;requestedAt:number;total:number;error?:string;directFallback?:boolean;vault?:boolean;vaultRetryAt?:number}
 type Envelope={wire:WireEvent;sent:Partial<Record<Route,boolean>>}
 interface State {peerRoutes?:Record<string,Route>;paused?:boolean;version:2;credentials:Credentials;clock:number;records:Record<string,SyncOp>;baseline:Record<string,string>;docs:Record<string,string>;folders:Record<string,string>;hashes:Record<string,{revision:number;hash:string;size:number}>;outbox:Record<string,Envelope>;cursors:Record<Route,number>;downloads:Record<string,Job>;served:Record<string,number>;deletes:{key:string;kind:SyncKind}[];peers:Record<string,{verifier:string;revoked:boolean}>}
 type Invite={format:'paperead-sync-v2';group:string;key:string;invite:string;verifier:string;lan:string[];expires:number}
@@ -69,6 +70,7 @@ function reportConnectionFailure(errors:unknown[]){
 }
 export function syncV2Status(){return status}
 export function syncV2Enabled(){return !!state}
+export function syncV2GroupId(){return state?.credentials.group??''}
 let catalogRevision=''
 const changed=()=>window.dispatchEvent(new Event(SYNC_V2_CHANGED))
 function publishCatalog(s:State){
@@ -449,7 +451,7 @@ async function importReceived(s:State,job:Job,meta:Doc){
  window.dispatchEvent(new CustomEvent('paperead:sync-v2-ready',{detail:{doc:job.doc,id}}))
 }
 async function requestFile(s:State,job:Job,route:Route){
- closeDirect(job.transfer);job.route=route;job.transfer=newId();job.requestedAt=Date.now();job.directFallback=false
+ closeDirect(job.transfer);job.vault=false;job.route=route;job.transfer=newId();job.requestedAt=Date.now();job.directFallback=false
  const request:RequestValue={doc:job.doc,transfer:job.transfer,target:s.credentials.device,source:job.source,start:job.next,route,expires:job.requestedAt+23*3600000}
  if(route==='cloud'&&typeof RTCPeerConnection!=='undefined'&&!s.peers[job.source]?.revoked){
   let direct:DirectSession|undefined
@@ -479,6 +481,7 @@ async function requestFile(s:State,job:Job,route:Route){
 async function receiveFiles(s:State,clients:Partial<Record<Route,RelayClient>>,route:Route){
  for(const job of Object.values(s.downloads)){
   if(s.paused)return
+  if(job.vault||job.source===s.credentials.device)continue // Cloud vault owns this job, or no peer source is available.
   const meta=entityValue<Doc>(s,docKey(job.doc));if(!meta)continue
   if(job.next>=job.total){try{closeDirect(job.transfer);await importReceived(s,job,meta)}catch(e){job.error=String(e);await persist()}continue}
   // A changed route starts a new transfer at exactly the first missing verified chunk.
@@ -522,16 +525,66 @@ async function receiveFiles(s:State,clients:Partial<Record<Route,RelayClient>>,r
   if(job.next===job.total)try{closeDirect(job.transfer);await importReceived(s,job,meta)}catch(e){job.error=String(e);await persist()}
  }
 }
+const vaultDownloads=new Set<Job>()
+async function vaultReceive(s:State,job:Job,meta:Doc){
+ if(vaultDownloads.has(job)||vaultDownloads.size>=2||state!==s||s.paused)return
+ vaultDownloads.add(job)
+ try{
+  const ok=await downloadNutstore(s.credentials,{id:job.doc,title:meta.title,hash:meta.hash,size:meta.size},job.next,async(index,plain)=>{
+   if(state!==s||s.paused||s.downloads[job.doc]!==job||!job.vault||index!==job.next)throw new Error('stale cloud download')
+   await dbPut('chunks',chunkKey(s,job,index),new Blob([plain]))
+   if(state!==s||s.paused||s.downloads[job.doc]!==job)throw new Error('stale cloud download')
+   job.next++;job.requestedAt=Date.now();await persist();publish()
+  },()=>state===s&&!s.paused&&s.downloads[job.doc]===job&&!!job.vault)
+  if(state!==s||s.paused||s.downloads[job.doc]!==job)return
+  if(ok&&job.next===job.total){await importReceived(s,job,meta);publishCatalog(s);publish({message:'云端文献已下载'});return}
+  // Missing/partial/unavailable cloud object: use the original direct/LAN/relay path.
+  job.vault=false;job.vaultRetryAt=Date.now()+60000
+  if(job.source!==s.credentials.device)await requestFile(s,job,(local()?s.peerRoutes?.[job.source]:undefined)??status.route??'cloud')
+  else {job.error='等待原件来源设备';await persist()}
+ }catch{
+  if(state===s&&s.downloads[job.doc]===job&&!s.paused){
+   job.vault=false;job.vaultRetryAt=Date.now()+60000;job.error='云端下载待重试';await persist().catch(()=>undefined)
+   if(job.source!==s.credentials.device)await requestFile(s,job,status.route??'cloud').catch(()=>undefined)
+  }
+ }finally{vaultDownloads.delete(job)}
+}
+function scheduleVault(s:State){
+ if(state!==s||s.paused)return
+ for(const job of Object.values(s.downloads)){
+  if(!job.vault&&job.vaultRetryAt&&job.vaultRetryAt<=Date.now()&&Date.now()-job.requestedAt>15000&&nutstoreStatus().group===s.credentials.group&&!directSessions.get(job.transfer)?.ready){closeDirect(job.transfer);job.vault=true}
+  if(job.vault){const meta=entityValue<Doc>(s,docKey(job.doc));if(meta)void vaultReceive(s,job,meta)}
+ }
+ const docs:VaultDoc[]=[]
+ for(const id of Object.keys(s.docs)){
+  const meta=entityValue<Doc>(s,docKey(id));if(meta&&validMeta(meta))docs.push({id,title:meta.title,hash:meta.hash,size:meta.size})
+ }
+ void pumpNutstore(s.credentials,docs,async(d,i)=>{
+  if(state!==s||s.paused)return null
+  const localId=s.docs[d.id];if(!localId)return null
+  if(local()&&!isLocalLibraryDocument(localId)){
+   const response=await fetch('/api/sync/v2/local/chunk/'+encodeURIComponent(localId)+'?part='+i,{signal:AbortSignal.timeout(15000)})
+   return response.ok?response.arrayBuffer():null
+  }
+  const blob=await original(s,d.id);return blob?.size===d.size?blob.slice(i*CHUNK_SIZE,Math.min(blob.size,(i+1)*CHUNK_SIZE)).arrayBuffer():null
+ },()=>state===s&&!s.paused).catch(()=>undefined)
+}
 export async function downloadSyncV2(id:string):Promise<string|null>{
  await hydrate();if(!state)return null
  const s=state,g=id.replace(/^syncv2-/,'');if(s.docs[g])return s.docs[g]
- const meta=entityValue<Doc>(s,docKey(g));if(!meta||!validMeta(meta))throw new Error('文献来源不可用')
+ const meta=entityValue<Doc>(s,docKey(g));if(!meta||!validMeta(meta))throw new Error('文献来源不存在')
  if(!s.downloads[g]){
   const other=Object.values(s.records).find(op=>op.kind==='address'&&op.key.startsWith('presence:'+g+':')&&op.actor!==s.credentials.device&&!s.peers[op.actor]?.revoked)
   const source=meta.owner===s.credentials.device?other?.actor:meta.owner
-  if(!source)throw new Error('没有可用的原件来源，请等待原设备上线')
-  const route=(local()?s.peerRoutes?.[source]:undefined)??status.route??'cloud',job:Job={doc:g,transfer:newId(),next:0,source,route,requestedAt:0,total:Math.ceil(meta.size/CHUNK_SIZE)}
-  s.downloads[g]=job;await requestFile(s,job,route)
+  const useVault=await nutstoreAvailable(s.credentials.group)
+  if(state!==s)throw new Error('文献库已切换，请重试')
+  if(!source&&!useVault)throw new Error('没有可用的原件来源，请等待原设备上线')
+  const route=(local()&&source?s.peerRoutes?.[source]:undefined)??status.route??'cloud',job:Job={doc:g,transfer:newId(),next:0,source:source??s.credentials.device,route,requestedAt:0,total:Math.ceil(meta.size/CHUNK_SIZE),vault:useVault}
+  s.downloads[g]=job
+  if(useVault){await persist();publish({message:'正在检查坚果云原件'});void vaultReceive(s,job,meta)}
+  else await requestFile(s,job,route)
+ }else if(!s.downloads[g].vault&&await nutstoreAvailable(s.credentials.group)&&state===s){
+  const job=s.downloads[g];closeDirect(job.transfer);job.vault=true;await persist();void vaultReceive(s,job,meta)
  }
  publish({message:'等待原件传输'});void tick();return null
 }
@@ -569,6 +622,7 @@ export function tick():Promise<void>{
    // from erasing local unsent edits. No upload occurs without explicit pairing.
    for(const [key,op] of Object.entries(s.records))if((op.kind==='request'||op.kind==='rtc')&&(op.value as RequestValue)?.expires<Date.now()){delete s.records[key];delete s.outbox[op.id]}
    if(Date.now()-lastScan>3500){lastScan=Date.now();await scan(s);await persist()}
+   scheduleVault(s)
    if(!route){
     pruneDirect(s)
     if(Array.from(directSessions.values()).some(session=>session.ready)){
@@ -602,13 +656,30 @@ export function tick():Promise<void>{
  return running
 }
 export async function startSyncV2(){
- await hydrate()
+ await hydrate();void startNutstore()
  if(timer===undefined){
   timer=window.setInterval(()=>{if(state&&(local()||!document.hidden))void tick()},4000)
   window.addEventListener('online',()=>{void tick()})
   window.addEventListener('visibilitychange',()=>{if(!document.hidden)void tick()})
  }
  if(state&&!state.paused)void tick()
+}
+export async function configureNutstore(input:{account:string;password:string;upload:boolean}){
+ await hydrate()
+ if(!state){
+  if(!local())throw new Error('请先与电脑配对，再连接同一坚果云账号')
+  if(status.issue==='storage')throw new Error('同步状态读取失败，请重启应用后重试')
+  const fresh=makeState({group:newId(),device:newId(),key:newSecret(),verifier:newSecret(),admin:true,lan:[],cloud:CLOUD_SYNC})
+  // Authentication succeeds before enabling this new sync group.
+  await connectNutstore(input,fresh.credentials.group)
+  if(state){await disconnectNutstore();throw new Error('文献库已切换，请重新连接')}
+  state=fresh
+  try{await persist()}catch(e){state=null;await disconnectNutstore();throw e}
+  publish({enabled:true,message:'云文献库已启用'})
+ }else await connectNutstore(input,state.credentials.group)
+ // A cloud-only failed job can now retry after the user reconnects Nutstore.
+ for(const job of Object.values(state.downloads))if(job.source===state.credentials.device)job.vault=true
+ await persist();void startSyncV2()
 }
 export async function createSyncV2Invite():Promise<string>{
  if(!local())throw new Error('请在电脑端创建配对邀请')

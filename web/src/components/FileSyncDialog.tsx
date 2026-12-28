@@ -1,4 +1,5 @@
 import { AutoDeviceSyncPanel } from './AutoDeviceSyncPanel'
+import { NutstorePanel } from './NutstorePanel'
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import {
   disconnectZoteroOAuth,
@@ -88,7 +89,7 @@ async function openExternal(url: string): Promise<void> {
   window.open(url, '_blank', 'noopener,noreferrer')
 }
 
-export type FileSyncTarget = 'zotero' | 'scholaread' | 'phone'
+export type FileSyncTarget = 'zotero' | 'scholaread' | 'phone' | 'nutstore'
 type ZoteroDirection = 'pull' | 'push'
 type ScholarDirection = 'pull' | 'push'
 
@@ -99,7 +100,7 @@ interface Props {
   initialTarget?: FileSyncTarget
 }
 
-type SyncTone = 'zotero' | 'scholaread' | 'phone'
+type SyncTone = 'zotero' | 'scholaread' | 'phone' | 'nutstore'
 
 const SYNC_META: Record<
   SyncTone,
@@ -117,6 +118,7 @@ const SYNC_META: Record<
     title: '靠岸学术同步',
     desc: '从靠岸学术拉取论文与阅读进度，或把进度写回。',
   },
+  nutstore: {mark:'云',title:'坚果云',desc:'个人云文献库'},
   phone: {
     mark: 'M',
     icon: phoneIcon,
@@ -312,6 +314,9 @@ export function FileSyncDialog({
         <ScholarReadSyncPane onSynced={onSynced} />
       </SyncShell>
     )
+  }
+  if (initialTarget === 'nutstore') {
+    return <SyncShell open={open} onClose={onClose} tone="nutstore"><NutstorePanel /></SyncShell>
   }
   if (initialTarget === 'phone') {
     return (

@@ -60,6 +60,9 @@ def build_sync_v2_local_router(store, data_dir: Path, addresses, schedule_parse=
         finally: temp.unlink(missing_ok=True)
         return {"ok":True}
 
+    from .nutstore import nutstore_endpoint
+    router.add_api_route("/nutstore", nutstore_endpoint, methods=["POST"])
+
     @router.get("/snapshot")
     def snapshot(request: Request):
         local(request)

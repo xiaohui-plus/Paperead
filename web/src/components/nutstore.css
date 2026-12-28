@@ -1,0 +1,53 @@
+.modal.sync-modal.sync-modal--nutstore,.settings-page:is([data-layout=compact],[data-layout=tablet]) .modal.sync-modal.sync-modal--nutstore{
+ width:min(460px,100%);height:auto;max-height:85dvh;max-width:100%;border-radius:22px;
+ background:linear-gradient(145deg,#f8fbff,#f2f6fc);border:1px solid #ffffffcc;box-shadow:0 18px 48px #263e6133
+}
+.sync-modal--nutstore .sync-modal-head{padding:13px 16px 10px;background:transparent;border-bottom:0;align-items:center}
+.sync-modal--nutstore .sync-modal-body{padding:0 16px 16px}
+.sync-modal--nutstore .sync-brand{background:#eaf2fb;color:#427aab;box-shadow:none}
+.nutstore-panel{display:flex;flex-direction:column;gap:11px;min-width:0;color:#20354a;font-size:13px}
+.nutstore-hero{display:flex;align-items:center;gap:12px;padding:12px;border-radius:15px;background:linear-gradient(135deg,#fff9,#e5edf8a0);border:1px solid #dce6f1}
+.nutstore-symbol{display:grid;place-items:center;position:relative;border-radius:13px;width:43px;height:43px;color:#3876ae;background:#e0ecfb;flex:none}
+.nutstore-symbol svg:nth-child(2){position:absolute;right:-3px;bottom:-2px;background:#def3e8;border-radius:50%;color:#20835a;padding:2px;box-sizing:content-box}
+.nutstore-hero h3{margin:0;font-size:16px;line-height:1.3}.nutstore-hero p{color:#6b7f95;margin:3px 0 0;font-size:12px}
+.nutstore-hero>div:nth-child(2){flex:1;min-width:0}.nutstore-chip{font-size:11px;color:#3c835e;background:#e1f3e9;padding:5px 9px;border-radius:99px;white-space:nowrap}
+.nutstore-form{display:flex;flex-direction:column;gap:11px;min-width:0}
+.nutstore-form>label:not(.nutstore-toggle){display:flex;flex-direction:column;gap:5px;color:#60758c;font-size:12px}
+.nutstore-form>label>input:not([type=checkbox]){min-width:0;width:100%;box-sizing:border-box;min-height:44px;padding:9px 11px;border-radius:11px;border:1px solid #dce5ef;background:#fff;color:#253f5a;font:inherit;font-size:14px}
+.nutstore-form>label>input:focus-visible{outline:2px solid #5790c5;outline-offset:1px}
+.nutstore-toggle{display:flex;align-items:center;gap:10px;justify-content:space-between;min-width:0;padding:11px 12px;background:#fff9;border:1px solid #e1e8f0;border-radius:13px}
+.nutstore-toggle>div{min-width:0;flex:1}.nutstore-toggle b,.nutstore-toggle small{display:block}.nutstore-toggle b{font-size:13px}.nutstore-toggle small{font-size:11px;line-height:1.4;color:#72859a;margin-top:4px}
+.nutstore-toggle input{appearance:none;width:40px;min-width:40px;height:23px;border-radius:99px;border:0;background:#bacadb;position:relative;transition:background .2s;cursor:pointer}
+.nutstore-toggle input::before{content:'';position:absolute;top:3px;left:3px;width:17px;height:17px;border-radius:50%;background:#fff;box-shadow:0 1px 3px #30466240;transition:transform .2s ease}
+.nutstore-toggle input:checked{background:#377db9}.nutstore-toggle input:checked::before{transform:translateX(17px)}
+.nutstore-settings{border:1px solid #e1e8f0;background:#fff9;border-radius:14px;overflow:hidden}
+.nutstore-settings .nutstore-toggle{border:0;border-radius:0;background:none}
+.nutstore-line{display:flex;align-items:center;gap:8px;padding:11px 12px;border-top:1px solid #e6edf4;color:#52708d}
+.nutstore-line b{margin-left:auto;color:#3b5c7b;font-weight:500;white-space:nowrap}
+.nutstore-progress>div{display:flex;justify-content:space-between;align-items:center;gap:8px;color:#5a7592;font-size:12px}
+.nutstore-progress>div span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.nutstore-progress progress{width:100%;height:7px;accent-color:#387db8}
+.nutstore-actions{display:flex;gap:8px}.nutstore-actions>button{flex:1}
+.nutstore-note{display:flex;align-items:center;gap:7px;background:#edf3fb;border-radius:11px;padding:10px;color:#5a7796;font-size:12px}
+.nutstore-help{color:#68809a;font-size:12px}.nutstore-help summary{cursor:pointer}.nutstore-help p{font-size:12px;line-height:1.65;margin:6px 0}
+.nutstore-loading{display:flex;align-items:center;justify-content:center;gap:8px;padding:20px;color:#65809e}
+@media(max-width:640px){
+ .modal-mask:has(.sync-modal--nutstore){align-items:end;justify-items:center;padding:0 8px max(8px,env(safe-area-inset-bottom))}
+ .modal.sync-modal.sync-modal--nutstore,.settings-page:is([data-layout=compact],[data-layout=tablet]) .modal.sync-modal.sync-modal--nutstore{width:100%;max-width:480px;max-height:85dvh;transform:none!important;border-radius:24px}
+ .nutstore-form>label>input:not([type=checkbox]){font-size:16px}
+}
+@media(prefers-reduced-motion:reduce){.nutstore-toggle input,.nutstore-toggle input::before{transition:none}}
+/* Settings used stretch-to-screen for legacy dialogs. Keep sync/Cloud sheets
+   compact regardless of whether the user opens them from settings or library. */
+.settings-page:is([data-layout=compact],[data-layout=tablet]) .modal-mask:has(.sync-modal--nutstore,.sync-modal--phone){
+ display:grid;align-items:center;justify-items:center;justify-content:stretch;padding:12px
+}
+.settings-page:is([data-layout=compact],[data-layout=tablet]) .modal.sync-modal:is(.sync-modal--nutstore,.sync-modal--phone){
+ align-self:center;justify-self:center;height:fit-content;max-height:85dvh
+}
+@media(max-width:640px){
+ .settings-page[data-layout=compact] .modal-mask:has(.sync-modal--nutstore,.sync-modal--phone){
+  align-items:end;justify-items:center;padding:0 8px max(8px,env(safe-area-inset-bottom))
+ }
+ .settings-page[data-layout=compact] .modal.sync-modal:is(.sync-modal--nutstore,.sync-modal--phone){align-self:end}
+}

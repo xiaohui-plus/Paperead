@@ -38,11 +38,11 @@ folder=store.create_folder('V2 fixture folder');store.move_paper(row['id'],folde
 mark=store.add_annotation(row['id'],{'block_id':'','source':'en','quote':'Synthetic mark','color':'yellow','page':1,'rects':[{'x':.1,'y':.1,'w':.1,'h':.03}]})
 mobile_file=run/'mobile.pdf';mobile_file.write_bytes(pdf('V2 Mobile Synthetic'))
 bp=port()
-env=os.environ.copy();env.update(PAPEREAD_DATA=str(data),PAPEREAD_CONFIG_DIR=str(run/'config'),PAPEREAD_HOST='127.0.0.1',PAPEREAD_PORT=str(bp),PAPEREAD_MOCK='1',PAPEREAD_NOTES_AUTOSYNC='0',PAPEREAD_SCHOLAR_PREFETCH='0',PYTHONUTF8='1')
-env.pop('PAPEREAD_TOKEN',None)
+env=os.environ.copy();env.update(PAPEREAD_DATA=str(data),PAPEREAD_CONFIG_DIR=str(run/'config'),PAPEREAD_HOST='127.0.0.1',PAPEREAD_PORT=str(bp),PAPEREAD_MOCK='1',PAPEREAD_NOTES_AUTOSYNC='0',PAPEREAD_SCHOLAR_PREFETCH='0',PAPEREAD_AGENT_AUTOSTART='0',PYTHONUTF8='1')
+env.pop('PAPEREAD_TOKEN',None);env.pop('PAPEREAD_AGENT_PORT',None);env.pop('PAPEREAD_AGENT_TOKEN',None)
 log=(run/'server.log').open('w',encoding='utf-8')
 web_dir=os.environ.get('PAPEREAD_TEST_WEB_DIST')
-server_cmd=[sys.executable,'-m','server.main'] if not web_dir else [sys.executable,'-c',"import pathlib,os,runpy; import server.runtime as r; r.web_dist=lambda:pathlib.Path(os.environ['PAPEREAD_TEST_WEB_DIST']); runpy.run_module('server.main',run_name='__main__')"]
+server_cmd=[sys.executable,'-m','server.main'] if not web_dir else [sys.executable,'-c',"import pathlib,os,runpy; import server.runtime as r; r.web_dist=lambda:pathlib.Path(os.environ['PAPEREAD_TEST_WEB_DIST']); import server.main as m; m.main()"]
 server=subprocess.Popen(server_cmd,cwd=root,env=env,stdout=log,stderr=subprocess.STDOUT,creationflags=subprocess.CREATE_NO_WINDOW)
 base=f'http://127.0.0.1:{bp}'
 client=httpx.Client(trust_env=False,timeout=5)

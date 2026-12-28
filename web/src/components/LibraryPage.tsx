@@ -962,7 +962,7 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
   useEffect(()=>{const ready=(event:Event)=>{const {doc,id}=(event as CustomEvent<{doc:string;id:string}>).detail;if(requestedPaper.current==='syncv2-'+doc){requestedPaper.current=null;onOpenPaper(id)}};window.addEventListener('paperead:sync-v2-ready',ready);return()=>window.removeEventListener('paperead:sync-v2-ready',ready)},[onOpenPaper])
   const openPaper = (id: string) => {
     if (suppressClick.current) return
-    if(isSyncV2Placeholder(id)){requestedPaper.current=id;void downloadSyncV2(id).then(localId=>{if(localId){requestedPaper.current=null;onOpenPaper(localId)}else notify('正在获取文献，来源设备上线后自动打开')}).catch(e=>notify(errorText(e),'err'));return}
+    if(isSyncV2Placeholder(id)){requestedPaper.current=id;void downloadSyncV2(id).then(localId=>{if(localId){requestedPaper.current=null;onOpenPaper(localId)}else notify('正在获取文献，下载完成后自动打开')}).catch(e=>notify(errorText(e),'err'));return}
     onOpenPaper(id)
   }
 
