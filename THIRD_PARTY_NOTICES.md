@@ -17,6 +17,8 @@ Paperead 以 AGPL-3.0 发布。桌面安装包内含以下第三方组件，特�
 | Vite | 前端构建 | MIT | https://vitejs.dev/ |
 | KaTeX | 公式渲染 | MIT | https://katex.org/ |
 | MathJax 3.2.1 | 服务端 TeX → SVG/PDF 矢量公式渲染 | Apache-2.0 | https://github.com/mathjax/Mathjax-src |
+| pdf-lib 1.17.1 / @pdf-lib/standard-fonts 1.0.0 / @pdf-lib/upng 1.0.1 | 原文矢量笔迹 PDF 副本导出 | MIT | https://pdf-lib.js.org/ |
+| tslib 1.14.1 / pako 1.0.11 | pdf-lib 运行时辅助、压缩 | 0BSD / MIT、Zlib | https://github.com/microsoft/tslib / https://github.com/nodeca/pako |
 | Perfect Freehand 1.2.3 | 手写压感笔迹轮廓与平滑 | MIT | https://github.com/steveruizok/perfect-freehand |
 | Material Icon Theme | 文件格式图标 | MIT | https://github.com/material-extensions/vscode-material-icon-theme |
 
@@ -36,3 +38,5 @@ Perfect Freehand 的 MIT 版权与许可原文随产品分发，见 `web/public/
 ### DeepSeek Harness research-workspace theme
 
 Paperead incorporates the MIT-licensed DeepSeek Harness 0.1.0-rc.6 theme CSS in web/src/research/vendor/dsh-theme (scope selectors adapted). The original MIT license is included in that directory. See https://github.com/deepseek-ai/deepseek-harness.
+
+pdf-lib 导出新增依赖的完整许可证原文随应用分发于 web/public/licenses/pdf-lib-*.txt 与 web/public/licenses/pako-1.0.11.txt。

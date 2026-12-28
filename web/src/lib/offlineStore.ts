@@ -620,6 +620,12 @@ export interface OfflineRead {
 }
 
 /** 读本地论文；图片路径换成 blob URL，返回的 pdfUrl 需要调用方负责回收。 */
+/** Read immutable original PDF bytes directly for local export, rather than using a
+ * render cache URL that can be revoked when switching documents. */
+export async function readOfflineOriginalPdf(paperId:string):Promise<{pdf:Blob;title:string}|null>{
+  const row=await getRecord(paperId)
+  return row?.pdf?{pdf:row.pdf,title:row.title||'Paperead'}:null
+}
 export async function readOffline(paperId: string): Promise<OfflineRead | null> {
   // 同一篇的重复读取（StrictMode 双调用、加载失败重试）必须复用已建好的 blob URL。
   // 以前每次进来都先 revoke 再重建，会把上一次已经交给页面、仍挂在 <img>/pdf.js 上的

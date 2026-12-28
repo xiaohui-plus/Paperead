@@ -15,6 +15,8 @@ mod nutstore;
 mod zotero_cloud;
 #[cfg(mobile)]
 mod shared_pdf;
+#[cfg(mobile)]
+mod annotated_export;
 
 /// 桌面端：启动本机 sidecar、研究 agent 与更新器。
 /// 安卓端：内置前端 + 用户配置的远程后端，不需要 sidecar。
@@ -36,6 +38,7 @@ pub fn run() {
             .plugin(apk_updater::init())
             .plugin(sync_background::init())
             .plugin(shared_pdf::init())
+            .plugin(annotated_export::init())
             .manage(llm_stream::Cancels::default())
             .invoke_handler(tauri::generate_handler![
                 llm_stream::llm_stream,
@@ -48,7 +51,8 @@ pub fn run() {
                 sync_background::native_sync_background,
                 nutstore::nutstore_request,
                 zotero_cloud::zotero_cloud_request,
-                shared_pdf::android_shared_pdf
+                shared_pdf::android_shared_pdf,
+                annotated_export::android_annotated_export
             ])
             .run(tauri::generate_context!())
             .expect("failed to run Paperead mobile");

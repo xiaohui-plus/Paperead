@@ -54,5 +54,13 @@
             android:name="android.support.FILE_PROVIDER_PATHS"
             android:resource="@xml/file_paths" />
         </provider>
+        <provider
+            android:name=".AnnotatedExportProvider"
+            android:authorities="${applicationId}.annotated-export"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/annotated_export_paths" />
+        </provider>
     </application>
 </manifest>

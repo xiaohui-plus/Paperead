@@ -70,6 +70,7 @@ import { TopBar } from './TopBar'
 import { IconBack, IconCollapse } from './icons'
 import { LeftPanel, PANEL_TABS, type TabKey } from './LeftPanel'
 import { MobileDock } from './MobileDock'
+import { TabletAnnotatedExport } from './TabletAnnotatedExport'
 import { NotesDock } from './NotesDock'
 import { Reader } from './Reader'
 import { DualReader } from './DualReader'
@@ -2961,6 +2962,8 @@ export function ReaderView({ paperId, onBack, active = true, onTitle }: Props) {
           focusChat={quoteFocus}
         />
       )}
+
+      <TabletAnnotatedExport paperId={paperId} active={active && tabletWorkspace} />
 
       <SettingsDialog
         open={active && settingsOpen}

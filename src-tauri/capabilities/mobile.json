@@ -32,6 +32,7 @@
     "allow-native-sync-background",
     "allow-nutstore-request",
     "allow-zotero-cloud-request",
-    "allow-android-shared-pdf"
+    "allow-android-shared-pdf",
+    "allow-android-annotated-export"
   ]
 }
