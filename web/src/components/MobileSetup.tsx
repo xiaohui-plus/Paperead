@@ -65,7 +65,7 @@ export function MobileSetupScreen() {
         </div>
 
         <AutoDeviceSyncPanel onDone={()=>{setOfflineMode();window.location.reload()}}/>
-        <details className="sync-advanced"><summary>手动导入同步包</summary><MobileDeviceSyncPanel bare onDone={()=>{setOfflineMode();window.location.reload()}}/></details>
+        <details className="sync-advanced"><summary>导入同步包</summary><MobileDeviceSyncPanel bare onDone={()=>{setOfflineMode();window.location.reload()}}/></details>
 
         <button
           className="btn ghost mobile-setup-skip"

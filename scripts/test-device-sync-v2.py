@@ -41,7 +41,9 @@ bp=port()
 env=os.environ.copy();env.update(PAPEREAD_DATA=str(data),PAPEREAD_CONFIG_DIR=str(run/'config'),PAPEREAD_HOST='127.0.0.1',PAPEREAD_PORT=str(bp),PAPEREAD_MOCK='1',PAPEREAD_NOTES_AUTOSYNC='0',PAPEREAD_SCHOLAR_PREFETCH='0',PYTHONUTF8='1')
 env.pop('PAPEREAD_TOKEN',None)
 log=(run/'server.log').open('w',encoding='utf-8')
-server=subprocess.Popen([sys.executable,'-m','server.main'],cwd=root,env=env,stdout=log,stderr=subprocess.STDOUT,creationflags=subprocess.CREATE_NO_WINDOW)
+web_dir=os.environ.get('PAPEREAD_TEST_WEB_DIST')
+server_cmd=[sys.executable,'-m','server.main'] if not web_dir else [sys.executable,'-c',"import pathlib,os,runpy; import server.runtime as r; r.web_dist=lambda:pathlib.Path(os.environ['PAPEREAD_TEST_WEB_DIST']); runpy.run_module('server.main',run_name='__main__')"]
+server=subprocess.Popen(server_cmd,cwd=root,env=env,stdout=log,stderr=subprocess.STDOUT,creationflags=subprocess.CREATE_NO_WINDOW)
 base=f'http://127.0.0.1:{bp}'
 client=httpx.Client(trust_env=False,timeout=5)
 edge=pathlib.Path(r'C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe')
@@ -113,8 +115,7 @@ a=b=None
 try:
  wait(lambda:client.get(base+'/api/health').status_code==200,description='backend health')
  a=Browser('desktop');wait(lambda:a.js("!!document.querySelector('[data-library-file-import]')"),description='desktop library')
- a.click('[data-tour=settings-entry]');a.click('[data-category=sync]');a.textclick('打开手机同步')
- a.textclick('开启同步并生成配对码')
+ a.click('.sync-v2-library-indicator');a.click('.sync-v2-primary')
  wait(lambda:a.js("!!document.querySelector('.sync-v2-qr img')"),70,'desktop QR')
  a.shot('desktop-pairing.png')
  # Read the isolated fixture's QR fields from its own persisted state/invite,
@@ -126,15 +127,19 @@ try:
  a.js("Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:v=>{window.__syntheticPairing=v;return Promise.resolve()}}})")
  a.textclick('\u590d\u5236\u914d\u5bf9\u7801')
  code=wait(lambda:a.js('window.__syntheticPairing'),description='pairing payload')
- if not cloud:assert json.loads(code)['lan'], 'LAN advertisement missing'
+ if not cloud:
+  import base64
+  payload=json.loads(base64.urlsafe_b64decode(code[4:]+'='*((-len(code[4:]))%4))) if code.startswith('PR2.') else json.loads(code)
+  assert payload['lan'], 'LAN advertisement missing'
  print('PASS desktop pairing QR generated',flush=True)
  b=Browser('mobile')
  wait(lambda:b.js("!!document.querySelector('[data-library-file-import]') || !!document.querySelector('.sync-v2-panel')"),description='mobile library')
- if not b.js("!!document.querySelector('.sync-v2-panel')"):
-  b.textclick('设置');b.click('[data-category=sync]');b.textclick('打开设备同步')
- b.js("""(()=>{const t=document.querySelector('textarea[aria-label="同步配对码"]');Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(t,"""+json.dumps(code)+""");t.dispatchEvent(new Event('input',{bubbles:true}));return true})()""")
- b.textclick('连接设备')
- wait(lambda:b.js("document.querySelector('.sync-v2-badge')?.textContent==='已开启'") or b.js("!!document.querySelector('[data-library-file-import]')&&!document.querySelector('.sync-v2-panel')"),75,'mobile pair')
+ if not b.js("!!document.querySelector('.sync-v2-panel')"):b.click('.sync-v2-library-indicator')
+ b.textclick('使用配对码')
+ b.js("""(()=>{const t=document.querySelector('input[aria-label="配对码"]');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(t,"""+json.dumps(code)+""");t.dispatchEvent(new Event('input',{bubbles:true}));return true})()""")
+ b.click('.sync-v2-code-form button[type=submit]')
+ wait(lambda:b.js("!!document.querySelector('.sync-v2-device-list')") or b.js("!!document.querySelector('[data-library-file-import]')&&!document.querySelector('.sync-v2-panel')"),75,'mobile pair')
+ b.shot('mobile-connected.png')
  # Reload to return to the local-first catalog, keeping the two separate browser databases.
  b.cdp('Page.navigate',{'url':base+'/?edition=mobile'})
  wait(lambda:b.js("!!document.querySelector('[data-mobile-entry^=localfolder-]')"),75,'remote folder metadata')
@@ -165,6 +170,34 @@ try:
  b.js("""(async()=>{const db=await new Promise((r,j)=>{const q=indexedDB.open('paperead-mobile-pdf-state');q.onsuccess=()=>r(q.result);q.onerror=j});await new Promise((r,j)=>{const tx=db.transaction('marks','readwrite'),st=tx.objectStore('marks'),q=st.get(["""+json.dumps(local_id)+","+json.dumps(mark['id'])+"""]);q.onsuccess=()=>{const v=q.result;v.annotation.note='V2 mobile revised note';v.annotation.updated_at=Date.now()/1000;st.put(v)};tx.oncomplete=r;tx.onerror=j});return true})()""",True)
  wait(lambda:store.list_annotations(row['id'])[0].get('note')=='V2 mobile revised note',75,'mobile annotation back to desktop')
  print('PASS phone annotation changed -> desktop, no PDF reimport',flush=True)
+ if '--recover' in sys.argv:
+  import base64
+  # Explicitly revoke only the synthetic paired device. Test both UI states.
+  a.cdp('Page.navigate',{'url':base+'/?edition=desktop'})
+  wait(lambda:a.js("!!document.querySelector('.sync-v2-library-indicator')"),description='desktop return')
+  a.click('.sync-v2-library-indicator')
+  wait(lambda:a.js("!!document.querySelector('.sync-v2-device-list .sync-v2-text-action')"),45,'desktop peer')
+  a.js("window.confirm=()=>true")
+  a.click('.sync-v2-device-list .sync-v2-text-action')
+  b.cdp('Page.navigate',{'url':base+'/?edition=mobile'})
+  wait(lambda:b.js("!!document.querySelector('.sync-v2-library-indicator')"),description='mobile return')
+  b.click('.sync-v2-library-indicator')
+  wait(lambda:b.js("document.querySelector('.sync-v2-state h3')?.textContent==='需要重新连接'"),80,'authorization error localized')
+  assert 'device_not_authorized' not in b.js("document.querySelector('.sync-v2-panel').textContent")
+  b.shot('mobile-repair.png')
+  b.click('.sync-v2-primary')
+  # New QR, scanned via the actual image decoding fallback in the mobile browser.
+  a.click('.sync-v2-primary')
+  qr=wait(lambda:a.js("document.querySelector('.sync-v2-qr img')?.src"),40,'repair QR')
+  qr_file=run/'repair-qr.png';qr_file.write_bytes(base64.b64decode(qr.split(',',1)[1]))
+  node=b.cdp('DOM.querySelector',{'nodeId':b.cdp('DOM.getDocument')['root']['nodeId'],'selector':'.sync-v2-panel input[type=file]'})['nodeId']
+  assert node
+  b.cdp('DOM.setFileInputFiles',{'nodeId':node,'files':[str(qr_file)]})
+  wait(lambda:b.js("!!document.querySelector('.sync-v2-device-list')"),80,'pair again via image')
+  assert b.js("""(async()=>{const db=await new Promise((r,j)=>{const q=indexedDB.open('paperead-offline');q.onsuccess=()=>r(q.result);q.onerror=j});const p=await new Promise((r,j)=>{const q=db.transaction('papers').objectStore('papers').get("""+json.dumps(local_id)+""");q.onsuccess=()=>r(q.result);q.onerror=j});return p?.pdf.size==="""+str(len(original))+"""})()""",True)
+  assert b.js("""(async()=>{const db=await new Promise((r,j)=>{const q=indexedDB.open('paperead-mobile-pdf-state');q.onsuccess=()=>r(q.result);q.onerror=j});const rows=await new Promise((r,j)=>{const q=db.transaction('marks').objectStore('marks').getAll();q.onsuccess=()=>r(q.result);q.onerror=j});return rows.some(x=>x.documentId==="""+json.dumps(local_id)+"""&&x.markId==="""+json.dumps(mark['id'])+"""&&x.annotation.note==='V2 mobile revised note')})()""",True)
+  print('PASS revoked device re-paired via new QR; existing file and annotation preserved',flush=True)
+
  b.cdp('Page.navigate',{'url':base+'/?edition=mobile'})
  wait(lambda:b.js("!!document.querySelector('[data-library-file-import]')"),description='mobile back to library')
  if b.js("!!document.querySelector('.mobile-folder-preview-header [aria-label=\"返回未归档文献\"]')"):b.click('.mobile-folder-preview-header [aria-label="返回未归档文献"]')

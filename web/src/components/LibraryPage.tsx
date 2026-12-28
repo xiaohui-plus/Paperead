@@ -1185,7 +1185,7 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
     }
   }
 
-  const syncLabel=autoSyncStatus.paused?'同步暂停':autoSyncStatus.downloads.length?'同步中':autoSyncStatus.route?'设备已连接':'等待联机'
+  const syncLabel=autoSyncStatus.issue==='authorization'?'需要重新连接':autoSyncStatus.paused?'同步暂停':autoSyncStatus.downloads.length?'同步中':autoSyncStatus.route&&autoSyncStatus.onlineDevices?'设备已连接':autoSyncStatus.enabled?'等待设备上线':'设备同步'
   const libraryToolbar=(
         <div className="library-toolbar">
           <label className="tool">
@@ -1295,7 +1295,7 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
               {mobile ? <span className="mobile-library-count">{loading?'…':allPapers.length+' 篇'}</span> : (
               <p>{!mobile && mainDropFolderId ? '预览 · 松手移入此文件夹' : !mobile && folderLanding?.folderId===activeFolderId ? (folderLanding.pending?'正在移入…':'✓ 已移入 '+folderLanding.paperIds.length+' 篇文献') : !mobile && selectedFolder ? '文件夹中的文献' : '把每一次阅读，沉淀为知识'} · {loading ? '加载中' : (mobile ? allPapers.length : folderPapers.length) + ' 篇'}</p>
               )}
-              {autoSyncStatus.enabled&&<button type="button" className="sync-v2-library-indicator" title={autoSyncStatus.message} aria-label={syncLabel} onClick={()=>setDeviceSyncOpen(true)}>{mobile&&<IconRefresh/>}<i data-active={Boolean(autoSyncStatus.route&&!autoSyncStatus.paused)}/>{!mobile&&<span>{syncLabel}</span>}</button>}
+              {<button type="button" className="sync-v2-library-indicator" data-warning={autoSyncStatus.issue==='authorization'} title={syncLabel} aria-label={syncLabel} onClick={()=>setDeviceSyncOpen(true)}>{mobile&&<IconRefresh/>}<i data-active={Boolean(autoSyncStatus.route&&autoSyncStatus.onlineDevices&&!autoSyncStatus.paused)}/>{!mobile&&<span>{syncLabel}</span>}</button>}
 
             </div>
           </div>

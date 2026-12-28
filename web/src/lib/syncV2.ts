@@ -21,9 +21,12 @@ type Job={doc:string;transfer:string;next:number;source:string;route:Route;reque
 type Envelope={wire:WireEvent;sent:Partial<Record<Route,boolean>>}
 interface State {peerRoutes?:Record<string,Route>;paused?:boolean;version:2;credentials:Credentials;clock:number;records:Record<string,SyncOp>;baseline:Record<string,string>;docs:Record<string,string>;folders:Record<string,string>;hashes:Record<string,{revision:number;hash:string;size:number}>;outbox:Record<string,Envelope>;cursors:Record<Route,number>;downloads:Record<string,Job>;served:Record<string,number>;deletes:{key:string;kind:SyncKind}[];peers:Record<string,{verifier:string;revoked:boolean}>}
 type Invite={format:'paperead-sync-v2';group:string;key:string;invite:string;verifier:string;lan:string[];expires:number}
-type Status={enabled:boolean;paused?:boolean;busy:boolean;route:Route|null;direct?:boolean;message:string;pending:number;devices:number;lastSync:number;downloads:{doc:string;done:number;total:number}[]}
+export type SyncV2Issue='authorization'|'network'|'service'|'storage'
+export type SyncV2Status={enabled:boolean;paused?:boolean;busy:boolean;route:Route|null;peerRoute?:Route|null;direct?:boolean;message:string;issue?:SyncV2Issue;pending:number;devices:number;onlineDevices:number;lastSync:number;downloads:{doc:string;done:number;total:number}[]}
+type Status=SyncV2Status
+let pairing=false, authorizationFailures=0
 let state:State|null=null, hydrated:Promise<void>|null=null, running:Promise<void>|null=null, timer:number|undefined
-let status:Status={enabled:false,busy:false,route:null,message:'尚未配对',pending:0,devices:0,lastSync:0,downloads:[]}
+let status:Status={enabled:false,busy:false,route:null,message:'尚未配对',pending:0,devices:0,onlineDevices:0,lastSync:0,downloads:[]}
 const local=()=>!isMobileShell()
 const docKey=(id:string)=>'doc:'+id
 const membershipKey=(id:string)=>'membership:'+id
@@ -45,8 +48,25 @@ async function persist(){if(!state)return;const snapshot=JSON.parse(JSON.stringi
  saveTail=save;await save
  void publishNativeState(snapshot)
 }
-async function hydrate(){if(hydrated)return hydrated;hydrated=(async()=>{try{const saved=local()?await desktopApi<State>('state'):await dbGet<State>('state','current');if(saved?.version===2&&saved.credentials){state=saved;status={...status,enabled:true,paused:saved.paused,message:saved.paused?'已暂停':'等待同步'};publishCatalog(saved);if(saved.paused)await publishNativeState(saved)}}catch{status={...status,message:'同步状态暂不可读取'}};publish()})();return hydrated}
-function publish(patch?:Partial<Status>){if(patch)status={...status,...patch};status={...status,pending:state?Object.keys(state.outbox).length:0,devices:state?Object.values(state.peers).filter(p=>!p.revoked).length+1:0,direct:Array.from(directSessions.values()).some(session=>session.ready),downloads:state?Object.values(state.downloads).map(j=>({doc:j.doc,done:j.next,total:j.total})):[],paused:state?.paused};window.dispatchEvent(new Event(SYNC_V2_STATUS))}
+async function hydrate(){if(hydrated)return hydrated;hydrated=(async()=>{try{const saved=local()?await desktopApi<State>('state'):await dbGet<State>('state','current');if(saved?.version===2&&saved.credentials){state=saved;status={...status,enabled:true,paused:saved.paused,message:saved.paused?'已暂停':'等待同步'};publishCatalog(saved);if(saved.paused)await publishNativeState(saved)}}catch{status={...status,issue:'storage',message:'同步状态暂不可读取'}};publish()})();return hydrated}
+function activePeers(s:State){
+ const cutoff=Date.now()-85000
+ return Object.values(s.records).filter(op=>op.kind==='address'&&op.key==='address:'+op.actor&&op.actor!==s.credentials.device&&!s.peers[op.actor]?.revoked&&!op.deleted&&Number((op.value as {at?:number})?.at)>cutoff)
+}
+function publish(patch?:Partial<Status>){
+ if(patch)status={...status,...patch}
+ const peers=state?activePeers(state):[]
+ const peerRoute=peers.some(op=>(op.value as {route?:Route})?.route==='cloud')?'cloud':peers.some(op=>(op.value as {route?:Route})?.route==='lan')?'lan':null
+ status={...status,pending:state?Object.keys(state.outbox).length:0,devices:state?Object.values(state.peers).filter(p=>!p.revoked).length+1:0,onlineDevices:peers.length,peerRoute,direct:Array.from(directSessions.values()).some(session=>session.ready),downloads:state?Object.values(state.downloads).map(j=>({doc:j.doc,done:j.next,total:j.total})):[],paused:state?.paused}
+ window.dispatchEvent(new Event(SYNC_V2_STATUS))
+}
+function isAuthorizationError(e:unknown){return e instanceof SyncHttpError&&e.status===401&&['device_not_authorized','authentication_failed'].includes(e.message)}
+function reportConnectionFailure(errors:unknown[]){
+ const denied=errors.length>0&&errors.every(isAuthorizationError)
+ authorizationFailures=denied?authorizationFailures+1:0
+ const issue:SyncV2Issue=denied&&authorizationFailures>=2?'authorization':denied||!errors.length?'network':'service'
+ publish({route:null,issue,message:issue==='authorization'?'连接已失效，请重新配对':issue==='service'?'同步暂时不可用':'等待连接，正在自动重试'})
+}
 export function syncV2Status(){return status}
 export function syncV2Enabled(){return !!state}
 let catalogRevision=''
@@ -517,6 +537,7 @@ export async function downloadSyncV2(id:string):Promise<string|null>{
 }
 let lastLan=0,lastScan=0,lastHeartbeat=0,previousRoute:Route|null=null
 export function tick():Promise<void>{
+ if(pairing)return Promise.resolve()
  if(running)return running
  running=(async()=>{
   await hydrate();const s=state;if(!s||s.paused)return
@@ -532,6 +553,7 @@ export function tick():Promise<void>{
    }
    if(local()&&Date.now()-lastLan>15000){lastLan=Date.now();await refreshLan(s)}
    const clients:Partial<Record<Route,RelayClient>>={}
+   const connectionErrors:unknown[]=[]
    if(local()){
     const [lan,cloud]=await Promise.all([clientFor(s,'lan'),clientFor(s,'cloud')])
     if(lan){await lan.initialize().catch(()=>undefined);clients.lan=lan}
@@ -539,7 +561,7 @@ export function tick():Promise<void>{
     await roster(s,clients)
    }else{
     const lan=await clientFor(s,'lan')
-    if(lan){try{await lan.request('GET','/events?after='+s.cursors.lan);clients.lan=lan}catch{}}
+    if(lan){try{await lan.request('GET','/events?after='+s.cursors.lan);clients.lan=lan}catch(e){connectionErrors.push(e)}}
     if(!clients.lan){const cloud=await clientFor(s,'cloud');if(cloud)clients.cloud=cloud}
    }
    const route:Route|null=clients.lan?'lan':clients.cloud?'cloud':null
@@ -551,26 +573,30 @@ export function tick():Promise<void>{
     pruneDirect(s)
     if(Array.from(directSessions.values()).some(session=>session.ready)){
      await serveFiles(s,clients);await receiveFiles(s,clients,'cloud')
-     publishCatalog(s);publish({route:null,message:'设备直连传输中 · 等待网络恢复'});return
+     publishCatalog(s);publish({route:null,issue:undefined,message:'设备直连传输中'});return
     }
-    publishCatalog(s);publish({route:null,message:'等待设备或网络上线'});return
+    publishCatalog(s);reportConnectionFailure(connectionErrors);return
    }
    if(Date.now()-lastHeartbeat>25000||previousRoute!==route){
     lastHeartbeat=Date.now();previousRoute=route
     await emit(s,'address:'+s.credentials.device,'address',{route,at:lastHeartbeat},false,true)
     await persist()
    }
-   let successful=false,relayUnavailable=false,exchangeError=''
+   let successfulRoute:Route|null=null,relayUnavailable=false
    for(const r of ['lan','cloud'] as const)if(clients[r]){
-    try{await exchange(s,clients[r]!,r);successful=true}catch(e){relayUnavailable=true;exchangeError=String(e);publish({message:exchangeError})}
+    try{await exchange(s,clients[r]!,r);successfulRoute=successfulRoute??r}catch(e){relayUnavailable=true;connectionErrors.push(e);delete clients[r]}
    }
-   if(!successful){if(Array.from(directSessions.values()).some(session=>session.ready)){pruneDirect(s);await serveFiles(s,{});await receiveFiles(s,{},route);publishCatalog(s)}return}
+   if(!successfulRoute){
+    if(Array.from(directSessions.values()).some(session=>session.ready)){pruneDirect(s);await serveFiles(s,{});await receiveFiles(s,{},route);publishCatalog(s)}
+    reportConnectionFailure(connectionErrors);return
+   }
+   authorizationFailures=0
    await applyPending(s);await persist();pruneDirect(s)
    await serveFiles(s,clients)
-   await receiveFiles(s,clients,route)
-   publish({route,message:Object.keys(s.downloads).length?'正在同步文献原件':relayUnavailable?'同步待重试，原件仍安全':local()&&!clients.cloud?'局域网同步完成 · 异网待联网':'同步完成',lastSync:Date.now()})
+   await receiveFiles(s,clients,successfulRoute)
+   publish({route:successfulRoute,issue:undefined,message:Object.keys(s.downloads).length?'正在同步文献':relayUnavailable?'已连接，其他网络将自动重试':'同步完成',lastSync:Date.now()})
    publishCatalog(s)
-  }catch(e){publish({message:e instanceof Error?e.message:'暂时无法同步'})}
+  }catch(e){reportConnectionFailure([e])}
   finally{publish({busy:false})}
  })().finally(()=>{running=null})
  return running
@@ -588,6 +614,7 @@ export async function createSyncV2Invite():Promise<string>{
  if(!local())throw new Error('请在电脑端创建配对邀请')
  await hydrate()
  if(!state){
+  if(status.issue==='storage')throw new Error('同步状态读取失败，请重启应用后重试')
   state=makeState({group:newId(),device:newId(),key:newSecret(),verifier:newSecret(),admin:true,lan:[],cloud:CLOUD_SYNC})
   await persist()
  }
@@ -602,22 +629,68 @@ export async function createSyncV2Invite():Promise<string>{
  await persist();publish({enabled:true,message:'配对码有效期 5 分钟'});void startSyncV2()
  return JSON.stringify(invite)
 }
-export async function joinSyncV2(raw:string){
+/** Reconnect only after a newly issued, authenticated invite succeeds.
+ * Preserve locally stored originals, marks, and the previous group snapshot. */
+export async function joinSyncV2(raw:string,reconnect=false){
  await hydrate()
- if(state)throw new Error('此设备已配对，请勿覆盖现有同步库')
- const invite=JSON.parse(raw) as Invite
- if(invite.format!=='paperead-sync-v2'||invite.expires<Date.now()||!/^[a-f0-9]{64}$/.test(invite.key)||!/^[a-f0-9]{64}$/.test(invite.verifier)||!isId(invite.group)||!isId(invite.invite)||!Array.isArray(invite.lan))throw new Error('无效或过期配对码')
- const device=newId()
- const credentials:Credentials={group:invite.group,device,key:invite.key,verifier:await mac(invite.verifier,'device:'+device),admin:false,lan:invite.lan.filter(allowedLan),cloud:CLOUD_SYNC}
- const fresh=makeState(credentials)
- let joined=false
- for(const route of ['lan','cloud'] as const)try{
-  const c=await clientFor(fresh,route);if(!c)continue
-  await c.request('POST','/join',{device:credentials.device},{invite:{actor:invite.invite,verifier:invite.verifier}})
-  joined=true;break
- }catch{}
- if(!joined)throw new Error('配对失败，请连接同一网络或重新生成二维码')
- state=fresh;await persist();publish({enabled:true,message:'配对成功'});void startSyncV2()
+ if(local())throw new Error('请在手机或平板上连接电脑')
+ if(pairing)throw new Error('正在连接，请稍候')
+ const old=state
+ if(old&&!reconnect)throw new Error('此设备已配对，请先选择重新连接')
+ if(!old&&status.issue==='storage')throw new Error('同步状态读取失败，请重启应用后重试')
+ let invite:Invite
+ try{
+  if(raw.length>12000)throw new Error()
+  invite=JSON.parse(raw) as Invite
+ }catch{throw new Error('配对码无效，请复制电脑上新的配对码')}
+ if(!invite||invite.format!=='paperead-sync-v2'||!Number.isFinite(invite.expires)||!/^[a-f0-9]{64}$/.test(invite.key)||!/^[a-f0-9]{64}$/.test(invite.verifier)||!isId(invite.group)||!isId(invite.invite)||!Array.isArray(invite.lan))throw new Error('配对码无效，请扫描电脑上的二维码')
+ if(invite.expires<Date.now())throw new Error('配对码已过期，请在电脑上刷新')
+ pairing=true
+ try{
+  // Wait out the running exchange; prevent the timer from mutating the old state.
+  if(running)await running
+  const device=newId()
+  const credentials:Credentials={group:invite.group,device,key:invite.key,verifier:await mac(invite.verifier,'device:'+device),admin:false,lan:invite.lan.filter(x=>typeof x==='string'&&allowedLan(x)).slice(0,12),cloud:CLOUD_SYNC}
+  const fresh=makeState(credentials)
+  const results=await Promise.all((['lan','cloud'] as const).map(async route=>{
+   const c=await clientFor(fresh,route);if(!c)return false
+   try{await c.request('POST','/join',{device:credentials.device},{invite:{actor:invite.invite,verifier:invite.verifier}});return true}catch{
+    // A response may be lost after the server accepted the invite. Verify the new identity.
+    try{await c.request('GET','/events?after=0');return true}catch{return false}
+   }
+  }))
+  if(!results.some(Boolean))throw new Error('连接失败，请在电脑上刷新二维码并确认网络可用')
+  // Do not discard old metadata, even if the user explicitly connects a different group.
+  await saveTail.catch(()=>undefined)
+  if(old)await dbPut('state','backup:'+old.credentials.group,old)
+  const saved=old?.credentials.group===invite.group?old:await dbGet<State>('state','backup:'+invite.group)
+  if(saved?.credentials.key===invite.key){
+   // Same library, new device credentials. Keep local identity mappings and encrypted history.
+   const previous=JSON.parse(JSON.stringify(saved)) as State
+   Object.assign(fresh,previous,{credentials,paused:false,outbox:{},served:{}})
+   delete fresh.records['address:'+previous.credentials.device]
+   for(const job of Object.values(fresh.downloads)){job.requestedAt=0;job.transfer=newId();job.directFallback=false}
+   for(const [key,op] of Object.entries(fresh.records)){
+    if(op.kind==='request'||op.kind==='rtc'){delete fresh.records[key];continue}
+    // Old pending operations must be signed by the new device, not silently dropped.
+    const pending=previous.outbox[op.id]
+    if(pending&&!op.ephemeral&&op.actor===previous.credentials.device)await emit(fresh,key,op.kind,op.value,!!op.deleted)
+    if(op.kind==='doc'&&!op.deleted&&fresh.docs[key.slice(4)]&&(op.value as Doc).owner===previous.credentials.device){
+     const value={...(op.value as Doc),owner:device};await emit(fresh,key,'doc',value);baseline(fresh,key,value)
+    }
+   }
+  }
+  // Commit the new state first; failed pairing leaves the old library and credentials untouched.
+  await dbPut('state','current',fresh)
+  state=fresh;applied.clear();lastLan=lastScan=lastHeartbeat=0;previousRoute=null;authorizationFailures=0
+  if(old){
+   for(const transfer of directSessions.keys())closeDirect(transfer)
+   await publishNativeState({...old,paused:true})
+  }
+  void publishNativeState(fresh)
+  publishCatalog(fresh);publish({enabled:true,issue:undefined,route:null,lastSync:0,message:'配对成功'});changed()
+ }finally{pairing=false}
+ void startSyncV2()
 }
 export async function revokeSyncV2Device(id:string){
  if(!state?.credentials.admin||!state.peers[id])throw new Error('无权移除设备')
@@ -625,6 +698,7 @@ export async function revokeSyncV2Device(id:string){
 }
 
 export function syncV2Peers(){return state?Object.keys(state.peers).filter(id=>!state!.peers[id].revoked):[]}
+export function syncV2PeerOnline(id:string){const op=state?.records['address:'+id];return Boolean(op&&!op.deleted&&Number((op.value as {at?:number})?.at)>Date.now()-85000)}
 export async function setSyncV2Paused(paused:boolean){if(!state)return;state.paused=paused;if(paused)for(const transfer of directSessions.keys())closeDirect(transfer);await persist();if(paused)await publishNativeState(state);publish({message:paused?'已暂停同步':'正在恢复同步'});if(!paused)void tick()}
 export async function moveSyncV2Placeholder(id:string,folderId:string|null):Promise<boolean>{
  if(!state)return false

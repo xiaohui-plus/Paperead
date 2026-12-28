@@ -37,7 +37,7 @@ const TARGETS: Array<{
     badge: '自动双向',
     description:
       '首次扫码配对，之后自动同步目录、批注和进度；同网直传，异网加密中转。',
-    action: '打开手机同步',
+    action: '打开设备同步',
     icon: <img className="file-sync-target-logo" src={phoneIcon} alt="" />,
   },
 ]

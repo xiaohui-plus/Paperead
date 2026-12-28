@@ -120,8 +120,8 @@ const SYNC_META: Record<
   phone: {
     mark: 'M',
     icon: phoneIcon,
-    title: '手机同步',
-    desc: '把文献打包成 .paperead 文件，发到手机离线阅读。',
+    title: '设备同步',
+    desc: '文献、批注和阅读进度自动同步',
   },
 }
 
@@ -329,10 +329,11 @@ export function FileSyncDialog({
 
 function PhoneSyncPane({onSynced}:{onSynced:()=>void}){
  const mobile=isMobileShell()
+ const [advanced,setAdvanced]=useState(false)
  return <div className="file-sync-pane">
    <AutoDeviceSyncPanel onDone={onSynced}/>
-   <details className="sync-advanced"><summary>手动导入 / 旧版连接</summary>
-   <div className="file-sync-phone">{mobile?<MobileDeviceSyncPanel bare onDone={onSynced}/>:<PackageExportPanel pendingFirst/>}</div></details>
+   <details className="sync-advanced" onToggle={e=>setAdvanced(e.currentTarget.open)}><summary>更多同步方式</summary>
+   {advanced&&<div className="file-sync-phone">{mobile?<MobileDeviceSyncPanel bare onDone={onSynced}/>:<PackageExportPanel pendingFirst/>}</div>}</details>
  </div>
 }
 
