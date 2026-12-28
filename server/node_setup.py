@@ -360,8 +360,6 @@ def start_if_missing() -> None:
     """应用启动时调用：本机已经能用 node 时不要重复下载 32MB。"""
     if os.environ.get("PAPEREAD_MOCK") == "1":
         return
-    if os.environ.get("PAPEREAD_NODE_AUTODOWNLOAD", "1") == "0":
-        return
     if os.name != "nt":
         # 目前只发布 Windows 精简包；其他平台交给系统 node。
         return
@@ -380,6 +378,9 @@ def start_if_missing() -> None:
         except Exception:  # noqa: BLE001 - 注册失败不影响下载判断
             pass
         _set(status="done", phase="done", percent=100)
+        return
+    # Disabling automatic downloads must not disable reuse of a local Node.
+    if os.environ.get("PAPEREAD_NODE_AUTODOWNLOAD", "1") == "0":
         return
     st = status()
     if st["status"] == "running":

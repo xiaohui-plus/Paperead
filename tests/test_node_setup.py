@@ -148,9 +148,11 @@ def test_start_if_missing_skips_in_mock(
     assert node_setup.status()["status"] == "idle"
 
 
+@pytest.mark.parametrize("autodownload", ["0", "1"])
 def test_start_if_missing_registers_existing_node(
-    monkeypatch: pytest.MonkeyPatch, isolated: Path
+    monkeypatch: pytest.MonkeyPatch, isolated: Path, autodownload: str
 ) -> None:
+    monkeypatch.setenv("PAPEREAD_NODE_AUTODOWNLOAD", autodownload)
     target = node_setup.install_dir()
     target.mkdir(parents=True, exist_ok=True)
     (target / "node.exe").write_bytes(b"installed")
@@ -200,11 +202,14 @@ def test_status_reports_usable_with_system_node(
     assert state["system"] == str(fake)
 
 
+@pytest.mark.parametrize("autodownload", ["0", "1"])
 def test_start_if_missing_skips_download_when_system_node_exists(
-    monkeypatch: pytest.MonkeyPatch, isolated: Path
+    monkeypatch: pytest.MonkeyPatch, isolated: Path, autodownload: str
 ) -> None:
     """本机已有 node 时不要再下载 32MB 精简包。"""
     from paperead import mathjax_render
+
+    monkeypatch.setenv("PAPEREAD_NODE_AUTODOWNLOAD", autodownload)
 
     fake = isolated / "system" / "node.exe"
     fake.parent.mkdir(parents=True, exist_ok=True)
@@ -286,3 +291,12 @@ def test_launcher_skips_old_explicit_and_bundled(monkeypatch, tmp_path):
     monkeypatch.setenv("PAPEREAD_NODE", str(old))
     monkeypatch.setattr(node_setup, "compatible_exe", lambda path: path.is_file() and path.read_bytes() == b"new")
     assert _find_node(old.parent, tmp_path) == new
+
+
+def test_start_if_missing_does_not_download_when_disabled(monkeypatch: pytest.MonkeyPatch, isolated: Path) -> None:
+    monkeypatch.setenv("PAPEREAD_NODE_AUTODOWNLOAD", "0")
+    monkeypatch.setattr(node_setup, "installed_exe", lambda: None)
+    monkeypatch.setattr(node_setup, "system_exe", lambda: None)
+    monkeypatch.setattr(node_setup, "start", lambda: pytest.fail("unexpected download"))
+    node_setup.start_if_missing()
+    assert node_setup.status()["status"] == "idle"
