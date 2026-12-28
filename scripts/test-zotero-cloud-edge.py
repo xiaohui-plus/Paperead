@@ -86,8 +86,9 @@ def port():
 bp,vp=port(),port()
 server=uvicorn.Server(uvicorn.Config(app,host="127.0.0.1",port=bp,log_level="warning"));threading.Thread(target=server.run,daemon=True).start()
 (fixture/"index.html").write_text('<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover"><div id="root"></div><script type="module" src="./main.tsx"></script>',encoding="utf8")
-(fixture/"main.tsx").write_text("""import React from 'react';import {createRoot} from 'react-dom/client';import {ZoteroCloudPage} from '../src/components/ZoteroCloudPage';import {importLocalPdf} from '../src/lib/offlineStore';
+(fixture/"main.tsx").write_text("""import React from 'react';import {createRoot} from 'react-dom/client';import {ZoteroCloudPage} from '../src/components/ZoteroCloudPage';import {importLocalPdf} from '../src/lib/offlineStore';import {connectNutstore} from '../src/lib/nutstore';
 import '../src/styles.css';import '../src/mobile-edition.css';import '../src/mobile-library-compact.css';import '../src/research/research.css';if(new URLSearchParams(location.search).get('edition')==='mobile')document.documentElement.classList.add('mobile-shell');
+(window as any).seedNutstore=async()=>{await connectNutstore({account:'fixture@example.invalid',password:'fake-app-password',upload:false})};
 (window as any).seed=async()=>{for(const [name,title] of [['mobile-chosen.pdf','Chosen mobile'],['mobile-other.pdf','Unselected mobile']]){const blob=await fetch('/synthetic-local/'+name).then(x=>x.blob());await importLocalPdf(new File([blob],name,{type:'application/pdf'}),{title,authors:'Fixture'});}};
 createRoot(document.getElementById('root')!).render(<ZoteroCloudPage onNav={()=>{}} onOpenPaper={id=>{document.body.dataset.opened=id}}/>);
 """,encoding="utf8")
@@ -108,6 +109,7 @@ def wait(fn,timeout=120):
 mock_native="""
 window.__zoteroTrace=[];
 window.__TAURI_INTERNALS__={invoke:async(cmd,args)=>{
+ if(cmd==='nutstore_request'){if(args.request.method==='PROPFIND')return {status:207,body:''};throw 'Unexpected fixture Nutstore action';}
  if(cmd!=='zotero_cloud_request')return {};
  const r=args.request;
  window.__zoteroTrace.push({action:r.action,item:r.item_key,filename:r.filename,q:r.q,collection:r.collection});
@@ -183,6 +185,13 @@ try:
  b.fill('[aria-label="Zotero API Key"]','mobile-synthetic-key');b.click('.zotero-connect-actions button.primary');b.expect("mobile-fixture");b.expect("Remote chosen")
  assert b.js("!window.__zoteroTrace.some(x=>x.action==='file')")
  assert b.js("innerWidth===390 && !!document.querySelector('.mobile-library-nav')")
+ b.js("window.seedNutstore()")
+ wait(lambda:b.js("!!document.querySelector('[data-nav-key=nutstore] img') && !!document.querySelector('[data-nav-key=zotero] img')"))
+ assert b.js("document.querySelectorAll('.mobile-library-nav nav button[data-nav-key]').length===6 && document.documentElement.scrollWidth<=innerWidth+1")
+ b.cdp('Emulation.setDeviceMetricsOverride',{'width':320,'height':844,'deviceScaleFactor':1,'mobile':True})
+ assert b.js("document.documentElement.scrollWidth<=innerWidth+1 && document.querySelector('.mobile-library-nav').scrollWidth<=innerWidth+1")
+ b.cdp('Emulation.setDeviceMetricsOverride',{'width':390,'height':844,'deviceScaleFactor':1,'mobile':True})
+
  b.click('[aria-label="网格"]');b.snap("phone-grid.png")
  b.fill('[aria-label="检索 Zotero"]','chosen');wait(lambda:b.js("document.querySelectorAll('.zotero-paper').length===1"))
  b.click('.zotero-paper-open');wait(lambda:b.js("!!document.querySelector('.zotero-preview canvas')"));b.snap("phone-preview.png")
