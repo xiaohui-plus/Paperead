@@ -155,3 +155,11 @@ def test_builder_exact_title_and_real_metadata():
     result=build(rows)
     assert result["ACL2025"]=={"efficient long context language model retrieval with compression":["https://aclanthology.org/2025.acl-long.740.pdf"]}
     assert result["ICML2025"]=={"automatically interpreting millions of features in large language models":["https://raw.githubusercontent.com/mlresearch/v267/main/assets/paulo25a/paulo25a.pdf"]}
+
+def test_acl_official_xml_parser(tmp_path):
+    import runpy
+    from pathlib import Path
+    parser=runpy.run_path(str(Path(__file__).resolve().parents[1]/"scripts/build-public-note-pdf-index.py"))["acl_xml_rows"]
+    xml=tmp_path/"acl.xml"
+    xml.write_text('<collection id="2025.acl"><volume id="long"><paper id="0"><title>Front Matter</title><pdf/></paper><paper id="1"><title>Test <fixed-case>AI</fixed-case></title><pdf hash="abc"/></paper><paper id="2"><title>No PDF</title></paper></volume></collection>')
+    assert list(parser(xml))==[{"conference":"ACL2025","title":"Test AI","url":"https://aclanthology.org/2025.acl-long.1.pdf"}]
