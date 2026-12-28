@@ -164,6 +164,81 @@ try:
  assert nonembedded and nonembedded['density']>.004 and nonembedded['selectable'],nonembedded
  print('NONEMBEDDED CJK canvas ink',nonembedded,flush=True)
  snap('desktop-first.png')
+
+ if '--scroll-sync' in sys.argv:
+  # Trusted CDP wheel events mimic real mouse/trackpad input, not scrollTop
+  # assignments or synthetic events that bypass Chromium's scrolling default.
+  def metrics():
+   return js("""(()=>{const a=document.querySelector('.dual-pane-pdf .pdf-view'),b=document.querySelector('.dual-pane-zh .pdf-view');const ar=a.getBoundingClientRect(),br=b.getBoundingClientRect();return {a:a.scrollTop,b:b.scrollTop,am:a.scrollHeight-a.clientHeight,bm:b.scrollHeight-b.clientHeight,left:[ar.left+ar.width*.45,ar.top+ar.height*.45],right:[br.left+br.width*.45,br.top+br.height*.45]}})()""")
+  def exercise(side, delta):
+   before=metrics(); x,y=before[side]
+   js("""(()=>{const a=document.querySelector('.dual-pane-pdf .pdf-view'),b=document.querySelector('.dual-pane-zh .pdf-view');window.__scrollSamples=[];window.__collectScroll=true;const tick=()=>{if(!window.__collectScroll)return;const am=a.scrollHeight-a.clientHeight,bm=b.scrollHeight-b.clientHeight;window.__scrollSamples.push({a:a.scrollTop,b:b.scrollTop,error:Math.abs(a.scrollTop/am*bm-b.scrollTop)});requestAnimationFrame(tick)};requestAnimationFrame(tick)})()""")
+   for _ in range(12):
+    cdp('Input.dispatchMouseEvent',{'type':'mouseWheel','x':x,'y':y,'deltaX':0,'deltaY':delta})
+    time.sleep(.018)
+   time.sleep(.25)
+   samples=js("window.__collectScroll=false;window.__scrollSamples")
+   after=metrics(); moved=abs(after['a']-before['a'])
+   moving=[s for i,s in enumerate(samples) if i and (abs(s['a']-samples[i-1]['a'])>.1 or abs(s['b']-samples[i-1]['b'])>.1)]
+   stats={'side':side,'moved':round(moved,1),'frames':len(moving),'maxError':round(max([s['error'] for s in moving] or [0]),2),'lagFrames':sum(s['error']>2 for s in moving),'finalError':round(abs(after['a']/after['am']*after['bm']-after['b']),2)}
+   print('SYNC_SCROLL',stats,flush=True)
+   assert moved>200,stats
+   if '--baseline-scroll' not in sys.argv:
+    assert stats['lagFrames']<=1 and stats['finalError']<=2,stats
+   return stats
+  exercise('left',85)
+  exercise('right',70)
+  exercise('left',-60)
+  exercise('right',-70)
+  if '--baseline-scroll' not in sys.argv:
+   # Tiny touchpad samples should accumulate rather than round to zero.
+   small_before=metrics()
+   x,y=small_before['left']
+   for _ in range(20):
+    cdp('Input.dispatchMouseEvent',{'type':'mouseWheel','x':x,'y':y,'deltaX':0,'deltaY':0.5})
+    time.sleep(.012)
+   time.sleep(.2)
+   small_after=metrics()
+   assert small_after['a']-small_before['a']>=3,(small_before,small_after)
+   assert abs(small_after['a']/small_after['am']*small_after['bm']-small_after['b'])<=2,small_after
+   print('PASS accumulated fractional touchpad deltas',round(small_after['a']-small_before['a'],2),flush=True)
+   # Toggle sync using the real top-bar control; only the chosen pane moves.
+   click('.topbar-dual-actions .dual-source-toggle')
+   wait(lambda:js("!document.querySelector('.dual-reader[data-scroll-linked=true]')"))
+   before=metrics();x,y=before['right']
+   for _ in range(5):
+    cdp('Input.dispatchMouseEvent',{'type':'mouseWheel','x':x,'y':y,'deltaX':0,'deltaY':80})
+   time.sleep(.3)
+   after=metrics()
+   assert abs(after['a']-before['a'])<=2 and after['b']-before['b']>200,(before,after)
+   click('.topbar-dual-actions .dual-source-toggle')
+   wait(lambda:js("!!document.querySelector('.dual-reader[data-scroll-linked=true]')"))
+   time.sleep(.2)
+   exercise('right',60)
+   print('PASS independent-scroll toggle and re-link',flush=True)
+   # Preserve Ctrl+wheel PDF zoom. It must not be treated as scrolling.
+   visible=js("document.querySelector('.dual-pane-zh .pdf-pages').getBoundingClientRect().width")
+   x,y=metrics()['right']
+   cdp('Input.dispatchMouseEvent',{'type':'mouseWheel','x':x,'y':y,'deltaX':0,'deltaY':-100,'modifiers':2})
+   wait(lambda:js("document.querySelector('.dual-pane-zh .pdf-pages').getBoundingClientRect().width")>visible+4,10)
+   time.sleep(.6)
+   exercise('left',60)
+   print('PASS Ctrl+wheel zoom and linked scroll at unequal zoom',flush=True)
+   # The hand tool also commits the linked pane during pointermove instead
+   # of waiting for the native scroll event.
+   click('.pdf-browse-toggle[data-tool=hand]')
+   wait(lambda:js("!!document.querySelector('.dual-pane-zh .pdf-view[data-tool=hand]')"))
+   before=metrics();x,y=before['right'];errors_pan=[]
+   cdp('Input.dispatchMouseEvent',{'type':'mousePressed','x':x,'y':y,'button':'left','buttons':1,'clickCount':1})
+   for i in range(1,9):
+    cdp('Input.dispatchMouseEvent',{'type':'mouseMoved','x':x,'y':y-i*20,'button':'none','buttons':1})
+    now=metrics();errors_pan.append(abs(now['a']/now['am']*now['bm']-now['b']))
+   cdp('Input.dispatchMouseEvent',{'type':'mouseReleased','x':x,'y':y-160,'button':'left','buttons':0,'clickCount':1})
+   after=metrics()
+   assert after['b']-before['b']>100 and max(errors_pan)<=2,(before,after,errors_pan)
+   print('PASS linked hand drag',round(max(errors_pan),2),flush=True)
+  print('PASS paired desktop wheel sequence',flush=True)
+  sys.exit(0)
  def goto(page):
   start=time.perf_counter()
   js(f"document.querySelector('.dual-pane-zh [data-page=\"{page}\"]').scrollIntoView({{block:'start'}})")

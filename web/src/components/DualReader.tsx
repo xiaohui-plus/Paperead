@@ -7,7 +7,7 @@ import {
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from 'react'
-import { PDF_VIEWPORT_RESIZED } from '../lib/pdfViewport'
+import { PDF_VIEWPORT_RESIZED, PDF_PANE_PANNED } from '../lib/pdfViewport'
 
 
 interface Props {
@@ -43,7 +43,42 @@ interface Props {
 
 type PaneScroll = { top: number; left: number }
 /** 一侧滚动容器的可滚范围（松开/停滚后刷新，滚动中复用缓存）。 */
-type PaneMetrics = { yMax: number; xMax: number }
+type PaneMetrics = { yMax: number; xMax: number; scale: number; viewportHeight: number; viewportWidth: number }
+
+function measurePane(pane: HTMLElement): PaneMetrics {
+  const scale = pane.offsetHeight > 0 ? pane.getBoundingClientRect().height / pane.offsetHeight : 1
+  return {
+    yMax: Math.max(0, pane.scrollHeight - pane.clientHeight),
+    xMax: Math.max(0, pane.scrollWidth - pane.clientWidth),
+    scale: Number.isFinite(scale) && scale > 0 ? scale : 1,
+    viewportHeight: pane.clientHeight,
+    viewportWidth: pane.clientWidth,
+  }
+}
+
+// Both scroll offsets are committed synchronously, in the same JS turn.
+// Record the actual (possibly rounded or clamped) values, not the requested
+// values: programmatic scroll events must never reverse the active driver.
+function writePane(pane: HTMLElement, top: number, left: number, expected: WeakMap<HTMLElement, PaneScroll>): boolean {
+  if (Math.abs(top - pane.scrollTop) < 0.25 && Math.abs(left - pane.scrollLeft) < 0.25) return false
+  pane.scrollTop = top
+  pane.scrollLeft = left
+  expected.set(pane, { top: pane.scrollTop, left: pane.scrollLeft })
+  return true
+}
+
+function wheelDelta(event: WheelEvent, metrics: PaneMetrics): PaneScroll {
+  const line = 16
+  const sx = event.deltaMode === 1 ? line : event.deltaMode === 2 ? metrics.viewportWidth : 1 / metrics.scale
+  const sy = event.deltaMode === 1 ? line : event.deltaMode === 2 ? metrics.viewportHeight : 1 / metrics.scale
+  let left = event.deltaX * sx
+  let top = event.deltaY * sy
+  if (event.shiftKey && !left) {
+    left = top
+    top = 0
+  }
+  return {top, left}
+}
 
 /**
  * 把 from 栏的滚动态映射到 to 栏：纵向与横向都按可滚范围比例对齐。
@@ -57,29 +92,7 @@ function syncPane(
   to: HTMLElement,
   expected: WeakMap<HTMLElement, PaneScroll>,
 ): boolean {
-  const fromY = from.scrollHeight - from.clientHeight
-  const toY = to.scrollHeight - to.clientHeight
-  const fromX = from.scrollWidth - from.clientWidth
-  const toX = to.scrollWidth - to.clientWidth
-  let nextTop = to.scrollTop
-  let nextLeft = to.scrollLeft
-  let synced = false
-  if (fromY > 0 && toY > 0) {
-    nextTop = Math.min(toY, Math.max(0, (from.scrollTop / fromY) * toY))
-    synced = true
-  }
-  if (fromX > 0 && toX > 0) {
-    nextLeft = Math.min(toX, Math.max(0, (from.scrollLeft / fromX) * toX))
-    synced = true
-  }
-  if (!synced) return false
-  if (Math.abs(nextTop - to.scrollTop) < 0.5 && Math.abs(nextLeft - to.scrollLeft) < 0.5) {
-    return true
-  }
-  expected.set(to, { top: nextTop, left: nextLeft })
-  to.scrollTop = nextTop
-  to.scrollLeft = nextLeft
-  return true
+  return syncPaneCached(from, to, expected, measurePane(from), measurePane(to))
 }
 
 /**
@@ -108,12 +121,7 @@ function syncPaneCached(
     synced = true
   }
   if (!synced) return false
-  if (Math.abs(nextTop - to.scrollTop) < 0.5 && Math.abs(nextLeft - to.scrollLeft) < 0.5) {
-    return true
-  }
-  expected.set(to, { top: nextTop, left: nextLeft })
-  to.scrollTop = nextTop
-  to.scrollLeft = nextLeft
+  writePane(to, nextTop, nextLeft, expected)
   return true
 }
 
@@ -144,6 +152,7 @@ export function DualReader({
     onSplitRatioChange?.(next)
   }
   const expectedPos = useRef(new WeakMap<HTMLElement, PaneScroll>())
+  const lastInputAt = useRef(0)
   const prevZoomLeft = useRef(zoomLeft)
   const prevZoomRight = useRef(zoomRight)
 
@@ -155,8 +164,8 @@ export function DualReader({
     const restoredLists = new WeakSet<HTMLElement>()
     let boundLeft: HTMLElement | null = null
     let boundRight: HTMLElement | null = null
-    let frameLeft = 0
-    let frameRight = 0
+    let boundLeftPages: Element | null = null
+    let boundRightPages: Element | null = null
     let alignFrame = 0
     let watcher: MutationObserver | null = null
     let resizeObserver: ResizeObserver | null = null
@@ -168,20 +177,15 @@ export function DualReader({
     let metricsLeft: PaneMetrics | null = null
     let metricsRight: PaneMetrics | null = null
     let scrollEndTimer = 0
+    let wheelRemainder: {pane: HTMLElement; top: number; left: number; at: number} | null = null
 
     const refreshMetrics = () => {
       if (!boundLeft || !boundRight) {
         metricsLeft = metricsRight = null
         return
       }
-      metricsLeft = {
-        yMax: Math.max(0, boundLeft.scrollHeight - boundLeft.clientHeight),
-        xMax: Math.max(0, boundLeft.scrollWidth - boundLeft.clientWidth),
-      }
-      metricsRight = {
-        yMax: Math.max(0, boundRight.scrollHeight - boundRight.clientHeight),
-        xMax: Math.max(0, boundRight.scrollWidth - boundRight.clientWidth),
-      }
+      metricsLeft = measurePane(boundLeft)
+      metricsRight = measurePane(boundRight)
     }
 
     const onViewportResized = (event: Event) => {
@@ -196,52 +200,85 @@ export function DualReader({
     root.addEventListener(PDF_VIEWPORT_RESIZED, onViewportResized)
 
     // 只忽略「程序写 scrollTop / scrollLeft」引发的回环事件，不丢弃用户滚动，任何时刻都按最新位置跟随
-    const follow = (from: HTMLElement, to: HTMLElement) => {
-      const exp = expected.get(from)
-      if (exp) {
-        expected.delete(from)
-        if (
-          Math.abs(from.scrollTop - exp.top) < 1.5 &&
-          Math.abs(from.scrollLeft - exp.left) < 1.5
-        ) {
-          return
-        }
+    const metricsFor = (pane: HTMLElement) => pane === boundLeft ? metricsLeft : metricsRight
+    const syncCurrent = (from: HTMLElement, to: HTMLElement) => {
+      const fromMetrics = metricsFor(from)
+      const toMetrics = metricsFor(to)
+      if (!fromMetrics || !toMetrics || !syncPaneCached(from, to, expected, fromMetrics, toMetrics)) {
+        syncPane(from, to, expected)
       }
+    }
+    const recordDriver = (from: HTMLElement) => {
       driver = from
       lastUserScroll = performance.now()
-      if (!metricsLeft || !metricsRight) refreshMetrics()
-      const fromMetrics = from === boundLeft ? metricsLeft : metricsRight
-      const toMetrics = from === boundLeft ? metricsRight : metricsLeft
-      const synced = fromMetrics && toMetrics
-        ? syncPaneCached(from, to, expected, fromMetrics, toMetrics)
-        : false
-      // 尺寸尚未量出或两栏暂时不可滚（骨架期）：退回一次真实测量
-      if (!synced) syncPane(from, to, expected)
-      // 停滚后重新量一次可滚范围，修正滚动中复用旧缓存带来的比例漂移。
+      lastInputAt.current = lastUserScroll
       if (scrollEndTimer) window.clearTimeout(scrollEndTimer)
       scrollEndTimer = window.setTimeout(() => {
         scrollEndTimer = 0
         refreshMetrics()
+        if (driver === boundLeft && boundLeft && boundRight) syncCurrent(boundLeft, boundRight)
+        else if (driver === boundRight && boundLeft && boundRight) syncCurrent(boundRight, boundLeft)
       }, 140)
     }
-
-    // 滚动事件高频：一帧只同步一次，避免一次滚动里反复查页坐标
+    const follow = (from: HTMLElement, to: HTMLElement) => {
+      const exp = expected.get(from)
+      if (exp && Math.abs(from.scrollTop - exp.top) < 0.25 && Math.abs(from.scrollLeft - exp.left) < 0.25) return
+      expected.delete(from)
+      wheelRemainder = null
+      if (!metricsLeft || !metricsRight) refreshMetrics()
+      recordDriver(from)
+      // Native scrollbar, keyboard and programmatic jumps follow in this
+      // scroll callback, not in another animation frame.
+      syncCurrent(from, to)
+    }
     const onLeft = () => {
-      if (frameLeft || !boundLeft || !boundRight) return
-      frameLeft = window.requestAnimationFrame(() => {
-        frameLeft = 0
-        if (boundLeft && boundRight) follow(boundLeft, boundRight)
-      })
+      if (boundLeft && boundRight) follow(boundLeft, boundRight)
     }
     const onRight = () => {
-      if (frameRight || !boundLeft || !boundRight) return
-      frameRight = window.requestAnimationFrame(() => {
-        frameRight = 0
-        if (boundLeft && boundRight) follow(boundRight, boundLeft)
-      })
+      if (boundLeft && boundRight) follow(boundRight, boundLeft)
     }
 
-    // 右栏 PDF 页面可能还没量出高度：短间隔重试，直到能算出对侧位置
+    const pairedWheel = (event: WheelEvent, from: HTMLElement, to: HTMLElement) => {
+      // Ctrl/Cmd+wheel remains the existing PDF zoom gesture; form fields and
+      // inner menus keep their native behavior.
+      if (event.defaultPrevented || !event.cancelable || event.ctrlKey || event.metaKey || event.altKey) return
+      const target = event.target
+      if (target instanceof Element && target.closest('input, textarea, select, [contenteditable="true"], [data-dual-scroll-ignore]')) return
+      if (!metricsLeft || !metricsRight || performance.now() - lastUserScroll > 220) refreshMetrics()
+      const m = metricsFor(from)
+      if (!m) return
+      const delta = wheelDelta(event, m)
+      if ((!m.yMax || !delta.top) && (!m.xMax || !delta.left)) return
+      if (!Number.isFinite(delta.top) || !Number.isFinite(delta.left)) return
+      event.preventDefault()
+      // Browser-native compositor scrolling on one side followed by a
+      // deferred scroll callback shows one frame of lag. Drive both panes
+      // from the same wheel input, before either position is painted.
+      // High-resolution touchpads may produce subpixel deltas. Carry the
+      // fraction the browser rounded away into the next sample, so small
+      // motion is not lost; reset between gestures or when switching panes.
+      const now = performance.now()
+      const carry = wheelRemainder?.pane === from && now - wheelRemainder.at < 220 ? wheelRemainder : null
+      const top = Math.max(0, Math.min(m.yMax, from.scrollTop + delta.top + (carry?.top ?? 0)))
+      const left = Math.max(0, Math.min(m.xMax, from.scrollLeft + delta.left + (carry?.left ?? 0)))
+      recordDriver(from)
+      writePane(from, top, left, expected)
+      wheelRemainder = {pane: from, top: top - from.scrollTop, left: left - from.scrollLeft, at: now}
+      syncCurrent(from, to)
+    }
+    const wheelLeft = (event: WheelEvent) => {
+      if (boundLeft && boundRight) pairedWheel(event, boundLeft, boundRight)
+    }
+    const wheelRight = (event: WheelEvent) => {
+      if (boundLeft && boundRight) pairedWheel(event, boundRight, boundLeft)
+    }
+    const onPan = (event: Event) => {
+      if (event.target === boundLeft) onLeft()
+      else if (event.target === boundRight) onRight()
+    }
+    root.addEventListener(PDF_PANE_PANNED, onPan)
+
+    // Retry initial alignment until the translated pane has page geometry.
     const align = (attempt = 0) => {
       if (!boundLeft || !boundRight) return
       const from = driver === boundRight ? boundRight : boundLeft
@@ -267,14 +304,26 @@ export function DualReader({
       const left = root.querySelector<HTMLElement>('.dual-pane-pdf .pdf-view')
       const right = root.querySelector<HTMLElement>('.dual-pane-zh .pdf-view')
       if (!left || !right) return
-      if (left === boundLeft && right === boundRight) return
-      if (boundLeft) boundLeft.removeEventListener('scroll', onLeft)
-      if (boundRight) boundRight.removeEventListener('scroll', onRight)
+      const leftPages = left.querySelector('.pdf-pages')
+      const rightPages = right.querySelector('.pdf-pages')
+      if (left === boundLeft && right === boundRight && leftPages === boundLeftPages && rightPages === boundRightPages) return
+      if (boundLeft) {
+        boundLeft.removeEventListener('scroll', onLeft)
+        boundLeft.removeEventListener('wheel', wheelLeft)
+      }
+      if (boundRight) {
+        boundRight.removeEventListener('scroll', onRight)
+        boundRight.removeEventListener('wheel', wheelRight)
+      }
       resizeObserver?.disconnect()
       boundLeft = left
       boundRight = right
+      boundLeftPages = leftPages
+      boundRightPages = rightPages
       left.addEventListener('scroll', onLeft, { passive: true })
       right.addEventListener('scroll', onRight, { passive: true })
+      left.addEventListener('wheel', wheelLeft, { passive: false })
+      right.addEventListener('wheel', wheelRight, { passive: false })
       // 页宽/页高变化（缩放、拖动分隔条、译文页渲染完成）后重新对齐一次
       resizeObserver = new ResizeObserver((entries) => {
         // 两栏按各自的缩放保留页内位置，布局产生的滚动无需再次联动。
@@ -287,8 +336,6 @@ export function DualReader({
           alignSoon()
         }
       })
-      const leftPages = left.querySelector('.pdf-pages')
-      const rightPages = right.querySelector('.pdf-pages')
       if (leftPages) resizeObserver.observe(leftPages)
       if (rightPages) resizeObserver.observe(rightPages)
       refreshMetrics()
@@ -299,6 +346,7 @@ export function DualReader({
     // （每个批次都做两次 querySelector）。这里用 rAF 合并到每帧一次，降低重复查询与重绑定。
     let bindFrame = 0
     const scheduleBind = () => {
+      if (boundLeft?.isConnected && boundRight?.isConnected && boundLeftPages?.isConnected && boundRightPages?.isConnected) return
       if (bindFrame) return
       bindFrame = window.requestAnimationFrame(() => {
         bindFrame = 0
@@ -311,16 +359,21 @@ export function DualReader({
 
     return () => {
       root.removeEventListener(PDF_VIEWPORT_RESIZED, onViewportResized)
+      root.removeEventListener(PDF_PANE_PANNED, onPan)
       watcher?.disconnect()
       resizeObserver?.disconnect()
-      if (frameLeft) window.cancelAnimationFrame(frameLeft)
-      if (frameRight) window.cancelAnimationFrame(frameRight)
       if (alignFrame) window.cancelAnimationFrame(alignFrame)
       if (bindFrame) window.cancelAnimationFrame(bindFrame)
       timers.forEach((id) => window.clearTimeout(id))
       if (scrollEndTimer) window.clearTimeout(scrollEndTimer)
-      if (boundLeft) boundLeft.removeEventListener('scroll', onLeft)
-      if (boundRight) boundRight.removeEventListener('scroll', onRight)
+      if (boundLeft) {
+        boundLeft.removeEventListener('scroll', onLeft)
+        boundLeft.removeEventListener('wheel', wheelLeft)
+      }
+      if (boundRight) {
+        boundRight.removeEventListener('scroll', onRight)
+        boundRight.removeEventListener('wheel', wheelRight)
+      }
     }
   }, [showSource, syncEnabled, translationReady])
 
@@ -352,9 +405,13 @@ export function DualReader({
     adjust(right, previousRight, zoomRight)
     if (!showSource || !syncEnabled || !left || !right) return
     // pdf.js 重新渲染帧尺寸要晚一两帧才稳定，缩放后补两次对齐
+    const zoomAt = performance.now()
+    const alignAfterZoom = () => {
+      if (lastInputAt.current <= zoomAt) syncPane(left, right, expected)
+    }
     const timers = [
-      window.setTimeout(() => syncPane(left, right, expected), 120),
-      window.setTimeout(() => syncPane(left, right, expected), 420),
+      window.setTimeout(alignAfterZoom, 120),
+      window.setTimeout(alignAfterZoom, 420),
     ]
     return () => timers.forEach((id) => window.clearTimeout(id))
   }, [zoomLeft, zoomRight, showSource, syncEnabled])
@@ -381,6 +438,7 @@ export function DualReader({
     <div
       ref={rootRef}
       className={`dual-reader${showSource ? '' : ' is-single'}`}
+      data-scroll-linked={showSource && syncEnabled ? 'true' : undefined}
       style={{ '--dual-left': `${ratio}fr`, '--dual-right': `${1 - ratio}fr` } as CSSProperties}
     >
       {showSource && (

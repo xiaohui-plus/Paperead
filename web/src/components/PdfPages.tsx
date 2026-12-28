@@ -36,7 +36,7 @@ import { ANNOTATION_COLOR_HEX } from '../lib/library'
 import { penPrefs, eraserPrefs, activeTabletInkBrush } from '../lib/annotationPrefs'
 import { PdfMarginNotes } from './WordCommentMargin'
 import type { AnnotationActions } from './Annotations'
-import { PDF_VIEWPORT_RESIZED } from '../lib/pdfViewport'
+import { PDF_VIEWPORT_RESIZED, PDF_PANE_PANNED } from '../lib/pdfViewport'
 import {
   AnnotationContextMenu,
   AnnotationPopover,
@@ -1330,6 +1330,7 @@ export const PdfPages = memo(function PdfPages({
     if (!drag || !el) return
     el.scrollLeft = drag.left - (event.clientX - drag.x)
     el.scrollTop = drag.top - (event.clientY - drag.y)
+    if (fitComparison) el.dispatchEvent(new CustomEvent(PDF_PANE_PANNED, { bubbles: true }))
   }
 
   const endPan = (event: ReactPointerEvent<HTMLDivElement>) => {
@@ -2689,7 +2690,7 @@ export const PdfPages = memo(function PdfPages({
       onPointerMove={(event) => {
         if(event.pointerType==='pen')lastPenSeen.current=performance.now()
         const finger=fingerPanRef.current
-        if(finger?.id===event.pointerId&&scrollRef.current){event.preventDefault();scrollRef.current.scrollLeft=finger.left+finger.x-event.clientX;scrollRef.current.scrollTop=finger.top+finger.y-event.clientY;return}
+        if(finger?.id===event.pointerId&&scrollRef.current){event.preventDefault();scrollRef.current.scrollLeft=finger.left+finger.x-event.clientX;scrollRef.current.scrollTop=finger.top+finger.y-event.clientY;if(fitComparison)scrollRef.current.dispatchEvent(new CustomEvent(PDF_PANE_PANNED,{bubbles:true}));return}
         if (activeTool === 'eraser') updateEraserRing(event.clientX, event.clientY)
         if (drawRef.current) {
           if (event.pointerId === drawRef.current.pointerId) { event.preventDefault(); sampleDraw(event) }

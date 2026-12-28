@@ -16294,6 +16294,13 @@ button.reward-tile {
   overflow: hidden;
 }
 
+/* Linked PDF panes consume each wheel sample together; never give the
+   follower its own smooth-scroll animation or scroll chaining. */
+.dual-reader[data-scroll-linked="true"] .pdf-view {
+  scroll-behavior: auto;
+  overscroll-behavior: contain;
+}
+
 .dual-reader.is-single {
   grid-template-columns: minmax(0, 1fr);
 }
