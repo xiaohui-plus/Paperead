@@ -52,9 +52,15 @@ android {
             }
         }
         getByName("release") {
+            // Tauri's Rust JNI calls Kotlin methods by exact name and signature.
+            // R8 removed getPluginManager() in 0.2.50, crashing on launch.
+            // Keep release unminified until a signed-device smoke and JNI audit
+            // can guarantee the entire native bridge survives optimization.
             optimization {
-               enable = true
+                enable = false
             }
+            isMinifyEnabled = false
+            isShrinkResources = false
             signingConfig = signingConfigs.getByName("release")
             proguardFiles(
                 *fileTree(".") {

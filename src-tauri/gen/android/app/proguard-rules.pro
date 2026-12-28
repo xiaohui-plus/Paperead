@@ -23,3 +23,9 @@
 -keep class com.paperead.desktop.SyncBackgroundPlugin { *; }
 -keep class com.paperead.desktop.SyncBackgroundArgs { *; }
 -keep class com.paperead.desktop.SyncBackgroundJob { *; }
+# Native Rust uses JNI to resolve this exact inherited method on MainActivity.
+# These keep rules are also required if R8 is ever re-enabled.
+-keep class com.paperead.desktop.MainActivity { *; }
+-keep class com.paperead.desktop.TauriActivity { *; }
+-keep class com.paperead.desktop.WryActivity { *; }
+-keep class app.tauri.plugin.PluginManager { *; }
