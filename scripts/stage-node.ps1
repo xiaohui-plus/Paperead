@@ -33,6 +33,7 @@ if ((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash -ne "86FC4785327DB5F
 if ((Get-AuthenticodeSignature -FilePath $exe).Status -ne "Valid") { throw "Node signature invalid" }
 $version = & $exe --version
 if ($LASTEXITCODE -ne 0 -or "$version".Trim() -ne "v$NodeVersion") { throw "Node version mismatch" }
+Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $zip = Join-Path $cache ("node-" + [Guid]::NewGuid().ToString("N") + ".zip")
 $archive = [IO.Compression.ZipFile]::Open($zip, [IO.Compression.ZipArchiveMode]::Create)
