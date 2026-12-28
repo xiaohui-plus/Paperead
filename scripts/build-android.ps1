@@ -77,8 +77,8 @@ $outDir = Join-Path $root "release"
 New-Item -ItemType Directory -Force $outDir | Out-Null
 $label = if ($Target -eq "aarch64") { "arm64" } else { $Target }
 $outFile = Join-Path $outDir "Paperead_${version}_android-$label.apk"
-# Fail the release if R8 or a packaging change breaks Tauri's native JNI entry.
+# Fail if R8 breaks the Tauri JNI bridge or native libraries are incompatible with 16 KiB Android pages.
 & python "scripts/verify_android_jni.py" $built.FullName
-if ($LASTEXITCODE -ne 0) { throw "APK JNI startup audit failed" }
+if ($LASTEXITCODE -ne 0) { throw "APK JNI/native alignment audit failed" }
 Copy-Item $built.FullName $outFile -Force
 Write-Host "APK: $outFile ($([math]::Round((Get-Item $outFile).Length / 1MB, 2)) MB)"

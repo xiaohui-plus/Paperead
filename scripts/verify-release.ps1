@@ -37,6 +37,10 @@ if (-not (Test-Path $installer)) { $errors += "缺少安装包：$installer" }
 if (-not (Test-Path "$installer.sig")) { $errors += "缺少更新签名：$installer.sig" }
 # 默认只发 Windows；只有本轮产出 APK 时才要求并校验 Android 更新清单
 if ($apk) {
+    # Candidate APKs may have been copied from a separate build worker.
+    # Recheck the actual DEX, ELF and ZIP layout at the release gate.
+    & (Join-Path $root ".venv-build\Scripts\python.exe") "scripts/verify_android_jni.py" $apk.FullName
+    if ($LASTEXITCODE -ne 0) { $errors += "APK JNI/native alignment audit failed" }
     if (-not (Test-Path $androidJson)) {
         $errors += "缺少 Android 更新清单：$androidJson"
     } else {
