@@ -331,6 +331,7 @@ export function NotesPage({ onNav, onOpenPaper }: Props) {
   const [detail, setDetail] = useState<NoteDetail | null>(null)
   const [detailLoading, setDetailLoading] = useState(false)
   const mobile = isMobileShell()
+  const bootstrapped = useRef(false)
   const [documentBusy, setDocumentBusy] = useState<'pdf' | 'md' | null>(null)
   const importLock = useRef(false)
   const [localLinks, setLocalLinks] = useState<{ noteId: string; pdf?: string; md?: string } | null>(null)
@@ -396,16 +397,16 @@ export function NotesPage({ onNav, onOpenPaper }: Props) {
     if (found) setFieldLabel(found.label)
   }, [field, fieldLabel, overview, conference])
 
-  // 目录首次构建要拉文件树 + 预热检索索引；构建期间 1.5 秒回看一次进度。
+  // 桌面本地目录构建时才轮询。手机仅按需读取服务器的现有公开目录，不追踪服务端建索引。
   // 依赖整个 overview：构建期间 state 一直是 loading，若只依赖 state，
   // effect 不会重新排定定时器，界面就会停在某一档百分比（如 53%）。
   useEffect(() => {
     const state = overview?.status?.state
-    if (!state || state === 'ready' || state === 'error' || overview?.discovery_cache) return
-    const timer = window.setTimeout(() => void loadOverview(), useOfficialDiscovery() ? 5000 : 1500)
+    if (mobile || !state || state === 'ready' || state === 'error' || overview?.discovery_cache) return
+    const timer = window.setTimeout(() => void loadOverview(), 1500)
     return () => window.clearTimeout(timer)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [overview])
+  }, [overview, mobile])
 
   // 目录构建完成后自动刷新当前视图：用户不用离开/切回广场才看到新内容。
   const lastCatalogState = useRef('')
@@ -414,13 +415,13 @@ export function NotesPage({ onNav, onOpenPaper }: Props) {
     if (!state) return
     const previous = lastCatalogState.current
     lastCatalogState.current = state
-    if (previous && previous !== 'ready' && state === 'ready') {
+    if (!mobile && previous && previous !== 'ready' && state === 'ready') {
       if (field) void loadField(0)
       else void reload(0)
     }
     // 目录状态变化才需要补刷一次；筛选变化由上面的加载 effect 负责。
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [overview?.status?.state])
+  }, [overview?.status?.state, mobile])
 
   const reload = async (offset = 0) => {
     setLoading(true)
@@ -496,14 +497,18 @@ export function NotesPage({ onNav, onOpenPaper }: Props) {
     }
   }
 
+  // 首次进手机广场先取分类概览，随后只加载选中的领域；不额外拉一页全站目录。
+  const awaitingDefaultField = mobile && !field && !query && !bootstrapped.current && !overviewError
+    && (!overview || overview.conferences.length > 0)
   useEffect(() => {
+    if (awaitingDefaultField) return
     if (field) {
       void loadField(0)
       return
     }
     const timer = window.setTimeout(() => void reload(0), query ? 320 : 0)
     return () => window.clearTimeout(timer)
-  }, [conference, field, query])
+  }, [conference, field, query, awaitingDefaultField])
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search)
@@ -590,7 +595,6 @@ export function NotesPage({ onNav, onOpenPaper }: Props) {
   }
 
   // 首次进入（或深链只带会议）时补全默认落点：会议 + 最大领域。
-  const bootstrapped = useRef(false)
   useEffect(() => {
     if (bootstrapped.current) return
     if (!overview || overview.conferences.length === 0) return
@@ -654,7 +658,7 @@ export function NotesPage({ onNav, onOpenPaper }: Props) {
 
   const doRefreshCatalog = async () => {
     try {
-      if (useOfficialDiscovery()) {
+      if (mobile || useOfficialDiscovery()) {
         await loadOverview()
         if (field) await loadField(0)
         else await reload(0)
@@ -797,7 +801,14 @@ export function NotesPage({ onNav, onOpenPaper }: Props) {
   const busyState = state === 'loading' || state === 'idle'
 
   // 目录构建进度与失败提示：领域页与搜索结果页共用，不再有独立首页承载。
-  const catalogStatus = (
+  // 手机只显示真实内容加载/网络失败，不展示服务器的目录构建、同步百分比。
+  const catalogStatus = mobile ? (
+    !overviewError && !overview?.total && (state === 'error' || busyState) ? (
+      <div className="notes-state notes-state-error" role="status">
+        公开笔记暂时无法读取，请稍后刷新。
+      </div>
+    ) : null
+  ) : (
     <>
       {busyState && (
         <div className="notes-state notes-building" role="status" aria-live="polite">
@@ -850,7 +861,7 @@ export function NotesPage({ onNav, onOpenPaper }: Props) {
       />
 
       <main className="library-main">
-        {useOfficialDiscovery() && !detail && (overviewError || catalogCached || overview?.discovery_cache) && (
+        {mobile && !detail && (overviewError || catalogCached || overview?.discovery_cache) && (
           <div className="public-discovery-notice" role="status">
             <span>{overviewError || '当前网络不可用，正在展示已缓存的公开笔记'}</span>
             <button type="button" onClick={()=>void doRefreshCatalog()}>重试</button>
@@ -927,7 +938,7 @@ export function NotesPage({ onNav, onOpenPaper }: Props) {
         ) : !overview && !overviewError ? (
           <div className="notes-boot">
             <div className="notes-state notes-building" role="status" aria-live="polite">
-              <span className="notes-building-text">正在加载笔记目录…</span>
+              <span className="notes-building-text">{mobile ? '正在加载公开笔记…' : '正在加载笔记目录…'}</span>
             </div>
           </div>
         ) : field && activeCard ? (
@@ -997,7 +1008,8 @@ export function NotesPage({ onNav, onOpenPaper }: Props) {
                   </button>
                   <button
                     className="notes-icon-btn"
-                    title="刷新目录"
+                    title={mobile ? "刷新" : "刷新目录"}
+                    aria-label={mobile ? "刷新" : "刷新目录"}
                     onClick={() => void doRefreshCatalog()}
                   >
                     <IconRefresh />
