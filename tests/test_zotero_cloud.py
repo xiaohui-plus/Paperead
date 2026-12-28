@@ -99,3 +99,26 @@ def test_storage_redirect_denied(url):
 def test_storage_redirect_allowed():
     assert zotero_web.storage_url("https://zoterofilestorage.s3.us-east-1.amazonaws.com/key?signature=synthetic")
     assert zotero_web.storage_url("https://s3.amazonaws.com/zoterofilestorage/key")
+
+def test_details_only_requests_one_item_and_attachment_metadata(fixture,monkeypatch):
+    data,store=fixture
+    def rich_item(key):
+        row=old_item(key)
+        row["data"].update(date="2026-03-12",volume="12",issue="4",pages="20-29")
+        return row
+    old_item=item
+    monkeypatch.setitem(globals(),"item",rich_item)
+    async def children(self,path,params=None):
+        assert path=="items/PAPER001/children"
+        self.calls.append(("list",path))
+        return [
+            {"key":"ATTACH01","data":{"itemType":"attachment","parentItem":"PAPER001","linkMode":"imported_file","contentType":"application/pdf","filename":"first.pdf","md5":"abc"}},
+            {"key":"ATTACH02","data":{"itemType":"attachment","parentItem":"PAPER001","linkMode":"linked_file","contentType":"application/pdf","filename":"other.pdf"}},
+            {"key":"OTHER001","data":{"itemType":"attachment","parentItem":"PAPER002","filename":"unselected.pdf","md5":"other"}}]
+    monkeypatch.setattr(Client,"list_all",children)
+    result=asyncio.run(zotero_web.cloud_item_details(data,"PAPER001"))
+    assert result["fields"]["date"]=="2026-03-12" and result["fields"]["volume"]=="12"
+    assert result["preview_key"]=="ATTACH01"
+    assert [(a["filename"],a["available_pdf"]) for a in result["attachments"]]==[("first.pdf",True),("other.pdf",False)]
+    assert Client.calls==[("GET","/users/42/items/PAPER001",{}),("list","items/PAPER001/children")]
+    assert not store.list()

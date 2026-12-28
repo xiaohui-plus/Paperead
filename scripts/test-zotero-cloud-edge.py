@@ -20,7 +20,7 @@ local_b=store.add("other.pdf",pdf("desktop other"),{"title":"Unselected local"})
 remote=pdf("remote synthetic content");remote2=pdf("other remote")
 calls=[]
 def item(key,title):
- return {"key":key,"version":1,"data":{"itemType":"journalArticle","title":title,"creators":[{"name":"Synthetic author"}],"collections":["COLL0001"]}}
+ return {"key":key,"version":1,"data":{"itemType":"journalArticle","title":title,"creators":[{"name":"Synthetic author"}],"publicationTitle":"Synthetic journal","date":"2026-03-12","volume":"12","issue":"4","pages":"20-29","DOI":"10.0000/synthetic","collections":["COLL0001"]}}
 items=[item("PAPER001","Remote chosen"),item("PAPER002","Remote unselected")]
 class Fake:
  prefix="/users/42"
@@ -70,6 +70,8 @@ def disconnect():
 async def collections():return await zotero_web.list_remote_collections(run)
 @app.get("/api/zotero/web/browse")
 async def browse(q:str="",collection:str="",start:int=0,limit:int=50):return await zotero_web.browse_cloud_page(run,store,q,collection,start,limit)
+@app.get("/api/zotero/web/cloud-details")
+async def detail(key:str):return await zotero_web.cloud_item_details(run,key)
 @app.get("/api/zotero/web/cloud-pdf")
 async def preview(key:str):
  blob,_=await zotero_web.preview_selected_pdf(run,key);return Response(blob,media_type="application/pdf")
@@ -114,11 +116,12 @@ window.__TAURI_INTERNALS__={invoke:async(cmd,args)=>{
  const r=args.request;
  window.__zoteroTrace.push({action:r.action,item:r.item_key,filename:r.filename,q:r.q,collection:r.collection});
  if(r.api_key!=='mobile-synthetic-key')throw 'Invalid test key';
- const item=(key,title)=>({key,data:{itemType:'journalArticle',title,creators:[{name:'Synthetic author'}],collections:['COLL0001']}});
+ const item=(key,title)=>({key,data:{itemType:'journalArticle',title,creators:[{name:'Synthetic author'}],publicationTitle:'Synthetic journal',date:'2026-03-12',volume:'12',issue:'4',pages:'20-29',DOI:'10.0000/synthetic',collections:['COLL0001']}});
  switch(r.action){
  case 'verify':return {userID:42,username:'mobile-fixture',access:{user:{library:true,write:true}}};
  case 'collections':return {data:[{key:'COLL0001',data:{name:'Reading folder',parentCollection:false},meta:{numItems:2}}],total:1};
  case 'items':{const list=[item('PAPER001','Remote chosen'),item('PAPER002','Remote unselected')].filter(i=>!r.q||i.data.title.toLowerCase().includes(r.q.toLowerCase()));return {data:list,total:list.length}};
+ case 'item':return {data:item(r.item_key,r.item_key==='PAPER001'?'Remote chosen':'Remote unselected')};
  case 'children':return {data:[{key:r.item_key==='PAPER001'?'ATTACH01':'ATTACH02',data:{parentItem:r.item_key,itemType:'attachment',linkMode:'imported_file',filename:'remote.pdf',contentType:'application/pdf',md5:'abc'}}],total:1};
  case 'file':return {file:REMOTE};
  case 'upload':{if(r.filename!=='mobile-chosen.pdf')throw 'unexpected file';return {uploaded:true,attachment:'MOBILE01'}};
@@ -172,9 +175,17 @@ try:
   a.click('.zotero-folder');a.expect("Reading folder")
   a.click('[aria-label="网格"]');assert a.js("!!document.querySelector('.zotero-paper-list.grid')")
   a.click('[aria-label="列表"]');a.fill('[aria-label="检索 Zotero"]','chosen');wait(lambda:a.js("document.querySelectorAll('.zotero-paper').length===1"))
-  a.click('.zotero-paper-open');wait(lambda:a.js("!!document.querySelector('.zotero-preview canvas')"));assert len(store.list())==2
+  a.click('.zotero-paper-open');a.expect('2026-03-12');a.expect('10.0000/synthetic')
+  assert not any(c[0]=='download' for c in calls)
+  assert a.js("!!document.querySelector('.cloud-document-inspector[role=complementary]') && !document.querySelector('.zotero-overlay')")
+  a.snap("desktop-inspector.png")
+  a.click('.zotero-cloud-toolbar >button.zotero-icon')
+  a.click('.zotero-paper-open')
+  assert a.js("document.querySelector('.zotero-paper input').checked && !!document.querySelector('.cloud-document-inspector')")
+  a.click('.zotero-cloud-toolbar >button.zotero-icon')
+  a.click('.cloud-inspector-actions button.ghost');wait(lambda:a.js("!!document.querySelector('.zotero-preview canvas')"));assert len(store.list())==2
   a.snap("desktop-preview.png");a.click('.zotero-preview header button.primary');a.expect("打开本机");assert len(store.list())==3
-  a.click('[aria-label="关闭预览"]');a.fill('[aria-label="检索 Zotero"]','');a.expect("Remote unselected")
+  a.click('[aria-label="关闭预览"]');a.click('[aria-label="关闭文献详情"]');a.fill('[aria-label="检索 Zotero"]','');a.expect("Remote unselected")
   a.click('.zotero-cloud-actions button.primary');a.expect("Chosen local")
   assert a.js("document.querySelectorAll('.zotero-upload-picker input[type=checkbox]:checked').length===0")
   a.click('[aria-label="选择上传 Chosen local"]');a.click('.zotero-upload-picker button.primary');a.expect("已上传 1 篇")
@@ -194,8 +205,11 @@ try:
 
  b.click('[aria-label="网格"]');b.snap("phone-grid.png")
  b.fill('[aria-label="检索 Zotero"]','chosen');wait(lambda:b.js("document.querySelectorAll('.zotero-paper').length===1"))
- b.click('.zotero-paper-open');wait(lambda:b.js("!!document.querySelector('.zotero-preview canvas')"));b.snap("phone-preview.png")
- b.click('.zotero-preview header button.primary');b.expect("打开本机");b.click('[aria-label="关闭预览"]')
+ b.click('.zotero-paper-open');b.expect('2026-03-12');b.expect('10.0000/synthetic')
+ assert b.js("!!document.querySelector('.cloud-document-inspector[role=dialog]') && !window.__zoteroTrace.some(x=>x.action==='file')")
+ b.snap("phone-inspector.png")
+ b.click('.cloud-inspector-actions button.ghost');wait(lambda:b.js("!!document.querySelector('.zotero-preview canvas')"));b.snap("phone-preview.png")
+ b.click('.zotero-preview header button.primary');b.expect("打开本机");b.click('[aria-label="关闭预览"]');b.click('[aria-label="关闭文献详情"]')
  b.js("window.seed()")
  b.click('.zotero-cloud-actions button.primary');b.expect("Chosen mobile")
  assert b.js("document.querySelectorAll('.zotero-upload-picker input[type=checkbox]:checked').length===0")
@@ -206,7 +220,7 @@ try:
  if a:
   a.js("window.confirm=()=>true");a.click('[aria-label="断开 Zotero"]');a.expect("连接 Zotero");assert len(store.list())==3
  b.js("window.confirm=()=>true");b.click('[aria-label="断开 Zotero"]');b.expect("连接 Zotero")
- print("PASS " + ("desktop + " if a else "") + "Android-class Edge Zotero login, search, list/grid, PDF rendering, selected download/upload, disconnect",flush=True);print(run,flush=True)
+ print("PASS " + ("desktop + " if a else "") + "Android-class Edge Zotero login, search, list/grid, selected metadata without file download, PDF rendering, selected download/upload, disconnect",flush=True);print(run,flush=True)
 except Exception:
  for name,browser in (("desktop",a),("phone",b)):
   if browser:

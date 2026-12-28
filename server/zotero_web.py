@@ -1248,6 +1248,41 @@ async def browse_cloud_page(data_dir, store, q="", collection="", start=0, limit
         return {"items":items,"total":total,"start":start,"limit":limit,"has_more":start+len(data)<total}
 
 
+
+async def cloud_item_details(data_dir, key: str) -> dict:
+    # Select one top-level item and its attachment metadata, never file bytes.
+    if not KEY_PATTERN.fullmatch(key):
+        raise ZoteroWebError("无效的 Zotero 文献")
+    config = _require_config(data_dir)
+    async with ZoteroWebClient(config) as client:
+        item = (await client.request("GET", f"{client.prefix}/items/{key}")).json()
+        if not isinstance(item, dict) or item.get("key") != key:
+            raise ZoteroWebError("Zotero 文献不存在")
+        data = item.get("data") or {}
+        if data.get("parentItem"):
+            raise ZoteroWebError("请选择顶层 Zotero 文献")
+        children = [item] if data.get("itemType") == "attachment" else [
+            child for child in await client.list_all(f"items/{key}/children")
+            if (child.get("data") or {}).get("parentItem") == key
+        ]
+        attachments = []
+        for child in children:
+            d = child.get("data") or {}
+            if d.get("itemType") != "attachment":
+                continue
+            attachments.append({"key": str(child.get("key") or ""),
+                "filename": str(d.get("filename") or d.get("title") or ""),
+                "content_type": str(d.get("contentType") or ""),
+                "available_pdf": _pick_pdf([child]) is not None,
+                "link_mode": str(d.get("linkMode") or "")})
+        chosen = _pick_pdf(children)
+        fields = {name: str(data.get(name) or "") for name in (
+            "date", "volume", "issue", "pages", "publisher", "place", "language",
+            "ISBN", "ISSN", "abstractNote", "edition", "dateAdded", "dateModified")}
+        return {"fields": fields, "attachments": attachments,
+                "preview_key": str(chosen.get("key") or "") if chosen else ""}
+
+
 async def _selected_file(client, key: str):
     if not KEY_PATTERN.fullmatch(key):raise ZoteroWebError("无效的 Zotero 文献")
     item=(await client.request("GET", f"{client.prefix}/items/{key}")).json()
