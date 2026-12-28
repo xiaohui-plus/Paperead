@@ -185,7 +185,10 @@ try:
  cdp('Page.reload');wait(lambda:first in ids());click('.mobile-folder-tile');wait(lambda:len(ids(folder_id))==2)
  assert set(ids(folder_id))=={second,third}
  # cancelled gesture never changes membership
- time.sleep(.3);start(second);dest((195,35),.4);touch('touchCancel',[]);time.sleep(.6)
+ # Wait for the actual 310ms folder opening/FLIP animations to settle;
+ # testing a fixed 300ms delay occasionally uses the moving overlay geometry.
+ wait(lambda:js("[...document.querySelectorAll('.mobile-folder-preview-panel,.mobile-folder-preview-panel [data-mobile-entry]')].every(n=>n.getAnimations().every(a=>a.playState!=='running'))"),5)
+ start(second);dest((195,35),.4);touch('touchCancel',[]);time.sleep(.6)
  wait(lambda:len(ids(folder_id))==2);assert set(ids(folder_id))=={second,third}
  assert not js("!!document.querySelector('.mobile-library-drag-ghost')")
  assert not errors,errors

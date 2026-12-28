@@ -20,7 +20,7 @@ local_b=store.add("other.pdf",pdf("desktop other"),{"title":"Unselected local"})
 remote=pdf("remote synthetic content");remote2=pdf("other remote")
 calls=[]
 def item(key,title):
- return {"key":key,"version":1,"data":{"itemType":"journalArticle","title":title,"creators":[{"name":"Synthetic author"}],"publicationTitle":"Synthetic journal","date":"2026-03-12","volume":"12","issue":"4","pages":"20-29","DOI":"10.0000/synthetic","collections":["COLL0001"]}}
+ return {"key":key,"version":1,"data":{"itemType":"journalArticle","title":title,"creators":[{"creatorType":"author","firstName":"Lei","lastName":"Shi"},{"creatorType":"editor","name":"Synthetic editor"}],"publicationTitle":"Synthetic journal","journalAbbreviation":"SJ","series":"Research Series","tags":[{"tag":"Graph"},{"tag":"Research"}],"abstractNote":"Synthetic abstract for rich metadata.","date":"2026-03-12","volume":"12","issue":"4","pages":"20-29","DOI":"10.0000/synthetic","collections":["COLL0001"]}}
 items=[item("PAPER001","Remote chosen"),item("PAPER002","Remote unselected")]
 for key,title in [("PAPER003","A Comparative Study of Literature Retrieval and Large Language Models"),("PAPER004","Practical Evaluation of Scientific Document Translation"),("PAPER005","Cross-device Research Notes and Academic Reading")]:
  row=item(key,title);row["data"].update(itemType="attachment",filename=key+".pdf",contentType="application/pdf",linkMode="imported_file",md5="synthetic-"+key)
@@ -121,7 +121,7 @@ window.__TAURI_INTERNALS__={invoke:async(cmd,args)=>{
  const r=args.request;
  window.__zoteroTrace.push({action:r.action,item:r.item_key,filename:r.filename,q:r.q,collection:r.collection});
  if(r.api_key!=='mobile-synthetic-key')throw 'Invalid test key';
- const item=(key,title)=>({key,data:{itemType:'journalArticle',title,creators:[{name:'Synthetic author'}],publicationTitle:'Synthetic journal',date:'2026-03-12',volume:'12',issue:'4',pages:'20-29',DOI:'10.0000/synthetic',collections:['COLL0001']}});
+ const item=(key,title)=>({key,data:{itemType:'journalArticle',title,creators:[{creatorType:'author',firstName:'Lei',lastName:'Shi'},{creatorType:'editor',name:'Synthetic editor'}],publicationTitle:'Synthetic journal',journalAbbreviation:'SJ',series:'Research Series',tags:[{tag:'Graph'},{tag:'Research'}],abstractNote:'Synthetic abstract for rich metadata.',date:'2026-03-12',volume:'12',issue:'4',pages:'20-29',DOI:'10.0000/synthetic',collections:['COLL0001']}});
  switch(r.action){
  case 'verify':return {userID:42,username:'mobile-fixture',access:{user:{library:true,write:true}}};
  case 'collections':return {data:[{key:'COLL0001',data:{name:'Reading folder',parentCollection:false},meta:{numItems:2}}],total:1};
@@ -177,20 +177,29 @@ try:
   wait(lambda:a.js("!!document.querySelector('[aria-label=\"Zotero API Key\"]')"))
   a.fill('[aria-label="Zotero API Key"]','desktop-synthetic-key');a.click('.zotero-connect-actions button.primary');a.expect("desktop-fixture");a.expect("Remote chosen")
   assert not any(c[0]=="download" for c in calls)
-  a.click('.zotero-folder');a.expect("Reading folder")
+  assert a.js("[...document.querySelectorAll('.zotero-paper-icon img')].every(n=>getComputedStyle(n).display!=='none') && document.querySelectorAll('.zotero-paper-icon img').length===5")
+  assert a.js("document.querySelector('.zotero-folder').getBoundingClientRect().width >= document.querySelector('.zotero-folder-grid').clientWidth-2")
+  a.snap("desktop-folder-list.png");a.click('.zotero-folder');a.expect("Reading folder");wait(lambda:any(c[0]=="GET" and "collections/COLL0001/items/top" in c[1] for c in calls))
   a.click('[aria-label="网格"]');wait(lambda:a.js("!!document.querySelector('.zotero-paper-list.grid')"))
   a.click('[aria-label="列表"]');a.fill('[aria-label="检索 Zotero"]','chosen');wait(lambda:a.js("document.querySelectorAll('.zotero-paper').length===1"))
-  a.click('.zotero-paper-open');a.expect('2026-03-12');a.expect('10.0000/synthetic')
-  assert not any(c[0]=='download' for c in calls)
+  a.click('.zotero-paper-open');wait(lambda:a.js("!!document.querySelector('.zotero-desktop-preview-rail canvas')"))
+  assert a.js("!!document.querySelector('.zotero-desktop-preview-rail') && !document.querySelector('.zotero-overlay') && document.querySelector('[role=tab][aria-selected=true]').textContent==='PDF 预览'")
+  assert [c for c in calls if c[0]=='download']==[['download','ATTACH01']] and len(store.list())==2
+  geometry=a.js("(()=>{const n=document.querySelector('.zotero-desktop-preview-rail'),r=n.getBoundingClientRect(),c=getComputedStyle(n);return {top:r.top,bottom:r.bottom,height:r.height,width:r.width,innerHeight,visual:visualViewport.height,cssHeight:c.height,cssMinHeight:c.minHeight,cssMaxHeight:c.maxHeight,flex:c.flex,mainTop:document.querySelector('.library-main').getBoundingClientRect().top,scale:devicePixelRatio}})()")
+  assert geometry["bottom"]<=geometry["innerHeight"]+1,geometry
+  a.snap("desktop-direct-preview.png")
+  a.click('.zotero-preview-tabs button:nth-child(2)');a.expect('2026-03-12');a.expect('10.0000/synthetic');a.expect('Lei Shi');a.expect('Synthetic editor');a.expect('Research Series');a.expect('Graph');a.expect('Synthetic abstract')
   assert a.js("!!document.querySelector('.cloud-document-inspector[role=complementary]') && !document.querySelector('.zotero-overlay')")
+  assert a.js("document.querySelector('.cloud-inspector-actions').getBoundingClientRect().bottom<=innerHeight+1")
   a.snap("desktop-inspector.png")
   a.click('.zotero-cloud-toolbar >button.zotero-icon')
   a.click('.zotero-paper-open')
   assert a.js("document.querySelector('.zotero-paper input').checked && !!document.querySelector('.cloud-document-inspector')")
   a.click('.zotero-cloud-toolbar >button.zotero-icon')
-  a.click('.cloud-inspector-actions button.ghost');wait(lambda:a.js("!!document.querySelector('.zotero-preview canvas')"));assert len(store.list())==2
-  a.snap("desktop-preview.png");a.click('.zotero-preview header button.primary');a.expect("打开本机");assert len(store.list())==3
-  a.click('[aria-label="关闭预览"]');a.click('[aria-label="关闭文献详情"]');a.fill('[aria-label="检索 Zotero"]','');a.expect("Remote unselected")
+  a.click('.zotero-preview-tabs button:first-child');wait(lambda:a.js("!!document.querySelector('.zotero-desktop-preview-rail canvas')"));assert len(store.list())==2
+  assert [c for c in calls if c[0]=='download']==[['download','ATTACH01']]
+  a.click('.zotero-inline-save button.primary');a.expect("打开本机");assert len(store.list())==3
+  a.click('[aria-label="关闭文献预览"]');a.fill('[aria-label="检索 Zotero"]','');a.expect("Remote unselected")
   a.click('.zotero-cloud-actions button.primary');a.expect("Chosen local")
   assert a.js("document.querySelectorAll('.zotero-upload-picker input[type=checkbox]:checked').length===0")
   a.click('[aria-label="选择上传 Chosen local"]');a.click('.zotero-upload-picker button.primary');a.expect("已上传 1 篇")
@@ -208,6 +217,7 @@ try:
  assert b.js("!!document.querySelector('.zotero-paper-list.list') && getComputedStyle(document.querySelector('.zotero-mobile-file-type')).display!=='none'")
  wait(lambda:b.js("document.querySelectorAll('.zotero-paper').length===5"))
  assert b.js("document.documentElement.scrollWidth===innerWidth && document.querySelector('.zotero-paper-list').scrollWidth<=document.querySelector('.zotero-paper-list').clientWidth")
+ assert b.js("document.querySelector('.zotero-folder').getBoundingClientRect().width>=document.querySelector('.zotero-folder-grid').clientWidth-2")
  b.snap("phone-list-390.png")
  b.cdp("Emulation.setDeviceMetricsOverride",{"width":320,"height":720,"deviceScaleFactor":1,"mobile":True})
  wait(lambda:b.js("innerWidth===320"))
@@ -236,7 +246,7 @@ try:
  if a:
   a.js("window.confirm=()=>true");a.click('[aria-label="断开 Zotero"]');a.expect("连接 Zotero");assert len(store.list())==3
  b.js("window.confirm=()=>true");b.click('[aria-label="断开 Zotero"]');b.expect("连接 Zotero")
- print("PASS " + ("desktop + " if a else "") + "Android-class Edge Zotero login, search, list/grid, selected metadata without file download, PDF rendering, selected download/upload, disconnect",flush=True);print(run,flush=True)
+ print("PASS " + ("desktop + " if a else "") + "Android-class Edge Zotero login, full-width collection rows, list/grid, inline desktop PDF with optional rich info, explicit mobile preview, selected download/upload, disconnect",flush=True);print(run,flush=True)
 except Exception:
  for name,browser in (("desktop",a),("phone",b)):
   if browser:

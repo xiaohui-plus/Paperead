@@ -49,3 +49,40 @@
  .zotero-paper-list.list .zotero-download{width:36px;min-height:40px;padding:5px}
  .zotero-paper-list.list .zotero-paper>input{width:17px;height:17px;margin-left:2px}
 }
+
+/* Collections follow the same row rhythm as the remote file list. */
+.zotero-folder-grid.list{display:grid;grid-template-columns:minmax(0,1fr);gap:5px;margin-bottom:10px}
+.zotero-folder-grid.list .zotero-folder{min-height:60px;display:flex;flex-direction:row;align-items:center;gap:10px;background:#ffffff70;border:1px solid #dbe5f370;border-radius:12px;padding:8px 12px}
+.zotero-folder-grid.list .zotero-folder:hover{background:#eaf2fc}
+.zotero-folder-grid.list .zotero-folder span{width:auto;flex:1;gap:4px}
+.zotero-folder-grid.list .zotero-folder b{color:#244360}
+.zotero-folder-grid.list .zotero-folder-chevron{margin-left:auto;fill:none;stroke-width:1.9}
+.zotero-folder-grid.grid .zotero-folder-chevron{display:none}
+.zotero-desktop-preview-rail{position:sticky;top:0;min-width:0;flex:0 0 clamp(300px,48%,690px);height:calc(100dvh / var(--ui-zoom,1) - 48px);max-height:calc(100dvh / var(--ui-zoom,1) - 48px);min-height:260px;box-sizing:border-box;display:flex;flex-direction:column;background:#fffdfd;border:1px solid #dce5ef;border-radius:14px;box-shadow:0 8px 24px #33506f0c;overflow:hidden}
+.zotero-preview-rail-header{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:5px 9px;border-bottom:1px solid #e2eaf3;flex:none}
+.zotero-preview-tabs{display:flex;gap:3px;align-items:center;background:#edf2f8;border-radius:9px;padding:3px}
+.zotero-preview-tabs button{border:0;border-radius:7px;padding:7px 11px;background:transparent;color:#58718c;font:inherit;font-size:12px;cursor:pointer;white-space:nowrap}
+.zotero-preview-tabs button[aria-selected=true]{background:white;color:#154e89;font-weight:600;box-shadow:0 1px 4px #24415b12}
+.zotero-inline-title{display:flex;gap:8px;align-items:center;justify-content:space-between;padding:7px 10px;min-width:0;flex:none;border-bottom:1px solid #e2eaf3}
+.zotero-inline-title b{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:12px;color:#2a4059}
+.zotero-inline-save{flex:none;padding:8px 11px;border-top:1px solid #e2eaf3;background:#fff}
+.zotero-inline-save .btn{width:100%;font-size:12px;white-space:nowrap;display:flex;align-items:center;justify-content:center;gap:5px;padding:8px 10px}
+.zotero-desktop-preview-rail .zotero-preview-body,.zotero-inline-empty{flex:1;min-height:0}
+.zotero-desktop-preview-rail .cloud-document-inspector{position:static;flex:1;min-height:0;max-height:none;border:0;border-radius:0;box-shadow:none;backdrop-filter:none}
+.zotero-desktop-preview-rail .cloud-inspector-header{display:none}
+.zotero-desktop-preview-rail .cloud-inspector-scroll{flex:1;min-height:0;overflow:auto}
+.zotero-desktop-preview-rail .cloud-inspector-fields>div{grid-template-columns:98px minmax(0,1fr);padding:5px 0;gap:10px}
+.zotero-desktop-preview-rail .cloud-inspector-title h2{font-size:15px}
+@media(max-width:819px){
+ .zotero-folder-grid.list{gap:0;margin-bottom:5px}
+ .zotero-folder-grid.list .zotero-folder{min-height:64px;padding:9px 5px;border:0;border-bottom:1px solid #d9e3ef;border-radius:0;background:transparent;gap:10px}
+ .zotero-folder-grid.list .zotero-folder>svg:first-child{height:34px;width:36px}
+ .zotero-folder-grid.list .zotero-folder b{font-size:14px;font-weight:550}
+ .zotero-folder-grid.list .zotero-folder small{font-size:11px}
+ .zotero-folder-grid.list .zotero-folder-chevron{margin-right:9px}
+}
+/* WPS-inspired solid file color in desktop and mobile lists; grid preserves separate tiles. */
+.zotero-paper-icon{background:none;border:0;border-radius:0}
+.zotero-paper-icon .zotero-mobile-file-type{display:block;width:34px;height:39px;object-fit:contain}
+.zotero-paper-list.grid .zotero-paper-icon .zotero-mobile-file-type{width:56px;height:66px}
+.zotero-upload-type{width:24px;height:28px;object-fit:contain;flex:none}

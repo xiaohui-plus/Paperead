@@ -18104,3 +18104,7 @@ button.reward-tile {
 .eq-retry:focus-visible, .eq-retry:disabled {
   opacity: 1;
 }
+
+/* File-type glyphs in desktop list view; grid retains the actual document cover. */
+html:not(.mobile-shell) .paper-card.is-list .paper-cover:has(.paper-file-type-icon){width:54px;height:62px;display:grid;place-items:center;background:transparent;border:0;box-shadow:none;padding:0}
+html:not(.mobile-shell) .paper-card.is-list .paper-file-type-icon{width:42px;height:50px;object-fit:contain;display:block}

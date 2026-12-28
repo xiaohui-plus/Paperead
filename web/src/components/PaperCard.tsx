@@ -227,7 +227,7 @@ export function PaperCard({
       onDragEnd={() => onDragEnd?.()}
     >
       <div className="paper-cover">
-        {compactList?<img className="mobile-paper-type-icon" src={isLocalMarkdown(paper.id)?markdownTypeIcon:pdfTypeIcon} alt=""/>:<DocumentCover paper={paper} large={view==='grid'}/>}
+        {view==='list'?<img className="mobile-paper-type-icon paper-file-type-icon" src={isLocalMarkdown(paper.id)?markdownTypeIcon:pdfTypeIcon} alt=""/>:<DocumentCover paper={paper} large={view==='grid'}/>}
         {paper.status !== 'ready' && (failed || !hasPdf) && (
           <span className="paper-status" data-status={paper.status}>
             {STATUS_LABEL[paper.status] ?? paper.status}
