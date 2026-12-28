@@ -1,5 +1,6 @@
 import asyncio
 import json
+from pathlib import Path
 import httpx
 import pymupdf
 import pytest
@@ -104,6 +105,7 @@ def test_details_only_requests_one_item_and_attachment_metadata(fixture,monkeypa
     data,store=fixture
     def rich_item(key):
         row=old_item(key)
+        row["data"].update(json.loads((Path(__file__).parent/"fixtures/zotero-detail-rich.json").read_text(encoding="utf8")))
         row["data"].update(date="2026-03-12",volume="12",issue="4",pages="20-29")
         return row
     old_item=item
@@ -118,6 +120,18 @@ def test_details_only_requests_one_item_and_attachment_metadata(fixture,monkeypa
     monkeypatch.setattr(Client,"list_all",children)
     result=asyncio.run(zotero_web.cloud_item_details(data,"PAPER001"))
     assert result["fields"]["date"]=="2026-03-12" and result["fields"]["volume"]=="12"
+    assert result["item_type"]=="journalArticle"
+    assert result["creators"]==[
+        {"role":"author","name":"Ada Lovelace","first_name":"Ada","last_name":"Lovelace"},
+        {"role":"editor","name":"Synthetic Institute"},
+        {"role":"translator","name":"Lin Wang","first_name":"Lin","last_name":"Wang"}]
+    assert result["tags"]==["machine learning","中文论文"]
+    assert result["fields"]["journalAbbreviation"]=="Synth. J."
+    assert result["fields"]["seriesNumber"]=="2" and result["fields"]["numberOfVolumes"]=="3"
+    assert result["fields"]["extra"]=="<b>literal text</b>\nCitation hint"
+    assert result["fields"]["archiveLocation"]=="Shelf A"
+    assert result["fields"]["rights"]=="CC BY"
+    assert not {"password","privateField","archiveToken","publisher","websiteTitle"} & result["fields"].keys()
     assert result["preview_key"]=="ATTACH01"
     assert [(a["filename"],a["available_pdf"]) for a in result["attachments"]]==[("first.pdf",True),("other.pdf",False)]
     assert Client.calls==[("GET","/users/42/items/PAPER001",{}),("list","items/PAPER001/children")]

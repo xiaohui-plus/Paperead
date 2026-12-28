@@ -1,0 +1,80 @@
+{
+  "itemType": "journalArticle",
+  "title": "Synthetic research",
+  "creators": [
+    {
+      "creatorType": "author",
+      "firstName": "Ada",
+      "lastName": "Lovelace"
+    },
+    {
+      "creatorType": "editor",
+      "name": "Synthetic Institute"
+    },
+    {
+      "creatorType": "translator",
+      "firstName": "Lin",
+      "lastName": "Wang"
+    },
+    {
+      "creatorType": "contributor",
+      "name": "   "
+    },
+    {
+      "name": null
+    }
+  ],
+  "tags": [
+    {
+      "tag": "machine learning",
+      "type": 0
+    },
+    {
+      "tag": "中文论文",
+      "type": 1
+    },
+    {
+      "tag": "  "
+    },
+    {
+      "tag": 123
+    }
+  ],
+  "journalAbbreviation": "Synth. J.",
+  "series": "Series A",
+  "seriesTitle": "Book series",
+  "seriesText": "Volume context",
+  "seriesNumber": 2,
+  "edition": "2nd",
+  "numberOfVolumes": 3,
+  "conferenceName": "Example conference",
+  "bookTitle": "Example book",
+  "proceedingsTitle": "Example proceedings",
+  "university": "Example university",
+  "institution": "Example institute",
+  "archive": "Example archive",
+  "archiveLocation": "Shelf A",
+  "libraryCatalog": "Example catalogue",
+  "callNumber": "QA 123",
+  "rights": "CC BY",
+  "shortTitle": "Short",
+  "accessDate": "2026-12-28",
+  "extra": "<b>literal text</b>\nCitation hint",
+  "volume": "7",
+  "issue": "",
+  "pages": "1–9",
+  "DOI": "10.0000/synthetic",
+  "url": "https://example.test/item",
+  "abstractNote": "Synthetic abstract",
+  "dateModified": "2026-12-28T00:00:00Z",
+  "archiveToken": "never return",
+  "privateField": "not included",
+  "password": "not included",
+  "library": {
+    "id": 42
+  },
+  "publisher": {
+    "unexpected": "object"
+  },
+  "websiteTitle": false
+}
