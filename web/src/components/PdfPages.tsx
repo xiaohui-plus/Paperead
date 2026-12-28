@@ -21,6 +21,7 @@ import { inkBox, inkRect, lassoHits, moveInk, scaleInk, transformInk, snapInkSha
 import { savedInkPath, eraseInkStroke } from '../lib/pdfInkGeometry'
 import { snapPenMark } from '../lib/pdfPenMark'
 import { mediaUrl, isMobileShell } from '../lib/mobile'
+import { useTabletWorkspace } from '../lib/tabletWorkspace'
 import { mobilePdfPixelRatio, mobilePdfRasterUrl } from '../lib/mobilePdfResolution'
 import type { Block, ReaderQuoteDraft } from '../types'
 import type {
@@ -994,11 +995,8 @@ export const PdfPages = memo(function PdfPages({
   // 工具状态由顶栏统一持有：hand＝平移；其余非空值为标注/绘制工具；null＝普通文本选择
   const pan = tool === 'hand'
   const activeTool: PdfAnnotTool | null = tool && tool !== 'hand' ? (tool as PdfAnnotTool) : null
-  // Match the tablet reader's physical-class gate; landscape phones remain reading-first.
-  const detectTabletInk = () => isMobileShell() && window.matchMedia('(min-width: 760px) and (min-height: 540px)').matches &&
-    !(/iPhone|iPod|Android.*Mobile/i.test(navigator.userAgent) && !/iPad/i.test(navigator.userAgent) && !(navigator.maxTouchPoints>0 && Math.min(screen.width,screen.height)>=760))
-  const [tabletInput,setTabletInput]=useState(detectTabletInk)
-  useEffect(()=>{const mq=window.matchMedia('(min-width: 760px) and (min-height: 540px)');const update=()=>setTabletInput(detectTabletInk());update();mq.addEventListener('change',update);return ()=>mq.removeEventListener('change',update)},[])
+  // Share the same hardware/viewport gate as the tablet workspace.
+  const tabletInput = useTabletWorkspace()
   const tabletMarkMode = tabletInput && isPdfTextTool(activeTool)
   const drawingMode = isPdfDrawTool(activeTool) || tabletMarkMode
   // 空白处拖选与页框 mouseup 可能各提交一次，用短时间去重避免建两条一样的标注
