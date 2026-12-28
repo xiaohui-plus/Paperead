@@ -201,12 +201,14 @@ def choose_upload(browser,title):
  browser.textclick('上传 1 篇')
 
 def open_cloud_preview(browser,title):
- browser.textclick(title);wait(lambda:browser.js("!!document.querySelector('.cloud-document-inspector')"),40,'cloud document details')
- browser.click('.cloud-inspector-actions .btn.ghost')
+ browser.textclick(title);wait(lambda:browser.js("!!document.querySelector('.cloud-document-inspector,.nutstore-side-preview')"),40,'cloud document details or side preview')
+ if browser.js("!!document.querySelector('.cloud-document-inspector')"):browser.click('.cloud-inspector-actions .btn.ghost')
 
 def close_cloud_preview(browser):
- browser.click('.nutstore-preview>header button:first-child')
- browser.click('.cloud-inspector-header button')
+ if browser.js("!!document.querySelector('.nutstore-side-preview')"):browser.click('.nutstore-side-header>button')
+ else:
+  browser.click('.nutstore-preview>header button:first-child')
+  browser.click('.cloud-inspector-header button')
 
 def offline_rows(browser):
  return browser.js("""(async()=>{const db=await new Promise((r,j)=>{const q=indexedDB.open('paperead-offline');q.onsuccess=()=>r(q.result);q.onerror=j});return await new Promise((r,j)=>{const q=db.transaction('papers').objectStore('papers').getAll();q.onsuccess=()=>r(q.result.map(p=>({id:p.id,title:p.title,size:p.pdf?.size||0})));q.onerror=j})})()""",True)
@@ -230,7 +232,7 @@ try:
  assert len(store.list())==before,'preview must not import to library'
  a.shot('desktop-cloud-pdf-preview.png')
  a.textclick('保存到文献库')
- wait(lambda:a.js("document.querySelector('.nutstore-preview>header>.btn')?.innerText.includes('打开文献')"),40,'explicit save')
+ wait(lambda:a.js("document.querySelector('.nutstore-side-actions .btn')?.innerText.includes('打开本机')"),40,'explicit save')
  assert len(store.list())==before+1
  close_cloud_preview(a)
  assert not list(remote.rglob('manifest.bin')),'saving a raw file must not trigger cloud upload by default'
@@ -273,7 +275,7 @@ try:
  wait(lambda:b.js("""(async()=>{const db=await new Promise((r,j)=>{const q=indexedDB.open('paperead-mobile-pdf-state');q.onsuccess=()=>r(q.result);q.onerror=j});const rows=await new Promise((r,j)=>{const q=db.transaction('marks').objectStore('marks').getAll();q.onsuccess=()=>r(q.result);q.onerror=j});return rows.some(x=>x.documentId==="""+json.dumps(local_id)+"""&&x.markId==="""+json.dumps(mark['id'])+""")})()""",True),40,'saved annotation')
  print('PASS mobile five-tab navigation, source computer and other network routes offline, temporary preview followed by exact original and annotation save',flush=True)
  close_cloud_preview(b)
- b.textclick('我的网盘');b.textclick('论文资料');b.textclick('笔记.md')
+ b.textclick('我的网盘');b.textclick('论文资料');open_cloud_preview(b,'笔记.md')
  wait(lambda:b.js("document.querySelector('.nutstore-markdown')?.innerText.includes('Cloud Markdown Fixture')"),40,'mobile temporary markdown preview')
  assert len(offline_rows(b))==count+1
  close_cloud_preview(b)

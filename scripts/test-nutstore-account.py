@@ -116,7 +116,7 @@ base=f'http://127.0.0.1:{bp}'
 vite=None;conf=None
 if vp:
  conf=root/'web'/('.tmp-nutstore-test-'+uuid.uuid4().hex[:8]+'.mjs')
- conf.write_text("import {defineConfig} from 'vite';import react from '@vitejs/plugin-react';export default defineConfig({plugins:[react()],server:{host:'127.0.0.1',port:"+str(vp)+",proxy:{'/api':'http://127.0.0.1:"+str(bp)+"'}}})",encoding='utf8')
+ conf.write_text("import {defineConfig} from 'vite';import react from '@vitejs/plugin-react';export default defineConfig({cacheDir:"+json.dumps(str(run/'vite-cache'))+",plugins:[react()],server:{host:'127.0.0.1',port:"+str(vp)+",proxy:{'/api':'http://127.0.0.1:"+str(bp)+"'}}})",encoding='utf8')
  vite=subprocess.Popen(['node',str(root/'web/node_modules/vite/bin/vite.js'),'--config',str(conf),'--strictPort'],cwd=root/'web',stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,creationflags=subprocess.CREATE_NO_WINDOW)
  base=f'http://127.0.0.1:{vp}'
  wait(lambda:urllib.request.urlopen(base+'/',timeout=2).status==200,60,'Vite')
@@ -243,6 +243,13 @@ def put_count():return sum(json.loads(line)['method']=='PUT' for line in logfile
 def get_count():return sum(json.loads(line)['method']=='GET' for line in logfile.read_text('utf8').splitlines()) if logfile.exists() else 0
 def select_inspector(browser,title,mobile=False,expected_meta=False):
  before=get_count();browser.textclick(title)
+ if not mobile:
+  wait(lambda:browser.js("!!document.querySelector('.nutstore-side-preview .react-pdf__Page canvas')"),90,'inline PDF preview')
+  fetched=[json.loads(line)['path'] for line in logfile.read_text('utf8').splitlines() if json.loads(line)['method']=='GET'][before:]
+  assert fetched and all(title in path for path in fetched),'only selected document should be fetched, potentially in multiple bounded ranges'
+  assert browser.js("document.querySelector('.nutstore-side-preview').getBoundingClientRect().left>=document.querySelector('.cloud-library-main').getBoundingClientRect().right")
+  assert browser.js("document.documentElement.scrollWidth<=innerWidth && document.querySelector('.nutstore-side-preview').scrollWidth<=document.querySelector('.nutstore-side-preview').clientWidth+1 && document.querySelector('.nutstore-side-preview').getBoundingClientRect().bottom<=innerHeight+1 && document.querySelector('.nutstore-side-actions .btn').getBoundingClientRect().bottom<=innerHeight+1")
+  return before
  wait(lambda:browser.js("!!document.querySelector('.cloud-document-inspector')"),30,'details panel')
  wait(lambda:browser.js("document.querySelector('.cloud-inspector-source img')?.naturalWidth===32"),20,'official favicon')
  assert browser.js("!document.querySelector('.nutstore-preview')")
@@ -255,17 +262,21 @@ def select_inspector(browser,title,mobile=False,expected_meta=False):
  return before
 
 def preview_selected(browser,before):
- browser.click('.cloud-inspector-actions .btn.ghost')
+ if not browser.js("!!document.querySelector('.nutstore-side-preview')"):browser.click('.cloud-inspector-actions .btn.ghost')
  wait(lambda:browser.js("!!document.querySelector('.nutstore-preview .react-pdf__Page canvas')"),90,'explicit PDF preview')
  assert get_count()>before
  time.sleep(.6)
 
 def back_to_details(browser,title):
- browser.click('.nutstore-preview>header button:first-child')
- wait(lambda:browser.js("!!document.querySelector('.cloud-document-inspector')"),30,'return to details')
+ if browser.js("!!document.querySelector('.nutstore-side-preview')"):
+  browser.click('.nutstore-side-tabs button:last-child')
+  wait(lambda:browser.js("!!document.querySelector('.nutstore-side-info')"),30)
+ else:
+  browser.click('.nutstore-preview>header button:first-child')
+  wait(lambda:browser.js("!!document.querySelector('.cloud-document-inspector')"),30,'return to details')
  wait(lambda:browser.js("document.querySelector('.cloud-inspector-fields').innerText.includes("+json.dumps(title)+") && document.querySelector('.cloud-inspector-fields').innerText.includes('Fixture Author') && document.querySelector('.cloud-inspector-fields').innerText.includes('PDF 标题')"),30,'real PDF Title/Author metadata')
 
-def close_inspector(browser):browser.click('.cloud-inspector-header button')
+def close_inspector(browser):browser.click('.nutstore-side-header>button' if browser.js("!!document.querySelector('.nutstore-side-preview')") else '.cloud-inspector-header button')
 
 a=b=None
 try:
@@ -289,6 +300,7 @@ try:
    assert b.js("[...document.querySelectorAll('.nutstore-mobile-filetype')].every(img=>img.complete&&img.naturalWidth>0)&&document.querySelector('.nutstore-mobile-subtitle').innerText.length>0")
    assert b.js("document.querySelector('.nutstore-file-list').innerText.includes('云端') && document.querySelector('.nutstore-file-list').innerText.includes('5.0 MB')")
    b.shot('mobile-list-'+str(width)+'.png')
+   select_inspector(b,long_name,True);b.shot('mobile-details-'+str(width)+'.png');close_inspector(b)
    b.click('.nutstore-mobile-view-toggle');wait(lambda:b.js("document.querySelector('.nutstore-file-list').dataset.view==='grid'"))
    assert b.js("getComputedStyle(document.querySelector('.nutstore-file-list')).gridTemplateColumns.split(' ').length")==columns
    assert b.js("document.documentElement.scrollWidth<=innerWidth && document.querySelector('.nutstore-file-list').scrollWidth<=document.querySelector('.nutstore-file-list').clientWidth+1")
@@ -310,10 +322,20 @@ try:
  assert not account_folder.exists(),'login must not create/upload files'
  assert not (data/'device-sync-v2-state.json').exists(),'account-only desktop must not create pairing state'
  wait(lambda:a.js("!!document.querySelector('.nutstore-file-list')"),40,'root browser')
+ assert a.js("getComputedStyle(document.querySelector('.nutstore-file-row[data-folder=true] .nutstore-file-icon svg')).fill!=='none'")
+ a.shot('desktop-colored-folder.png')
  a.textclick('\u8bba\u6587\u8d44\u6599');wait(lambda:a.js("document.querySelector('.nutstore-file-list')?.innerText.includes('\u4e91\u7aef\u539f\u6587.pdf')"),30,'folder list')
- before=len(store.list());gets=select_inspector(a,'\u4e91\u7aef\u539f\u6587.pdf');a.shot('desktop-details.png');preview_selected(a,gets);assert len(store.list())==before
- back_to_details(a,'Cloud Browse Fixture');gets=get_count();a.click('.cloud-inspector-actions .btn.primary');wait(lambda:len(store.list())==before+1,45,'explicit desktop save');wait(lambda:a.js("document.querySelector('.cloud-inspector-actions .btn.primary').textContent.includes('打开本机')"),30);assert get_count()==gets,'reuse already previewed exact blob';close_inspector(a)
+ wait(lambda:a.js("[...document.querySelectorAll('.nutstore-filetype')].length===2 && [...document.querySelectorAll('.nutstore-filetype')].every(i=>i.complete&&i.naturalWidth>0)"),20,'desktop file type icons')
+ assert a.js("[...document.querySelectorAll('.nutstore-filetype')].some(i=>i.src.includes('pdf.svg')) && [...document.querySelectorAll('.nutstore-filetype')].some(i=>i.src.includes('markdown.svg'))")
+ a.shot('desktop-colored-types.png')
+ n=get_count();a.click('.nutstore-select-button');a.textclick('云端原文.pdf');assert get_count()==n and not a.js("!!document.querySelector('.nutstore-side-preview')");a.click('.nutstore-select-button')
+ a.textclick('笔记.md');wait(lambda:a.js("document.querySelector('.nutstore-markdown')?.innerText.includes('Cloud Markdown Fixture')"),40,'inline Markdown preview')
+ assert get_count()==n+1;close_inspector(a)
+ before=len(store.list());gets=select_inspector(a,'\u4e91\u7aef\u539f\u6587.pdf');a.shot('desktop-inline-preview.png');preview_selected(a,gets);assert len(store.list())==before
+ back_to_details(a,'Cloud Browse Fixture');a.shot('desktop-details.png');gets=get_count();a.click('.cloud-inspector-actions .btn.primary');wait(lambda:len(store.list())==before+1,45,'explicit desktop save');wait(lambda:a.js("document.querySelector('.cloud-inspector-actions .btn.primary').textContent.includes('打开本机')"),30);assert get_count()==gets,'reuse already previewed exact blob';close_inspector(a)
  assert not account_folder.exists(),'save must not auto upload'
+ if '--desktop-preview-only' in sys.argv:
+  print('PASS desktop colored types, Markdown/PDF side preview, metadata tabs, explicit save and no automatic upload',flush=True);raise SystemExit(0)
  choose_upload(a,'V2 Desktop Synthetic');uploaded=wait(lambda:cloud_files() and cloud_files()[0],90,'raw uploaded original')
  assert uploaded.read_bytes()==original and len(cloud_files())==1
  wait(lambda:a.js("document.querySelector('.nutstore-file-list')?.innerText.includes('V2 Desktop Synthetic')"),45,'uploaded catalogue')

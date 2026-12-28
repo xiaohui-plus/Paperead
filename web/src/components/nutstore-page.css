@@ -134,3 +134,29 @@
  .workspace-nutstore[data-mobile-list=grid] .nutstore-file-row>input{position:absolute;top:6px;left:6px}
 }
 @media(max-width:350px){.workspace-nutstore[data-mobile-list=grid] .nutstore-file-list{grid-template-columns:repeat(2,minmax(0,1fr))}}
+
+/* Desktop: selection is an actual local temporary preview, with info as a second tab. */
+.nutstore-file-row[data-folder=true]{cursor:pointer}
+@media(min-width:820px){
+ .workspace-nutstore .nutstore-side-preview{position:sticky;top:0;flex:0 0 49%;width:auto;max-width:49%;height:calc(100dvh / var(--ui-zoom,1) - 120px);max-height:calc(100dvh / var(--ui-zoom,1) - 120px);min-width:0;align-self:flex-start;border:1px solid #dce5ef;background:#ffffffce;border-radius:14px;box-shadow:0 8px 24px #33506f0c}
+ .nutstore-side-preview>.nutstore-side-header{padding:7px 9px;gap:6px}
+ .nutstore-side-header .cloud-inspector-source{flex:none;white-space:nowrap}
+ .nutstore-side-header .nutstore-side-tabs{flex:1;display:flex;justify-content:center;min-width:0;gap:3px}
+ .nutstore-side-tabs button{border:0;background:transparent;color:#657d95;border-radius:8px;padding:6px 10px;font-size:12px;white-space:nowrap;cursor:pointer}
+ .nutstore-side-tabs button[aria-selected=true]{color:#245f97;background:#e7eff9;font-weight:600}
+ .nutstore-side-tabs button:disabled{opacity:.4;cursor:default}
+ .nutstore-side-title{flex:none;padding:8px 12px;border-bottom:1px solid #e5edf3;font-size:13px;font-weight:600;color:#334c63;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+ .nutstore-side-preview .nutstore-side-info{flex:1;min-height:0}
+ .nutstore-side-preview .nutstore-side-actions{flex:none;padding:8px 12px}
+ .nutstore-side-preview .nutstore-preview-body .pdf-preview-toolbar{flex-wrap:wrap;gap:4px}
+ .nutstore-side-preview .nutstore-markdown{padding:14px}
+}
+.nutstore-file-list[data-selecting=true] .nutstore-file-row[data-folder=false] .nutstore-row-action{display:none}
+
+/* Same recognizable colored file-type assets on the desktop and phone. */
+@media(min-width:820px){
+ .workspace-nutstore .nutstore-file-icon:not(.folder){background:none;border:0;border-radius:0;width:36px;height:38px}
+ .workspace-nutstore .nutstore-file-icon .nutstore-filetype{width:34px;height:38px;object-fit:contain;display:block}
+ .workspace-nutstore .nutstore-file-icon.folder{background:none;border:0;border-radius:0}
+ .workspace-nutstore .nutstore-file-icon.folder svg{width:32px;height:34px;stroke:#5287b5;fill:rgb(191 219 244/.85)}
+}
