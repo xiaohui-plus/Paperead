@@ -1249,6 +1249,65 @@ async def browse_cloud_page(data_dir, store, q="", collection="", start=0, limit
 
 
 
+# Explicit public bibliographic metadata fields; ignore unrecognized keys, links,
+# credentials, structured objects, and attachment data.
+CLOUD_DETAIL_FIELDS = (
+    "title", "shortTitle", "abstractNote", "date", "dateAdded", "dateModified",
+    "accessDate", "publicationTitle", "journalAbbreviation", "volume", "issue", "pages",
+    "numPages", "numberOfVolumes", "edition", "series", "seriesTitle", "seriesText",
+    "seriesNumber", "publisher", "place", "language", "DOI", "ISBN",
+    "ISSN", "url", "conferenceName", "bookTitle", "proceedingsTitle", "university",
+    "institution", "archive", "archiveLocation", "libraryCatalog", "callNumber", "rights",
+    "extra", "thesisType", "reportType", "reportNumber", "websiteTitle", "websiteType",
+    "type", "genre", "medium", "artworkMedium", "artworkSize", "format",
+    "runningTime", "programTitle", "network", "episodeNumber", "audioRecordingFormat", "videoRecordingFormat",
+    "label", "studio", "distributor", "company", "system", "programmingLanguage",
+    "versionNumber", "repository", "repositoryLocation", "identifier", "number", "code",
+    "codeNumber", "section", "session", "docketNumber", "court", "caseName",
+    "dateDecided", "history", "legislativeBody", "country", "assignee", "applicationNumber",
+    "patentNumber", "priorityNumbers", "filingDate", "issueDate", "references", "legalStatus",
+    "documentNumber", "nameOfAct", "publicLawNumber", "subject", "forumTitle", "postType",
+    "blogTitle", "presentationType", "meetingName", "encyclopediaTitle", "dictionaryTitle", "mapType",
+    "scale", "interviewMedium", "letterType", "manuscriptType", "publicationDate", "originalDate",
+    "originalPublisher", "originalPlace",
+)
+
+
+def _cloud_detail_text(value: Any) -> str:
+    if isinstance(value, str):
+        return value if value.strip() else ""
+    if type(value) in (int, float):
+        import math
+        if isinstance(value, float) and not math.isfinite(value):
+            return ""
+        return str(value)
+    return ""
+
+
+def cloud_detail_metadata(data: dict[str, Any]) -> dict[str, Any]:
+    fields = {key: value for key in CLOUD_DETAIL_FIELDS
+              if (value := _cloud_detail_text(data.get(key)))}
+    creators = []
+    for creator in data.get("creators") if isinstance(data.get("creators"), list) else []:
+        if not isinstance(creator, dict):
+            continue
+        first = _cloud_detail_text(creator.get("firstName"))
+        last = _cloud_detail_text(creator.get("lastName"))
+        name = _cloud_detail_text(creator.get("name")) or " ".join(part for part in (first, last) if part)
+        if not name:
+            continue
+        row = {"role": _cloud_detail_text(creator.get("creatorType")), "name": name}
+        if first: row["first_name"] = first
+        if last: row["last_name"] = last
+        creators.append(row)
+    tags = []
+    for row in data.get("tags") if isinstance(data.get("tags"), list) else []:
+        if isinstance(row, dict) and isinstance(row.get("tag"), str) and row["tag"].strip():
+            tags.append(row["tag"])
+    return {"fields": fields, "item_type": _cloud_detail_text(data.get("itemType")),
+            "creators": creators, "tags": tags}
+
+
 async def cloud_item_details(data_dir, key: str) -> dict:
     # Select one top-level item and its attachment metadata, never file bytes.
     if not KEY_PATTERN.fullmatch(key):
@@ -1276,10 +1335,7 @@ async def cloud_item_details(data_dir, key: str) -> dict:
                 "available_pdf": _pick_pdf([child]) is not None,
                 "link_mode": str(d.get("linkMode") or "")})
         chosen = _pick_pdf(children)
-        fields = {name: str(data.get(name) or "") for name in (
-            "date", "volume", "issue", "pages", "publisher", "place", "language",
-            "ISBN", "ISSN", "abstractNote", "edition", "dateAdded", "dateModified")}
-        return {"fields": fields, "attachments": attachments,
+        return {**cloud_detail_metadata(data), "attachments": attachments,
                 "preview_key": str(chosen.get("key") or "") if chosen else ""}
 
 

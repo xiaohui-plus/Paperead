@@ -3,12 +3,14 @@ import { disconnectZoteroOAuth, getZoteroOAuthStatus, listPapers, saveZoteroWebC
 import { hasOffline, importLocalPdf, listOffline, readSyncOriginal } from './offlineStore'
 import { base64,fromBase64,textBytes,newId } from './syncV2Protocol'
 import { zoteroMd5 } from './zoteroMd5'
+import { normalizeZoteroDetailMetadata,type CloudZoteroMetadata } from './zoteroDetailMetadata'
+export type {CloudZoteroCreator,CloudZoteroMetadata} from './zoteroDetailMetadata'
 
 export const ZOTERO_CLOUD_CHANGED='paperead:zotero-cloud-changed'
 export const ZOTERO_KEY_PAGE='https://www.zotero.org/settings/keys/new'
 export type ZoteroCloudStatus={configured:boolean;verified:boolean;username:string;userId:string;libraryType:'user'|'group';groupId:string;canWrite:boolean;oauthAvailable:boolean;native:boolean;error?:string}
 export type CloudZoteroItem=ZoteroItem & {attachment_unknown?:boolean;local_id?:string}
-export type CloudZoteroDetails={fields:Record<string,string>;attachments:Array<{key:string;filename:string;content_type:string;available_pdf:boolean;link_mode:string}>;preview_key:string}
+export type CloudZoteroDetails=CloudZoteroMetadata & {attachments:Array<{key:string;filename:string;content_type:string;available_pdf:boolean;link_mode:string}>;preview_key:string}
 export type CloudZoteroCollection={key:string;name:string;parent:string;items:number}
 export type CloudZoteroPage=Omit<ZoteroPage,'items'> & {items:CloudZoteroItem[]}
 export type LocalZoteroPaper={id:string;title:string;authors:string;filename:string;size:number;uploaded?:boolean;partial?:boolean}
@@ -148,9 +150,7 @@ export async function zoteroCloudDetails(item:CloudZoteroItem):Promise<CloudZote
   if(rows.length<50||page.total!=null&&start+rows.length>=page.total)break
  }
  const attachments=children.filter(x=>x.data?.itemType==='attachment').map(x=>({key:rowKey(x),filename:String(x.data.filename||x.data.title||''),content_type:String(x.data.contentType||''),available_pdf:!!pdfAttachment(x),link_mode:String(x.data.linkMode||'')}))
- const fields:Record<string,string>={}
- for(const name of ['date','volume','issue','pages','publisher','place','language','ISBN','ISSN','abstractNote','edition','dateAdded','dateModified'])fields[name]=String(d[name]||'')
- return {fields,attachments,preview_key:attachments.find(x=>x.available_pdf)?.key||''}
+ return {...normalizeZoteroDetailMetadata(d),attachments,preview_key:attachments.find(x=>x.available_pdf)?.key||''}
 }
 function boundedUtf8(value:string,limit:number){
  const encoder=new TextEncoder();let result='',used=0
