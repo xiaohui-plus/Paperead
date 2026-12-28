@@ -16,6 +16,7 @@ Paperead 以 AGPL-3.0 发布。桌面安装包内含以下第三方组件，特�
 | React / React DOM | 前端 | MIT | https://react.dev/ |
 | Vite | 前端构建 | MIT | https://vitejs.dev/ |
 | KaTeX | 公式渲染 | MIT | https://katex.org/ |
+| MathJax 3.2.1 | 服务端 TeX → SVG/PDF 矢量公式渲染 | Apache-2.0 | https://github.com/mathjax/Mathjax-src |
 | Perfect Freehand 1.2.3 | 手写压感笔迹轮廓与平滑 | MIT | https://github.com/steveruizok/perfect-freehand |
 | Material Icon Theme | 文件格式图标 | MIT | https://github.com/material-extensions/vscode-material-icon-theme |
 
