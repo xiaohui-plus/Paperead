@@ -1,7 +1,7 @@
 """Build an exact title -> public PDF URL index from official metadata records.
 
 Input: JSON array of {conference,title,url} rows exported from publisher metadata,
-or ACL Anthology official yearly collection XML.
+ACL Anthology official yearly collection XML, or ECVA official proceedings HTML.
 No network calls, no fuzzy matching, and ambiguous title matches are dropped.
 """
 import argparse
@@ -9,6 +9,8 @@ import json
 import sys
 import re
 import xml.etree.ElementTree as ET
+from html.parser import HTMLParser
+from urllib.parse import urljoin
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -34,6 +36,50 @@ def acl_xml_rows(path):
                 continue
             yield {"conference": "ACL" + year, "title": "".join(title.itertext()),
                    "url": f"https://aclanthology.org/{year}.acl-{vid}.{pid}.pdf"}
+
+
+class ECVAProceedings(HTMLParser):
+    """Link an official ECVA paper title to the explicit main PDF in its entry."""
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.rows = []
+        self.title = []
+        self.year = None
+        self.in_title = False
+
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        if tag == "dt":
+            self.title, self.year = [], None
+            self.in_title = "ptitle" in attrs.get("class", "").split()
+            return
+        if tag != "a":
+            return
+        href = attrs.get("href", "")
+        if self.in_title:
+            match = re.fullmatch(r"papers/eccv_(\d{4})/papers_ECCV/html/[A-Za-z0-9_.-]+\.php", href)
+            if match:
+                self.year = match[1]
+        elif self.year and re.fullmatch(r"papers/eccv_" + self.year +
+                                      r"/papers_ECCV/papers/\d+\.pdf", href):
+            title = " ".join("".join(self.title).split())
+            if title:
+                self.rows.append({"conference": "ECCV" + self.year, "title": title,
+                                  "url": urljoin("https://www.ecva.net/", href)})
+
+    def handle_data(self, data):
+        if self.in_title:
+            self.title.append(data)
+
+    def handle_endtag(self, tag):
+        if tag == "dt":
+            self.in_title = False
+
+
+def ecva_html_rows(path):
+    parser = ECVAProceedings()
+    parser.feed(path.read_text(encoding="utf-8"))
+    return parser.rows
 
 
 def build(rows):
@@ -68,6 +114,9 @@ if __name__ == "__main__":
             parser.error(f"metadata too large: {path}")
         if path.suffix.lower() == ".xml":
             rows.extend(acl_xml_rows(path))
+            continue
+        if path.suffix.lower() == ".html":
+            rows.extend(ecva_html_rows(path))
             continue
         data = json.loads(path.read_text(encoding="utf-8"))
         if not isinstance(data, list):

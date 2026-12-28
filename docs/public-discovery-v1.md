@@ -64,3 +64,6 @@ Native mobile requests /notes/pdf?path=<curated catalog path>. No arbitrary URL,
 
 
 For ACL conference metadata, the builder also accepts the official yearly Anthology collection XML, e.g. the ACL organization's `https://raw.githubusercontent.com/acl-org/acl-anthology/master/data/xml/2025.acl.xml`. It uses only individual records with an explicit PDF field, excludes front matter and uses ACL's documented canonical Anthology IDs. The 2025 XML tested on 2026-12-28 had SHA-256 `681386f0594544596eef25bcc549ee688b16e7a4ee8451d41e85b7b84aa1c777`; the index contained 1966 unambiguous titles.
+
+
+For ECCV, the same builder accepts the official European Computer Vision Association proceedings HTML (download `https://www.ecva.net/papers.php` as HTML). It pairs each listed title with the explicitly linked main PDF, never the supplementary file or DOI destination. The metadata tested on 2026-12-28 had SHA-256 `bd1d0d3897a5f57f767b43c1bfdb874028adb14be06fde09ad299866663c1406`; 2387 unambiguous ECCV2024 titles were found. Combining that HTML with the ACL XML generated a 626658-byte index, SHA-256 `0f259348cf96692ba5b2050dbb9d2a4c15e873383dcdc83c832988eb41c65d2f`.

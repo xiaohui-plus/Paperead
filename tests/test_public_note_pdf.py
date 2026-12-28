@@ -163,3 +163,11 @@ def test_acl_official_xml_parser(tmp_path):
     xml=tmp_path/"acl.xml"
     xml.write_text('<collection id="2025.acl"><volume id="long"><paper id="0"><title>Front Matter</title><pdf/></paper><paper id="1"><title>Test <fixed-case>AI</fixed-case></title><pdf hash="abc"/></paper><paper id="2"><title>No PDF</title></paper></volume></collection>')
     assert list(parser(xml))==[{"conference":"ACL2025","title":"Test AI","url":"https://aclanthology.org/2025.acl-long.1.pdf"}]
+
+def test_ecva_official_html_parser(tmp_path):
+    import runpy
+    from pathlib import Path
+    parser=runpy.run_path(str(Path(__file__).resolve().parents[1]/"scripts/build-public-note-pdf-index.py"))["ecva_html_rows"]
+    html=tmp_path/"ecva.html"
+    html.write_text('<dt class="ptitle"><a href="papers/eccv_2024/papers_ECCV/html/4_ECCV_2024_paper.php">Test <b>AI</b></a></dt><dd>Author</dd><dd><a href="papers/eccv_2024/papers_ECCV/papers/00004.pdf">pdf</a><a href="papers/eccv_2024/papers_ECCV/papers/00004-supp.pdf">supp</a></dd>')
+    assert parser(html)==[{"conference":"ECCV2024","title":"Test AI","url":"https://www.ecva.net/papers/eccv_2024/papers_ECCV/papers/00004.pdf"}]
