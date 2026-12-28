@@ -330,6 +330,77 @@ def test_empty_parse_is_failed_not_ready(monkeypatch, tmp_path) -> None:
     assert manifest["blocks_total"] == 0
 
 
+def _add_scan_paper(main, *, mixed: bool = False, white: bool = False) -> str:
+    import io
+    from PIL import Image, ImageDraw
+
+    doc = pymupdf.open()
+    if mixed:
+        text = doc.new_page(width=300, height=400)
+        text.insert_text((30, 80), "Synthetic study of source text and images.", fontsize=12)
+        text.insert_text((30, 115), "This paragraph should remain eligible for translation.", fontsize=10)
+        doc.new_page(width=300, height=400)  # a real blank interleaf
+    page = doc.new_page(width=300, height=400)
+    bitmap = Image.new("RGB", (300, 400), "white")
+    if not white:
+        ImageDraw.Draw(bitmap).text((30, 100), "Synthetic raster-only page", fill="black")
+        ImageDraw.Draw(bitmap).rectangle((30, 120, 260, 150), fill=(32, 64, 100))
+    stream = io.BytesIO()
+    bitmap.save(stream, format="PNG")
+    page.insert_image(page.rect, stream=stream.getvalue())
+    payload = doc.tobytes()
+    doc.close()
+    return main.store.add("scan.pdf", payload)["id"]
+
+
+def test_real_scan_retains_source_image_but_translation_is_not_ready(monkeypatch, tmp_path) -> None:
+    main = _load_main(monkeypatch, tmp_path)
+    paper_id = _add_scan_paper(main)
+    asyncio.run(main._parse_task(paper_id))
+    row = main.store.get(paper_id)
+    assert row["status"] == "failed" and "未进行 OCR" in row["error"]
+    assert row["translated"] == 0
+    blocks = main.store.read_blocks(paper_id)
+    assert len(blocks) == 1 and blocks[0]["source_page_image"] is True
+    assert blocks[0]["kind"] == "figure" and not blocks[0]["translatable"]
+    assert "无可提取文本" in blocks[0]["caption"]
+    from fastapi.testclient import TestClient
+    client = TestClient(main.app)
+    response = client.get(blocks[0]["image_path"])
+    assert response.status_code == 200 and response.content.startswith(bytes.fromhex("89504e47"))
+    manifest = client.get(f"/api/papers/{paper_id}/translation/manifest").json()
+    assert manifest["eligible_total"] == 0 and manifest["coverage"] == 0
+    assert manifest["blocks_total"] == 1
+    assert client.get(f"/api/papers/{paper_id}/blocks").json()["blocks"] == blocks
+
+
+def test_white_raster_page_is_still_blank(monkeypatch, tmp_path) -> None:
+    main = _load_main(monkeypatch, tmp_path)
+    paper_id = _add_scan_paper(main, white=True)
+    asyncio.run(main._parse_task(paper_id))
+    row = main.store.get(paper_id)
+    assert row["status"] == "failed" and "扫描版" in row["error"]
+    assert main.store.read_blocks(paper_id) == []
+
+
+def test_mixed_scan_preserves_real_text_and_skips_blank_interleaf(monkeypatch, tmp_path) -> None:
+    main = _load_main(monkeypatch, tmp_path)
+    async def no_abstract(*args, **kwargs):
+        return None
+    monkeypatch.setattr(main, "_abstract_task", no_abstract)
+    paper_id = _add_scan_paper(main, mixed=True)
+    asyncio.run(main._parse_task(paper_id))
+    row = main.store.get(paper_id)
+    assert row["status"] == "ready" and not row["error"]
+    blocks = main.store.read_blocks(paper_id)
+    assert any(b["page"] == 1 and "eligible for translation" in b["text"] for b in blocks)
+    assert not any(b["page"] == 2 for b in blocks)
+    scan = next(b for b in blocks if b["page"] == 3)
+    assert scan["source_page_image"] and not scan["translatable"]
+    manifest = build_manifest(blocks, paper_id)
+    assert manifest["eligible_total"] > 0 and scan["id"] not in manifest["eligible_ids"]
+
+
 def test_only_engine_pdf_is_served(monkeypatch, tmp_path) -> None:
     """译文 PDF 只认引擎登记：内部回写器留下的旧文件不得被当成译文。"""
     main = _load_main(monkeypatch, tmp_path)

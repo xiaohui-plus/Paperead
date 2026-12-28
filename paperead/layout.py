@@ -318,6 +318,7 @@ class Block:
     bboxes: list[tuple] = field(default_factory=list)
     # 列角色：body（正文，可译）/ sidebar（页缘信息栏，白名单保留）/ ""（未判定）。
     column_role: str = ""
+    source_page_image: bool = False  # 原页保真图像，无可提取文本；不是译文
 
     def to_dict(self) -> dict:
         data = {
@@ -338,6 +339,8 @@ class Block:
             "column_role": self.column_role,
             "bbox": [round(v, 1) for v in self.bbox],
         }
+        if self.source_page_image:
+            data["source_page_image"] = True
         if self.inline_math:
             data["inline_math"] = self.inline_math
         if len(self.bboxes) > 1:
@@ -7001,6 +7004,18 @@ def _preserve_textless_pages(doc, blocks: list[Block], pages: set[int], out_dir:
     for page_no in sorted(pages):
         page = doc[page_no - 1]
         rect = page.rect
+        # A genuinely empty page is not a scan. Render a bounded grayscale
+        # preview so even content streams containing white paint are rejected,
+        # while image-only or vector-only pages retain their visible source.
+        scale = min(1.0, 1200.0 / max(rect.width, rect.height, 1.0))
+        try:
+            preview = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), colorspace=pymupdf.csGRAY, alpha=False)
+            if not preview.samples or min(preview.samples) == 255:
+                continue
+        except Exception:
+            # Do not discard an unreadable page merely because the probe
+            # failed. The full crop below is the final recovery attempt.
+            pass
         path = _crop(page, rect, out_dir / f"page_{page_no:04d}.png", target_px=1800, dpi_max=200)
         if not path:
             continue  # never remove an existing figure on a failed crop
@@ -7010,7 +7025,7 @@ def _preserve_textless_pages(doc, blocks: list[Block], pages: set[int], out_dir:
         at = next((i for i, b in enumerate(blocks) if b.page > page_no), len(blocks))
         blocks.insert(at, Block("", 0, page_no, "figure", "", tuple(rect),
             image_path=path, caption=f"第 {page_no} 页原始图像（无可提取文本，未进行 OCR）",
-            translatable=False, bboxes=[(page_no, *rect)]))
+            translatable=False, bboxes=[(page_no, *rect)], source_page_image=True))
     for i, block in enumerate(blocks):
         block.order = i
         block.id = f"b{i:04d}"

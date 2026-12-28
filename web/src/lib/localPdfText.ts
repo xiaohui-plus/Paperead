@@ -630,7 +630,7 @@ export async function extractLocalPdfText(url:string):Promise<ExtractedPdfText>{
           artworkIncomplete=true
         }
         const next=paragraphRows(usable.filter(l=>!art.some(a=>contains(a.bbox,l.bbox)&&!captionRe.test(l.text))),n,width,metadata,blocks.length,lexicon)
-        const capture=async(b:Block,bbox:Rect,suffix=''):Promise<string|null>=>{
+        const capture=async(b:Block,bbox:Rect,suffix='',skipBlank=false):Promise<string|null>=>{
           if(assets.length>=600||assetBytes>=75*1024*1024){artworkIncomplete=true;return null}
           try{
             // Render one page at a bounded 2x resolution and crop from actual pixels.
@@ -640,6 +640,18 @@ export async function extractLocalPdfText(url:string):Promise<ExtractedPdfText>{
               canvas.width=Math.ceil(v.width);canvas.height=Math.ceil(v.height)
               const ctx=canvas.getContext('2d');if(!ctx)throw new Error('canvas')
               await page.render({canvas,canvasContext:ctx,viewport:v}).promise
+            }
+            // A pure white canvas is an actual blank page, not a source
+            // scan. Preserve any visible ink (including very faint scans).
+            if(skipBlank){
+              const pixels=canvas.getContext('2d')?.getImageData(0,0,canvas.width,canvas.height).data
+              if(pixels){
+                let visible=false
+                for(let i=0;i<pixels.length;i+=4){
+                  if(pixels[i+3]&&(pixels[i]!==255||pixels[i+1]!==255||pixels[i+2]!==255)){visible=true;break}
+                }
+                if(!visible)return null
+              }
             }
             const pad=suffix?2:5,x=Math.max(0,Math.floor((bbox[0]-pad)*scale)),y=Math.max(0,Math.floor((bbox[1]-pad)*scale))
             const right=Math.min(canvas.width,Math.ceil((bbox[2]+pad)*scale)),bottom=Math.min(canvas.height,Math.ceil((bbox[3]+pad)*scale))
@@ -679,7 +691,7 @@ export async function extractLocalPdfText(url:string):Promise<ExtractedPdfText>{
         }
         for(let i=0;i<art.length;i++){
           const a=art[i],b=buildBlock('local-v'+LOCAL_PDF_INDEX_VERSION+'-p'+n+'-art'+(i+1),n,a.kind,a.text??'',a.bbox,0)
-          const path=await capture(b,b.bbox)
+          const path=await capture(b,b.bbox,'',!usable.length)
           if(path){b.image_path=path;b.caption=a.caption??'';b.table_html=a.tableHtml??'';next.blocks.push(b)}
           else{
             // Keep text within a failed artwork region instead of silently deleting it.
