@@ -3,13 +3,12 @@ import './reader-tabs.css'
 import { LibraryPage } from './components/LibraryPage'
 import { isLocalMarkdown } from './lib/localPdfState'
 import type { NavKey } from './components/Sidebar'
-import { MobileSetupScreen } from './components/MobileSetup'
 import type { ProjectOpenOptions } from './research/SidebarProjects'
 import { researchApi, type ProjectKind, type SendMeta } from './lib/researchApi'
 import { readProjectCache } from './research/researchCache'
 import { prefetchDaily } from './lib/scholar'
 import { listPlugins, startPairingWait } from './lib/plugins'
-import { hasMobileServer, isMobileShell, isNativeMobileShell, loadOfflineMode } from './lib/mobile'
+import { isMobileShell } from './lib/mobile'
 
 const NutstorePage = lazy(() => import('./components/NutstorePage').then(m=>({default:m.NutstorePage})))
 const NotesPage = lazy(() => import('./components/NotesPage').then(m => ({ default: m.NotesPage })))
@@ -285,9 +284,7 @@ export default function App() {
     else goView(key)
   }
 
-  if (isNativeMobileShell() && !hasMobileServer() && !loadOfflineMode()) {
-    return <MobileSetupScreen />
-  }
+  // Native mobile starts in its own library. Connection and pairing are optional settings.
 
   const renderHome = () => {
   if (spike && !isMobileShell()) {

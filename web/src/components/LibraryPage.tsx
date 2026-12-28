@@ -41,7 +41,7 @@ import {
 } from './icons'
 import { LibraryFolders } from './LibraryFolders'
 import { tourBus } from '../tour/tourBus'
-import { isMobileShell, mediaUrl } from '../lib/mobile'
+import { hasMobileServer, isMobileShell, isNativeMobileShell, mediaUrl } from '../lib/mobile'
 import { isDesktopApp } from '../lib/update'
 import {
   deleteOffline,
@@ -211,7 +211,7 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
   const storyInputRef = useRef<HTMLInputElement>(null)
   const mobile = isMobileShell()
   const [offlineItems, setOfflineItems] = useState<OfflineSummary[]>([])
-  const [offlineMode, setOfflineMode] = useState(false)
+  const [offlineMode, setOfflineMode] = useState(() => isNativeMobileShell() && !hasMobileServer())
   const [pdfBusy, setPdfBusy] = useState<Record<string, boolean>>({})
   const [importing, setImporting] = useState(false)
 
@@ -234,7 +234,7 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
       try {setOfflineItems(await listOffline());localReady=true;setFolders(prev=>[...listLocalFolders(),...prev.filter(f=>!isLocalFolder(f.id))]);setLoading(false)}catch{}
     }
     try {
-      if(isMobileShell()&&syncV2Enabled())throw new Error("v2 local-first")
+      if ((isNativeMobileShell() && !hasMobileServer()) || (isMobileShell() && syncV2Enabled())) throw new Error("local-first")
       const rows = await listPapers(isMobileShell()?AbortSignal.timeout(5000):undefined)
       setPapers(rows)
       setDemoMode(false)
@@ -1295,7 +1295,7 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
               {mobile ? <span className="mobile-library-count">{loading?'…':allPapers.length+' 篇'}</span> : (
               <p>{!mobile && mainDropFolderId ? '预览 · 松手移入此文件夹' : !mobile && folderLanding?.folderId===activeFolderId ? (folderLanding.pending?'正在移入…':'✓ 已移入 '+folderLanding.paperIds.length+' 篇文献') : !mobile && selectedFolder ? '文件夹中的文献' : '把每一次阅读，沉淀为知识'} · {loading ? '加载中' : (mobile ? allPapers.length : folderPapers.length) + ' 篇'}</p>
               )}
-              {<button type="button" className="sync-v2-library-indicator" data-warning={autoSyncStatus.issue==='authorization'} title={syncLabel} aria-label={syncLabel} onClick={()=>setDeviceSyncOpen(true)}>{mobile&&<IconRefresh/>}<i data-active={Boolean(autoSyncStatus.route&&autoSyncStatus.onlineDevices&&!autoSyncStatus.paused)}/>{!mobile&&<span>{syncLabel}</span>}</button>}
+              {(!mobile || autoSyncStatus.enabled || autoSyncStatus.issue === 'authorization') && <button type="button" className="sync-v2-library-indicator" data-warning={autoSyncStatus.issue==='authorization'} title={syncLabel} aria-label={syncLabel} onClick={()=>setDeviceSyncOpen(true)}>{mobile&&<IconRefresh/>}<i data-active={Boolean(autoSyncStatus.route&&autoSyncStatus.onlineDevices&&!autoSyncStatus.paused)}/>{!mobile&&<span>{syncLabel}</span>}</button>}
 
             </div>
           </div>

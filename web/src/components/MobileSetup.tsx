@@ -1,13 +1,9 @@
-import { AutoDeviceSyncPanel } from './AutoDeviceSyncPanel'
 import { useState } from 'react'
 import {
   loadMobileServer,
   saveMobileServer,
-  setOfflineMode,
   testMobileServer,
 } from '../lib/mobile'
-import { MobileDeviceSyncPanel } from './DeviceSync'
-import { BrandMark } from './icons'
 
 interface FormProps {
   base: string
@@ -44,79 +40,6 @@ function ServerForm({ base, token, onBase, onToken }: FormProps) {
         />
       </label>
     </>
-  )
-}
-
-/** 安卓端首次启动：同步包导入优先，Wi-Fi 直连作为可选方式。 */
-export function MobileSetupScreen() {
-  return (
-    <div className="mobile-setup">
-      <div className="mobile-setup-card">
-        <div className="mobile-setup-brand">
-          <BrandMark />
-          <span className="brand-name">Paperead</span>
-        </div>
-
-        <div className="mobile-setup-intro">
-          <h1>你的随身文献库</h1>
-          <p>
-            可以直接导入本机 PDF，离线阅读和手写标注。也可以从电脑同步已有文献。
-          </p>
-        </div>
-
-        <AutoDeviceSyncPanel onDone={()=>{setOfflineMode();window.location.reload()}}/>
-        <details className="sync-advanced"><summary>导入同步包</summary><MobileDeviceSyncPanel bare onDone={()=>{setOfflineMode();window.location.reload()}}/></details>
-
-        <button
-          className="btn ghost mobile-setup-skip"
-          type="button"
-          onClick={() => {
-            setOfflineMode()
-            window.location.reload()
-          }}
-        >
-          进入本机文献库
-        </button>
-
-        <details className="mobile-setup-manual">
-          <summary>想用 Wi-Fi 直连？手动填写服务器地址</summary>
-          <ManualConnect />
-        </details>
-      </div>
-    </div>
-  )
-}
-
-/** 手动连接：公网域名或扫码不方便时使用。 */
-function ManualConnect() {
-  const saved = loadMobileServer()
-  const [base, setBase] = useState(saved.base)
-  const [token, setToken] = useState(saved.token)
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState('')
-
-  const submit = async (event: React.FormEvent) => {
-    event.preventDefault()
-    setBusy(true)
-    setError('')
-    try {
-      await testMobileServer(base, token)
-      saveMobileServer(base, token)
-      window.location.reload()
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
-      setBusy(false)
-    }
-  }
-
-  return (
-    <form className="mobile-setup-form" onSubmit={submit}>
-      <ServerForm base={base} token={token} onBase={setBase} onToken={setToken} />
-      {error && <p className="mobile-setup-error">{error}</p>}
-      <button className="btn primary mobile-setup-submit" type="submit" disabled={busy}>
-        {busy ? '正在连接…' : '连接'}
-      </button>
-    </form>
   )
 }
 
