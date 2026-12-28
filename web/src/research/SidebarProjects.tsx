@@ -7,6 +7,7 @@ export interface ProjectOpenOptions {
   rename?: boolean
   sessionId?: string | null
   initialText?: string
+  kind?: ProjectKind
 }
 
 interface Props {
@@ -27,12 +28,18 @@ interface Props {
 type SessionBucket = { items: SessionSummary[]; loading: boolean; error: string | null }
 type RenameTarget = { project: ProjectSummary; session: SessionSummary; draft: string }
 
-const expandedKey = (kind: ProjectKind) => 'paperead:project-tree-expanded:' + kind
+const expandedKey = (_kind: ProjectKind) => 'paperead:project-tree-expanded:unified'
 
 function readExpanded(kind: ProjectKind): string[] | null {
   try {
     const raw = localStorage.getItem(expandedKey(kind))
-    if (raw === null) return null
+    if (raw === null) {
+      const previous = ['research', 'review'].flatMap(key => {
+        const value: unknown = JSON.parse(localStorage.getItem('paperead:project-tree-expanded:' + key) || '[]')
+        return Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : []
+      })
+      return previous.length ? [...new Set(previous)] : null
+    }
     const data: unknown = JSON.parse(raw)
     return Array.isArray(data) ? data.filter((item): item is string => typeof item === 'string') : null
   } catch {

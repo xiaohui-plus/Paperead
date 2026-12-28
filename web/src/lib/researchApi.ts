@@ -304,9 +304,9 @@ export const researchApi = {
     })
   },
 
-  async listProjects(kind: ProjectKind): Promise<ProjectSummary[]> {
+  async listProjects(kind?: ProjectKind): Promise<ProjectSummary[]> {
     const data = await jsonFetch<{ items: ProjectSummary[] }>(
-      `/api/research/projects?kind=${kind}`,
+      kind ? `/api/research/projects?kind=${kind}` : '/api/research/projects',
     )
     return data.items
   },

@@ -11,6 +11,9 @@ import {
 import { tourBus } from '../tour/tourBus'
 import { SidebarProjects, type ProjectOpenOptions } from './SidebarProjects'
 import { CreateProjectDialog } from './CreateProjectDialog'
+import './vendor/dsh-theme/base.css'
+import './vendor/dsh-theme/design-platform.css'
+import './dsh-workspace.css'
 
 interface Props {
   kind: ProjectKind
@@ -100,7 +103,7 @@ export function ResearchShell({
         setError(null)
       }
       try {
-        const rows = await researchApi.listProjects(kind)
+        const rows = await researchApi.listProjects()
         if (request !== requestVersion.current) return
         setProjects(rows)
         setError(null)
@@ -121,7 +124,7 @@ export function ResearchShell({
         if (request === requestVersion.current) setLoading(false)
       }
     },
-    [kind],
+    [],
   )
   loadRef.current = load
 
@@ -198,7 +201,7 @@ export function ResearchShell({
     if (!result.project) return { ok: false, error: result.error }
     setCreateOpen(false)
     treeChanged()
-    onOpenProject(result.project.id)
+    onOpenProject(result.project.id, { kind: result.project.kind })
     return { ok: true }
   }
 
@@ -226,7 +229,7 @@ export function ResearchShell({
       )
       // 首条消息随导航一起带进会话页：只建会话不发消息，用户输入会被丢掉。
       treeChanged()
-      onOpenProject(target, { sessionId: session.id, initialText: text })
+      onOpenProject(target, { sessionId: session.id, initialText: text, kind: projects.find(item => item.id === target)?.kind ?? 'research' })
     } catch (startError) {
       setError(errorText(startError))
     } finally {
@@ -251,14 +254,14 @@ export function ResearchShell({
             error={error}
             creating={creating}
             onCreate={handleCreate}
-            onOpen={(project, options) => onOpenProject(project.id, options)}
+            onOpen={(project, options) => onOpenProject(project.id, { ...options, kind: project.kind })}
             onRetry={() => void load()}
             onMutation={sidebarMutation}
           />
         }
       />
       <main className={'library-main research-main' + (activeProjectId ? ' research-project-main' : ' research-home-main')}
-        tabIndex={activeProjectId ? undefined : 0} aria-label={kind === 'research' ? '研究工作区' : '综述工作区'}>
+        tabIndex={activeProjectId ? undefined : 0} aria-label="科研助手工作区">
         {children(projects, start, async (name, rootPath) => {
           const result = await createProject(name, rootPath)
           return {

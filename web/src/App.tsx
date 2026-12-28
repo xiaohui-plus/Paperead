@@ -28,7 +28,7 @@ const ProjectPage = lazy(()=>import('./research/ProjectPage').then(m=>({default:
  *   /?v=search&q=...        → 文献检索
  *   /?p=demo                → 阅读页
  *   /?view=research         → 研究首页
- *   /?view=review           → 写综述报告首页
+ *   /?view=review           → 旧综述链接，统一解析为科研助手
  *   /?view=notes            → 外部论文笔记（本地导入）
  *   /?view=project&id=...   → 项目页（可带 sid / rename）
  *   /?research=spike        → A0 冒烟页（临时）
@@ -56,7 +56,7 @@ function readRoute(): Route {
     return { view: 'project', projectId, sessionId, rename, projectKind: kind === 'research' || kind === 'review' ? kind : undefined }
   }
   if ((raw === 'research' || raw === 'review') && !mobile) {
-    return { view: raw, projectId: null, sessionId: null, rename: false }
+    return { view: 'research', projectId: null, sessionId: null, rename: false }
   }
   if(raw==='nutstore')return {view:'nutstore',projectId:null,sessionId:null,rename:false}
   if (raw === 'notes') {
@@ -192,7 +192,8 @@ export default function App() {
 
   const goView = (view: Exclude<View, 'project'>) => {
     // 安卓端已裁掉研究与综述，误入时统一回到文献库
-    if (isMobileShell() && (view === 'research' || view === 'review')) view = 'library'
+    if (view === 'review') view = 'research'
+    if (isMobileShell() && view === 'research') view = 'library'
     const url = new URL(window.location.href)
     url.searchParams.delete('p')
     url.searchParams.delete('id')
@@ -294,20 +295,16 @@ export default function App() {
   if (route.view === 'research' || route.view === 'review' ||
       (route.view === 'project' && route.projectId)) {
     const visitingProject = route.view === 'project' && Boolean(route.projectId)
-    const kind: ProjectKind = visitingProject
-      ? knownProjectKind ?? route.projectKind ?? 'research'
-      : route.view === 'review' ? 'review' : 'research'
     const awaitingKind = visitingProject && !knownProjectKind && !route.projectKind && kindLookupError?.id !== route.projectId
     return (
       <Suspense fallback={<div className="research-project-loading" role="status">正在加载工作区…</div>}>
       <ResearchShell
-        key={kind}
-        kind={kind}
-        active={kind}
+        kind="research"
+        active="research"
         activeProjectId={visitingProject ? route.projectId : null}
         activeSessionId={visitingProject ? route.sessionId : null}
         onNav={onNav}
-        onOpenProject={(id, options) => openProject(id, { ...options, kind })}
+        onOpenProject={(id, options) => openProject(id, options)}
       >
         {(projects, start, createProject, openSettings, workspace) => (
           visitingProject && route.projectId ? (
@@ -323,7 +320,7 @@ export default function App() {
                 initialText={initialText}
                 onInitialTextConsumed={() => setInitialText(null)}
                 onInitialRenameConsumed={consumeRename}
-                onBack={(kind: ProjectKind) => goView(kind)}
+                onBack={() => goView('research')}
                 onSelectSession={selectSession}
                 workspaceRevision={workspace.revision}
                 onWorkspaceChanged={workspace.onWorkspaceChanged}
@@ -331,7 +328,7 @@ export default function App() {
             )
           ) : (
             <ResearchHome
-              kind={kind}
+              kind="research"
               projects={projects}
               onStart={start}
               onCreateProject={createProject}

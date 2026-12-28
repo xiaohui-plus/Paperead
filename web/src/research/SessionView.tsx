@@ -465,6 +465,7 @@ export function SessionView({
         hint="历史消息仍保存在本地。可以重试，或切换到其他会话后再回来。"
       >
         <Transcript
+          projectId={session.projectId}
           chat={chat}
           now={now}
           loading={historyLoading}

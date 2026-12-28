@@ -121,7 +121,6 @@ export function Composer({
   placeholder,
   autoFocus = false,
   hint,
-  kind,
   projectId,
   sessionId,
   onUploaded,
@@ -619,9 +618,7 @@ export function Composer({
           value={draft}
           placeholder={
             placeholder ??
-            (kind === 'review'
-              ? '描述综述主题与目标读者，/ 调用指令，@ 引用文件或论文'
-              : '描述你想研究的问题，/ 调用指令，@ 引用文件或论文')
+            '描述研究或综述任务，/ 调用指令，@ 引用文件或论文'
           }
           rows={2}
           onChange={(event) => onChange(event.target.value)}

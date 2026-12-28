@@ -1102,7 +1102,7 @@ export function ProjectPage({
       workspaceName={workspaceLabel || undefined} onPickWorkspace={() => void pickWorkspaceFolder()} onCreated={registerSession}
       onSessionMeta={updateSessionById} onFilesUploaded={appendFiles} onOpenSettings={() => setSettingsOpen(true)}
       onOpenFile={openFileTarget} onOpenSubagent={openSubagent} />
-    if (subagentView) return <SubagentSessionView key={`sub:${subagentView.childSessionId}`} address={subagentView} onBack={() => setSubagentView(null)} onOpenFile={openFileTarget} />
+    if (subagentView) return <SubagentSessionView key={`sub:${subagentView.childSessionId}`} address={subagentView} projectId={projectId} onBack={() => setSubagentView(null)} onOpenFile={openFileTarget} />
     if (selectedSession) return <SubagentPanel key={selectedSession.id} parentSessionId={selectedSession.id}
       embedded open={activePane === 'agents'} onClose={collapsePane} onOpenSubagent={openSubagent} />
     return <WorkspaceEmpty icon={<IconChat />} title="暂无子代理" description="先开始一段研究会话；实际派生出来的子代理会显示在这里。" />

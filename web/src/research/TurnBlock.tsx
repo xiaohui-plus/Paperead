@@ -72,8 +72,10 @@ export function TurnBlock({
   turn,
   now,
   onOpenFile,
+  projectId,
 }: {
   turn: ChatTurn
+  projectId?: string
   now: number
   onOpenFile?: (target: OpenFileTarget) => void
 }) {
@@ -193,7 +195,7 @@ export function TurnBlock({
         </div>
       )}
       {!running && produced.length > 0 && onOpenFile && (
-        <ProducedFiles files={produced} onOpen={onOpenFile} />
+        <ProducedFiles files={produced} onOpen={onOpenFile} projectId={projectId} />
       )}
       {running && empty && <p className="turn-pending">正在准备下一步…</p>}
       {(failed || interrupted) && turn.errorText && (

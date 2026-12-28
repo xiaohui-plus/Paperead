@@ -31,3 +31,7 @@ PyMuPDF 采用 AGPL-3.0 与商业授权双许可。本项目按 AGPL-3.0 开源�
 PDF 引擎。详细条款以各组件官方许可证原文为准。
 
 Perfect Freehand 的 MIT 版权与许可原文随产品分发，见 `web/public/licenses/perfect-freehand.txt`。
+
+### DeepSeek Harness research-workspace theme
+
+Paperead incorporates the MIT-licensed DeepSeek Harness 0.1.0-rc.6 theme CSS in web/src/research/vendor/dsh-theme (scope selectors adapted). The original MIT license is included in that directory. See https://github.com/deepseek-ai/deepseek-harness.

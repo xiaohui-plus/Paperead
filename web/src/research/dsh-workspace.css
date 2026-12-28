@@ -1,0 +1,39 @@
+/* DeepSeek Harness rc.6 native conversation metrics, used with scoped official MIT theme.
+   Original: packages/client/ui-conversation; local adapter only for Paperead project data. */
+.research-shell {
+  font-family: var(--dsw-font-family);
+  --dsh-chat-content-width: 748px;
+  --dsh-composer-card-max-width: calc(var(--dsh-chat-content-width) + 32px);
+  --dsh-composer-side-clearance: 16px;
+}
+.research-shell .research-workspace-main .project-transcript-body {
+  width: min(var(--dsh-chat-content-width), 100%);
+  gap: 24px;
+}
+.research-shell .research-workspace-main > .project-session-view > .rc,
+.research-shell .research-workspace-main .project-empty {
+  width: min(var(--dsh-composer-card-max-width), 100%);
+}
+.research-shell .research-workspace-dock .turn-text { font-size: 16px; line-height: 28px; color: var(--dsw-alias-label-primary); }
+.research-shell .research-workspace-dock .turn-text .md { font-size: inherit; line-height: inherit; }
+.research-shell .research-workspace-dock .chat-bubble { font-size: 15px; line-height: 24px; color: var(--dsw-alias-label-primary); }
+.research-shell .research-workspace-dock .rc textarea, .research-shell .workspace-home-frame .rc textarea { font-size: 15px; line-height: 24px; }
+.research-shell .research-workspace-main .rc-home textarea { min-height: 58px; }
+.research-shell .research-workspace-main .project-empty-title { font-size: 26px; line-height: 32px; font-weight: 500; color: var(--dsw-alias-label-primary); }
+.research-shell .research-workspace-main .project-empty-sub { font-size: 14px; line-height: 22px; color: var(--dsw-alias-label-tertiary); }
+.research-shell .project-empty-chips { margin-top: 14px; gap: 6px; }
+.research-shell .project-empty-chip { font-size: 13px; font-weight: 400; padding: 7px 10px; }
+.research-shell .turn-produced { font-size: 13px; line-height: 22px; gap: 8px; }
+.research-shell .turn-produced-label { font-size: 13px; color: var(--dsw-alias-label-tertiary); }
+.research-shell .turn-produced-item { display: flex; align-items: stretch; min-width: 0; height: 34px; border: 1px solid var(--dsw-alias-border-l1); border-radius: 8px; background: var(--dsw-alias-interactive-bg-hover); }
+.research-shell .turn-produced-chip { border: 0; background: transparent; max-width: none; height: 100%; font-size: 13px; border-radius: 7px 0 0 7px; flex: 1; width: auto; color: var(--dsw-alias-label-secondary); }
+.research-shell .turn-produced-chip:hover { background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-primary); }
+.research-shell .turn-produced-download { width: 34px; flex: none; display: grid; place-items: center; color: var(--dsw-alias-label-secondary); border-radius: 0 7px 7px 0; }
+.research-shell .turn-produced-download:hover { background: var(--dsw-alias-interactive-bg-hover); color: var(--blue); }
+.research-shell .turn-produced-download:focus-visible { outline: 2px solid var(--blue); }
+.research-shell .turn-produced-download svg { width: 16px; height: 16px; }
+.research-shell .turn-produced-more { font-size: 13px; line-height: 20px; }
+@media (max-width: 800px) {
+  .research-shell .research-workspace-dock .turn-text { font-size: 15px; line-height: 26px; }
+  .research-shell .project-empty-chips { justify-content: flex-start; }
+}

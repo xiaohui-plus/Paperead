@@ -52,7 +52,7 @@ export function ResearchHome({
 
   return (
     <div className="workspace-home-frame">
-      <section className="research-workspace-main workspace-home-panel" aria-label={kind === 'review' ? '综述首页' : '研究首页'}>
+      <section className="research-workspace-main workspace-home-panel" aria-label="科研助手首页">
         <WorkspaceWelcome kind={kind} onShortcut={fillDraft}>
           <Composer
             kind={kind}

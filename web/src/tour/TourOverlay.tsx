@@ -165,9 +165,8 @@ export function TourOverlay({
     if (item.prepare === 'open-latest-project' && !isProjectRoute()) {
       const deadline = Date.now() + 6000
       while (Date.now() < deadline) {
-        const research = await researchApi.listProjects('research')
-        const review = await researchApi.listProjects('review')
-        const project = research[0] ?? review[0]
+        const projects = await researchApi.listProjects()
+        const project = projects[0]
         if (project) {
           navigate(`/?view=project&id=${encodeURIComponent(project.id)}`)
           await sleep(520)
@@ -182,7 +181,7 @@ export function TourOverlay({
       const since = startedAtRef.current - 15
       const deadline = Date.now() + 9000
       while (Date.now() < deadline) {
-        const projects = await researchApi.listProjects('review')
+        const projects = await researchApi.listProjects()
         const fresh = projects.find((project) => project.createdAt >= since)
         if (fresh) {
           navigate(`/?view=project&id=${encodeURIComponent(fresh.id)}`)
@@ -191,14 +190,14 @@ export function TourOverlay({
         }
         await sleep(420)
       }
-      const projects = await researchApi.listProjects('review')
+      const projects = await researchApi.listProjects()
       if (!projects[0]) throw new Error('旧大纲还没有生成出项目')
       navigate(`/?view=project&id=${encodeURIComponent(projects[0].id)}`)
       await sleep(520)
     }
 
     if (item.prepare === 'open-latest-review-project' && !isProjectRoute()) {
-      const projects = await researchApi.listProjects('review')
+      const projects = await researchApi.listProjects()
       if (!projects[0]) throw new Error('还没有综述项目')
       navigate(`/?view=project&id=${encodeURIComponent(projects[0].id)}`)
       await sleep(520)

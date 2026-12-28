@@ -186,7 +186,7 @@ export const tourSteps: TourStep[] = [
     body: '先列章节和每节要回答的问题，再逐节找证据，避免一上来就写。',
     action: '点击「列大纲」',
     selector: '[data-tour="review-actions"]',
-    route: '?view=review',
+    route: '?view=research',
     event: ['research:action', 'composer:message-sent'],
     match: (payload) => textOf(payload).includes('大纲'),
     placement: 'bottom',

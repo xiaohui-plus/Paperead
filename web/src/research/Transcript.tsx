@@ -75,6 +75,7 @@ function MessageBubble({ text }: { text: string }) {
 
 interface Props {
   chat: ChatState
+  projectId?: string
   now: number
   /** 历史快照还在加载：不要把空会话文案误显示成“开始这段会话”。 */
   loading?: boolean
@@ -125,6 +126,7 @@ export function Transcript({
   loading = false,
   anchorRequest = 0,
   onOpenFile,
+  projectId,
 }: Props) {
   const scroller = useRef<HTMLDivElement>(null)
   const stick = useRef(true)
@@ -255,7 +257,7 @@ export function Transcript({
                 <MessageBubble text={row.text} />
               </div>
             ) : (
-              <TurnBlock key={row.id} turn={row.turn} now={now} onOpenFile={onOpenFile} />
+              <TurnBlock key={row.id} turn={row.turn} now={now} onOpenFile={onOpenFile} projectId={projectId} />
             ),
           )}
           {chat.notices.map((notice) => (

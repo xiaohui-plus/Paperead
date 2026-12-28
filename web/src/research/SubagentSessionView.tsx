@@ -18,6 +18,7 @@ export interface SubagentAddressView {
 
 interface Props {
   address: SubagentAddressView
+  projectId?: string
   onBack: () => void
   /** 点击正文文件引用 / 产物 chip 时打开右侧预览。 */
   onOpenFile?: (target: OpenFileTarget) => void
@@ -30,7 +31,7 @@ interface Props {
  *
  * 子代理是 agent 内部会话、不落产品库，事件走 /events/live 实时流。
  */
-export function SubagentSessionView({ address, onBack, onOpenFile }: Props) {
+export function SubagentSessionView({ address, onBack, onOpenFile, projectId }: Props) {
   const [chat, setChat] = useState<ChatState>(EMPTY_CHAT)
   const [state, setState] = useState<StreamState>('connecting')
   const [error, setError] = useState<string | null>(null)
@@ -126,6 +127,7 @@ export function SubagentSessionView({ address, onBack, onOpenFile }: Props) {
         hint="这是子代理的完整执行记录，可返回父会话后重试。"
       >
         <Transcript
+          projectId={projectId}
           chat={chat}
           now={now}
           loading={chat.turns.length === 0 && state !== 'offline'}

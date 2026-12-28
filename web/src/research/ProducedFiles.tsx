@@ -1,6 +1,7 @@
 import { useId, useState } from 'react'
 import { FileTypeIcon } from '../components/fileTypeIcons'
-import { IconChevronDown } from '../components/icons'
+import { IconChevronDown, IconDownload } from '../components/icons'
+import { researchApi } from '../lib/researchApi'
 import type { OpenFileTarget } from '../lib/researchTypes'
 import { basename } from './turnDeliverables'
 
@@ -9,6 +10,7 @@ const SHOWN_LIMIT = 3
 
 interface Props {
   files: OpenFileTarget[]
+  projectId?: string
   onOpen: (target: OpenFileTarget) => void
 }
 
@@ -21,7 +23,7 @@ function filenameParts(path: string): { stem: string; extension: string } {
     : { stem: name, extension: '' }
 }
 
-export function ProducedFiles({ files, onOpen }: Props) {
+export function ProducedFiles({ files, onOpen, projectId }: Props) {
   const [expanded, setExpanded] = useState(false)
   const listId = useId()
   if (files.length === 0) return null
@@ -39,9 +41,8 @@ export function ProducedFiles({ files, onOpen }: Props) {
           {shown.map((file) => {
             const { stem, extension } = filenameParts(file.path)
             return (
-              <button
-                key={file.kind === 'artifact' ? `artifact:${file.artifactId}` : `file:${file.path}`}
-                type="button"
+              <div className="turn-produced-item" key={file.kind === 'artifact' ? `artifact:${file.artifactId}` : `file:${file.path}`}>
+              <button type="button"
                 className="turn-produced-chip"
                 title={file.path}
                 aria-label={`打开产物 ${basename(file.path)}`}
@@ -53,6 +54,11 @@ export function ProducedFiles({ files, onOpen }: Props) {
                   {extension && <span className="turn-produced-extension">{extension}</span>}
                 </span>
               </button>
+              {projectId && <a className="turn-produced-download" href={file.kind === 'artifact'
+                ? researchApi.artifactContentUrl(projectId, file.artifactId)
+                : researchApi.projectExplorerFileUrl(projectId, file.path.replace(/\\/g, '/'))}
+                download={basename(file.path)} aria-label={`下载产物 ${basename(file.path)}`} title="下载"><IconDownload /></a>}
+              </div>
             )
           })}
         </div>

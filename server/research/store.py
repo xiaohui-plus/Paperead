@@ -152,9 +152,9 @@ class ResearchStore:
                 WHERE (? IS NULL OR p.kind = ?)
                   AND (? = 1 OR p.archived = 0)
                 ORDER BY p.updated_at DESC, p.created_at DESC
-                LIMIT 100
+                LIMIT ?
                 """,
-                (kind, kind, 1 if include_archived else 0),
+                (kind, kind, 1 if include_archived else 0, 200 if kind is None else 100),
             ).fetchall()
         return [dict(row) for row in rows]
 
