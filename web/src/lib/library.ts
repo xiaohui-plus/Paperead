@@ -729,6 +729,7 @@ export interface ZoteroWebStatus {
   user_id: string
   username: string
   auth: 'oauth' | '' | string
+  can_write?: boolean
   library_type: 'user' | 'group'
   group_id: string
   last_sync: number

@@ -285,12 +285,15 @@ async def finish(data_dir: Path | str, token: str, verifier: str) -> dict[str, A
         "user_id": user_id,
         "library_type": "user",
         "auth": "oauth",
+        "can_write": False,
+        "username": "",
     }
     username = ""
     try:
         async with zotero_web.ZoteroWebClient(config) as client:
             info = await client.verify()
         username = str(info.get("username") or "")
+        config["can_write"] = zotero_web.can_write_personal(info)
     except Exception:  # noqa: BLE001 - 验证失败不影响已到手的 Key
         username = ""
     if username:
@@ -312,6 +315,7 @@ def disconnect(data_dir: Path | str) -> None:
             "user_id": "",
             "username": "",
             "auth": "",
+            "can_write": False,
             "group_id": "",
         },
     )

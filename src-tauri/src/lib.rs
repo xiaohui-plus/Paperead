@@ -11,6 +11,8 @@ mod llm_stream;
 mod sync_background;
 #[cfg(mobile)]
 mod nutstore;
+#[cfg(mobile)]
+mod zotero_cloud;
 
 /// 桌面端：启动本机 sidecar、研究 agent 与更新器。
 /// 安卓端：内置前端 + 用户配置的远程后端，不需要 sidecar。
@@ -37,7 +39,8 @@ pub fn run() {
                 apk_updater::check_apk_update,
                 apk_updater::install_apk_update,
                 sync_background::native_sync_background,
-                nutstore::nutstore_request
+                nutstore::nutstore_request,
+                zotero_cloud::zotero_cloud_request
             ])
             .run(tauri::generate_context!())
             .expect("failed to run Paperead mobile");

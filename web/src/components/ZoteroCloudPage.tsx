@@ -1,0 +1,110 @@
+import {lazy,Suspense,useEffect,useMemo,useRef,useState} from 'react'
+import {ArrowLeft,Check,ChevronRight,CloudDownload,CloudUpload,FileText,Folder,Grid2X2,List,RefreshCw,Search,CheckSquare,X,LogOut} from 'lucide-react'
+import {Sidebar,type NavKey} from './Sidebar'
+import {ZoteroConnectionPanel,useZoteroCloud} from './ZoteroConnectionPanel'
+import {zoteroCloudCollections,zoteroCloudItems,zoteroCloudPreview,zoteroCloudDownload,zoteroCloudUpload,zoteroLocalPapers,refreshZoteroCloud,disconnectZoteroCloud,type CloudZoteroCollection,type CloudZoteroItem,type LocalZoteroPaper} from '../lib/zoteroCloud'
+import zoteroLogo from '../assets/zotero.png'
+import './zotero-cloud.css'
+const PdfViewer=lazy(()=>import('../research/preview/PdfViewer').then(m=>({default:m.PdfViewer})))
+const SettingsDialog=lazy(()=>import('./SettingsDialog').then(m=>({default:m.SettingsDialog})))
+type Props={onNav:(key:NavKey)=>void;onOpenPaper:(id:string)=>void}
+type Preview={item:CloudZoteroItem;file?:{blob:Blob;filename:string};localId?:string;error?:string;saving?:boolean}
+const readable=(item:CloudZoteroItem)=>!!item.pdf||!!item.attachment_unknown||!!item.local_id
+const err=(e:unknown)=>typeof e==='string'?e:e instanceof Error?e.message:'Zotero 操作失败'
+const sizeText=(size:number)=>size>=1048576?(size/1048576).toFixed(1)+' MB':Math.max(1,Math.round(size/1024))+' KB'
+export function ZoteroCloudPage({onNav,onOpenPaper}:Props){
+ const status=useZoteroCloud()
+ const [collections,setCollections]=useState<CloudZoteroCollection[]>([]),[folder,setFolder]=useState('')
+ const [items,setItems]=useState<CloudZoteroItem[]>([]),[total,setTotal]=useState(0),[next,setNext]=useState(0),[hasMore,setHasMore]=useState(false)
+ const [query,setQuery]=useState(''),[debounced,setDebounced]=useState(''),[view,setView]=useState<'list'|'grid'>(()=>localStorage.getItem('paperead.zotero.view')==='grid'?'grid':'list')
+ const [loading,setLoading]=useState(false),[moreLoading,setMoreLoading]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState(''),[refresh,setRefresh]=useState(0)
+ const [selecting,setSelecting]=useState(false),[selected,setSelected]=useState<Set<string>>(new Set()),[saved,setSaved]=useState<Record<string,string>>({})
+ const [preview,setPreview]=useState<Preview|null>(null),[url,setUrl]=useState(''),[settings,setSettings]=useState(false)
+ const [uploadOpen,setUploadOpen]=useState(false),[locals,setLocals]=useState<LocalZoteroPaper[]>([]),[uploadQuery,setUploadQuery]=useState(''),[uploads,setUploads]=useState<Set<string>>(new Set()),[batch,setBatch]=useState('')
+ const alive=useRef(true),loadToken=useRef(0),previewToken=useRef(0),operation=useRef(false)
+ const scope=status.userId+':'+status.libraryType+':'+status.groupId
+ useEffect(()=>{alive.current=true;return()=>{alive.current=false;previewToken.current++;loadToken.current++}},[])
+ useEffect(()=>{const t=window.setTimeout(()=>setDebounced(query.trim()),250);return()=>window.clearTimeout(t)},[query])
+ useEffect(()=>{setFolder('');setItems([]);setCollections([]);setSaved({});setSelected(new Set());setPreview(null);setUploadOpen(false);previewToken.current++;setQuery('')},[scope,status.configured])
+ useEffect(()=>{if(!status.verified)return;let live=true;void zoteroCloudCollections().then(v=>{if(live)setCollections(v)}).catch(e=>{if(live)setError(err(e))});return()=>{live=false}},[scope,status.verified,refresh])
+ const load=async(append=false)=>{
+  if(!status.verified)return
+  const token=++loadToken.current
+  if(append)setMoreLoading(true);else{setLoading(true);setSelected(new Set());setError('')}
+  try{
+   const page=await zoteroCloudItems({collection:folder,q:debounced,start:append?next:0,refresh:!append&&refresh>0})
+   if(!alive.current||token!==loadToken.current)return
+   setItems(old=>append?[...old,...page.items.filter(x=>!old.some(v=>v.key===x.key))]:page.items);setTotal(page.total);setNext(page.start+page.limit);setHasMore(page.has_more)
+  }catch(e){if(alive.current&&token===loadToken.current){setError(err(e));if(!append)setItems([])}}
+  finally{if(alive.current&&token===loadToken.current){setLoading(false);setMoreLoading(false)}}
+ }
+ useEffect(()=>{void load();return()=>{loadToken.current++}},[scope,status.verified,folder,debounced,refresh])
+ useEffect(()=>{if(!preview?.file)return;const next=URL.createObjectURL(preview.file.blob);setUrl(next);return()=>{URL.revokeObjectURL(next);setUrl('')}},[preview?.file])
+ useEffect(()=>{if(!notice)return;const t=setTimeout(()=>setNotice(''),4000);return()=>clearTimeout(t)},[notice])
+ const children=collections.filter(c=>c.parent===folder)
+ const folderPath=useMemo(()=>{let key=folder;const result:CloudZoteroCollection[]=[];const seen=new Set<string>();while(key&&!seen.has(key)){seen.add(key);const c=collections.find(v=>v.key===key);if(!c)break;result.unshift(c);key=c.parent}return result},[collections,folder])
+ const goto=(key:string)=>{setFolder(key);setQuery('');setSelected(new Set());setSelecting(false);setItems([])}
+ const toggle=(old:Set<string>,key:string)=>{const n=new Set(old);if(n.has(key))n.delete(key);else n.add(key);return n}
+ const localId=(i:CloudZoteroItem)=>saved[i.key]||i.local_id
+ const openPreview=async(i:CloudZoteroItem)=>{
+  if(localId(i)){onOpenPaper(localId(i)!);return}
+  const token=++previewToken.current
+  setPreview({item:i})
+  try{const file=await zoteroCloudPreview(i);if(alive.current&&previewToken.current===token)setPreview({item:i,file})}
+  catch(e){if(alive.current&&previewToken.current===token)setPreview({item:i,error:err(e)})}
+ }
+ const closePreview=()=>{previewToken.current++;setPreview(null)}
+ const download=async(chosen:CloudZoteroItem[])=>{
+  if(operation.current||!chosen.length)return
+  operation.current=true;setError('');let successes=0;const errors:string[]=[]
+  try{for(let k=0;k<chosen.length;k++){if(!alive.current)break;const i=chosen[k];setBatch('下载 '+(k+1)+'/'+chosen.length)
+    try{const id=await zoteroCloudDownload(i);setSaved(old=>({...old,[i.key]:id}));successes++}catch(e){errors.push(i.title+'：'+err(e))}}
+   setNotice('已下载 '+successes+' 篇');if(errors.length)setError(errors.slice(0,3).join('；'));setSelected(new Set());setSelecting(false)
+  }finally{operation.current=false;setBatch('')}
+ }
+ const savePreview=async()=>{if(!preview?.file||operation.current)return;const p=preview,token=previewToken.current;operation.current=true;setPreview({...p,saving:true})
+  try{const id=await zoteroCloudDownload(p.item,p.file);setSaved(old=>({...old,[p.item.key]:id}));if(token===previewToken.current)setPreview({...p,localId:id,saving:false})}
+  catch(e){if(token===previewToken.current)setPreview({...p,error:err(e),saving:false})}finally{operation.current=false}}
+ const openUpload=async()=>{setUploads(new Set());setUploadQuery('');setUploadOpen(true);try{setLocals(await zoteroLocalPapers())}catch(e){setError(err(e))}}
+ const upload=async()=>{
+  if(operation.current||!uploads.size||!status.canWrite)return;operation.current=true;setError('');const chosen=locals.filter(p=>uploads.has(p.id)&&!p.uploaded),errors:string[]=[];let successes=0
+  try{for(let k=0;k<chosen.length;k++){if(!alive.current)break;const p=chosen[k];setBatch('上传 '+(k+1)+'/'+chosen.length);try{await zoteroCloudUpload(p,folder);successes++}catch(e){errors.push(p.title+'：'+err(e))}}
+   setNotice('已上传 '+successes+' 篇'+(errors.length?'；失败 '+errors.length+' 篇：'+errors[0]:''));setUploadOpen(false);setUploads(new Set());setRefresh(v=>v+1)
+  }finally{operation.current=false;setBatch('')}
+ }
+ const selectedItems=items.filter(i=>selected.has(i.key)&&readable(i)&&!localId(i)&&!i.imported)
+ const localRows=locals.filter(p=>!p.uploaded&&p.title.toLowerCase().includes(uploadQuery.trim().toLowerCase()))
+ return <div className="library workspace-glass workspace-zotero"><Sidebar active="zotero" onNav={key=>{setSettings(false);if(key!=='zotero')onNav(key)}} onSettings={()=>setSettings(true)} settingsOpen={settings}/>
+ <main className="library-main zotero-cloud-main">
+  <header className="library-head zotero-cloud-head"><div className="zotero-cloud-brand"><img src={zoteroLogo} alt="Zotero"/><div><h1>Zotero</h1><p>{status.configured?(status.verified?'已连接 · ':'待验证 · ')+(status.username||status.userId):'云文献库'}</p></div></div>
+   {status.configured&&<div className="zotero-cloud-actions"><button type="button" className="zotero-icon" title="刷新" aria-label="刷新 Zotero" disabled={!!batch||!!preview?.saving} onClick={()=>{void refreshZoteroCloud();setRefresh(v=>v+1)}}><RefreshCw size={17}/></button><button type="button" className="zotero-icon" title="断开连接" aria-label="断开 Zotero" disabled={!!batch||!!preview?.saving} onClick={()=>{if(window.confirm('解除本机 Zotero 连接？已下载和云端文献将保留。'))void disconnectZoteroCloud().catch(e=>setError(err(e)))}}><LogOut size={17}/></button>
+    {status.verified&&<button type="button" className="btn primary" disabled={!status.canWrite||!!batch} title={status.canWrite?'选择本机 PDF 上传':'当前账户仅可读取，需个人库写入权限'} onClick={()=>void openUpload()}><CloudUpload size={16}/>上传</button>}</div>}
+  </header>
+  {!status.verified?<ZoteroConnectionPanel/>:<>
+   <div className="zotero-cloud-crumb"><button onClick={()=>goto('')}>{status.libraryType==='group'?'群组文献库':'我的文献库'}</button>{folderPath.map(c=><span key={c.key}><ChevronRight size={13}/><button onClick={()=>goto(c.key)}>{c.name}</button></span>)}</div>
+   <div className="zotero-cloud-toolbar"><label className="zotero-search"><Search size={17}/><input aria-label="检索 Zotero" placeholder="搜索文献" value={query} onChange={e=>setQuery(e.target.value)}/></label>
+    <div className="zotero-view-toggle" role="group" aria-label="视图"><button data-active={view==='list'} aria-label="列表" onClick={()=>{setView('list');localStorage.setItem('paperead.zotero.view','list')}}><List size={17}/></button><button data-active={view==='grid'} aria-label="网格" onClick={()=>{setView('grid');localStorage.setItem('paperead.zotero.view','grid')}}><Grid2X2 size={16}/></button></div>
+    <button className="zotero-icon" data-active={selecting} onClick={()=>{setSelecting(v=>!v);setSelected(new Set())}}><CheckSquare size={17}/>{selecting?'取消':'选择'}</button>
+   </div>
+   {!debounced&&children.length>0&&<div className="zotero-folder-grid">{children.map(c=><button key={c.key} className="zotero-folder" onClick={()=>goto(c.key)}><Folder size={27}/><span><b>{c.name}</b><small>{c.items} 项</small></span></button>)}</div>}
+   {!!batch&&<div className="zotero-batch" role="status">{batch}</div>}
+   {selecting&&<div className="zotero-selection"><span>已选 {selectedItems.length} 篇</span><button className="btn primary" disabled={!selectedItems.length||!!batch} onClick={()=>void download(selectedItems)}><CloudDownload size={16}/>下载所选</button></div>}
+   {error&&<div className="zotero-error" role="alert">{error}<button onClick={()=>setError('')} aria-label="关闭错误"><X size={15}/></button></div>}
+   {loading?<div className="zotero-empty">正在读取 Zotero 文献…</div>:<><div className="zotero-result-heading">{total} 篇文献</div><div className={'zotero-paper-list '+view}>
+    {items.map(i=><article key={i.key} className="zotero-paper" data-selected={selected.has(i.key)}>
+      {selecting&&<input type="checkbox" aria-label={'选择 '+i.title} checked={selected.has(i.key)} disabled={!readable(i)||i.imported||!!localId(i)} onChange={()=>setSelected(v=>toggle(v,i.key))}/>}
+      <button className="zotero-paper-open" onClick={()=>selecting&&readable(i)&&!i.imported&&!localId(i)?setSelected(v=>toggle(v,i.key)):void openPreview(i)} title={i.title}><div className="zotero-paper-icon"><FileText size={25}/><small>{i.pdf||i.attachment_unknown?'PDF':'条目'}</small></div><div className="zotero-paper-info"><b>{i.title}</b><small>{[i.authors,i.year,i.publication].filter(Boolean).join(' · ')||'Zotero 文献'}</small><small>{localId(i)||i.imported?'已保存到文献库':i.pdf?'PDF 可下载':i.attachment_unknown?'打开检查附件':'无云端 PDF'}</small></div></button>
+      <button className="zotero-icon zotero-download" aria-label={(localId(i)?'打开 ':'下载 ')+i.title} disabled={!!batch||(!localId(i)&&(!readable(i)||i.imported))} onClick={()=>localId(i)?onOpenPaper(localId(i)!):void download([i])}>{localId(i)||i.imported?<Check size={17}/>:<CloudDownload size={18}/>}</button>
+    </article>)}
+   </div>{!items.length&&<div className="zotero-empty"><img src={zoteroLogo} alt=""/><p>{debounced?'没有匹配的文献':'当前目录暂无文献'}</p></div>}{hasMore&&<button className="btn ghost zotero-more" disabled={moreLoading} onClick={()=>void load(true)}>{moreLoading?'加载中…':'加载更多'}</button>}</>}
+  </>}
+ </main>
+ {notice&&<div className="zotero-toast" role="status">{notice}</div>}
+ {preview&&<div className="zotero-overlay" role="dialog" aria-modal="true" aria-label="Zotero PDF 预览"><section className="zotero-preview"><header><button className="zotero-icon" aria-label="关闭预览" onClick={closePreview}><ArrowLeft size={20}/></button><div><b>{preview.item.title}</b><small>云端预览 · {preview.localId?'已下载':'未导入本机'}</small></div><button className="btn primary" disabled={preview.saving||(!preview.file&&!preview.localId)} onClick={()=>preview.localId?onOpenPaper(preview.localId):void savePreview()}>{preview.localId?<Check size={16}/>:<CloudDownload size={16}/>}<span>{preview.localId?'打开本机':preview.saving?'下载中…':'保存到文献库'}</span></button></header>
+ <div className="zotero-preview-body">{preview.file&&url?<Suspense fallback={<div className="zotero-empty">渲染 PDF…</div>}><PdfViewer key={url} url={url} title={preview.item.title}/></Suspense>:preview.error?<div className="zotero-empty">{preview.error}</div>:<div className="zotero-empty">正在读取云端 PDF…</div>}</div>{preview.file&&preview.error&&<div className="zotero-error">{preview.error}</div>}</section></div>}
+ {uploadOpen&&<div className="zotero-overlay" onMouseDown={()=>{if(!operation.current)setUploadOpen(false)}}><section className="zotero-upload-picker" role="dialog" aria-modal="true" aria-label="选择上传的本机文献" onMouseDown={e=>e.stopPropagation()}><header><h3>上传本机 PDF 至 {folderPath.at(-1)?.name||'我的文献库'}</h3><button className="zotero-icon" aria-label="关闭上传" disabled={!!batch} onClick={()=>setUploadOpen(false)}><X size={20}/></button></header>
+  <label className="zotero-search"><Search size={16}/><input placeholder="搜索本机 PDF" value={uploadQuery} onChange={e=>setUploadQuery(e.target.value)}/></label><div className="zotero-upload-list">{localRows.map(p=><label key={p.id}><input type="checkbox" checked={uploads.has(p.id)} onChange={()=>setUploads(v=>toggle(v,p.id))} aria-label={'选择上传 '+p.title}/><FileText size={19}/><span><b>{p.title}</b><small>{sizeText(p.size)}{p.partial?' · 待继续上传':''}</small></span></label>)}{!localRows.length&&<div className="zotero-empty">没有可上传的新 PDF</div>}</div>
+  <footer><span>{status.native?'仅上传选中 PDF（每份最多 25 MiB）':'仅上传明确选择的 PDF'}</span><button className="btn primary" disabled={!uploads.size||!!batch} onClick={()=>void upload()}>上传 {uploads.size} 篇</button></footer></section></div>}
+ {settings&&<Suspense fallback={<div/>}><SettingsDialog open={settings} onClose={()=>setSettings(false)} initialConnection/></Suspense>}
+ </div>
+}

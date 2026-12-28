@@ -738,7 +738,8 @@ class ZoteroWebIn(BaseModel):
 
 
 class ZoteroPushIn(BaseModel):
-    paper_ids: list[str] = Field(default_factory=list)
+    paper_ids: list[str] = Field(default_factory=list, max_length=100)
+    collection: str = Field(default='',max_length=8)
 
 
 class PaperFolderIn(BaseModel):
@@ -1263,6 +1264,9 @@ async def put_zotero_web(req: ZoteroWebIn) -> dict:
             status_code=400,
             detail="无法从 API Key 读取用户 ID，请手动填写用户 ID",
         )
+    config['username'] = str(info.get('username') or '')
+    config['auth'] = 'api-key'
+    config['can_write'] = zotero_web.can_write_personal(info)
     zotero_web.save_config(DATA_DIR, config)
     zotero_web.reset_remote_cache()
     return {**zotero_web.public_config(DATA_DIR), "username": info.get("username")}
@@ -1308,12 +1312,7 @@ async def push_zotero_web(body: ZoteroPushIn) -> dict:
         raise HTTPException(status_code=409, detail="同步正在进行，请稍后再试")
     _zotero_syncing = True
     try:
-        return await zotero_web.sync_library(
-            DATA_DIR,
-            store,
-            _schedule_parse,
-            paper_ids=body.paper_ids,
-        )
+        return await zotero_web.push_selected(DATA_DIR, store, body.paper_ids, body.collection)
     except zotero_web.ZoteroWebError as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
     finally:
@@ -1395,20 +1394,61 @@ class ZoteroPullReq(BaseModel):
     all: bool = False
 
 
+@app.get("/api/zotero/web/collections")
+async def zotero_web_collections() -> dict:
+    try:
+        return await zotero_web.list_remote_collections(DATA_DIR)
+    except zotero_web.ZoteroWebError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+
+
 @app.get("/api/zotero/web/items")
 async def zotero_web_items(
     q: str = Query("", max_length=200),
     limit: int = Query(100, ge=1, le=100),
     start: int = Query(0, ge=0),
     refresh: bool = Query(False),
+    collection: str = Query("",max_length=8),
 ) -> dict:
     """登录后分页列出 Zotero 云端条目，不要求论文已下载到本机。"""
     try:
         return await zotero_web.list_remote_items(
-            DATA_DIR, store, q=q, limit=limit, start=start, refresh=refresh
+            DATA_DIR, store, q=q, limit=limit, start=start, refresh=refresh, collection=collection
         )
     except zotero_web.ZoteroWebError as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
+
+
+@app.get("/api/zotero/web/browse")
+async def zotero_cloud_browse(q: str = Query("",max_length=200), collection: str = Query("",max_length=8),
+                               limit: int = Query(50,ge=1,le=100), start: int = Query(0,ge=0,le=100000)) -> dict:
+    try:
+        return await zotero_web.browse_cloud_page(DATA_DIR,store,q=q,collection=collection,start=start,limit=limit)
+    except zotero_web.ZoteroWebError as error:
+        raise HTTPException(400,str(error)) from error
+
+
+@app.get("/api/zotero/web/cloud-pdf")
+async def zotero_cloud_pdf(key: str = Query(...,max_length=8)) -> Response:
+    try:
+        blob,_filename=await zotero_web.preview_selected_pdf(DATA_DIR,key)
+        return Response(blob,media_type="application/pdf",headers={"Content-Disposition":"inline","Cache-Control":"no-store"})
+    except zotero_web.ZoteroWebError as error:
+        raise HTTPException(404,str(error)) from error
+
+
+@app.post("/api/zotero/web/download-selected")
+async def zotero_cloud_download_selected(body: ZoteroPullReq) -> dict:
+    global _zotero_syncing
+    if _zotero_syncing: raise HTTPException(409,"Zotero 操作正在进行")
+    if body.all or not body.keys: raise HTTPException(400,"请选择要下载的文献")
+    _zotero_syncing=True
+    try:
+        return await zotero_web.download_selected(DATA_DIR,store,_schedule_parse,body.keys)
+    except zotero_web.ZoteroWebError as error:
+        raise HTTPException(400,str(error)) from error
+    finally:
+        _zotero_syncing=False
 
 
 @app.post("/api/zotero/web/pull")

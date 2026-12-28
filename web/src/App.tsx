@@ -10,6 +10,7 @@ import { prefetchDaily } from './lib/scholar'
 import { listPlugins, startPairingWait } from './lib/plugins'
 import { isMobileShell } from './lib/mobile'
 
+const ZoteroCloudPage = lazy(() => import('./components/ZoteroCloudPage').then(m=>({default:m.ZoteroCloudPage})))
 const NutstorePage = lazy(() => import('./components/NutstorePage').then(m=>({default:m.NutstorePage})))
 const NotesPage = lazy(() => import('./components/NotesPage').then(m => ({ default: m.NotesPage })))
 const ReaderView = lazy(() => import('./components/ReaderView').then(m => ({ default: m.ReaderView })))
@@ -33,7 +34,7 @@ const ProjectPage = lazy(()=>import('./research/ProjectPage').then(m=>({default:
  *   /?research=spike        → A0 冒烟页（临时）
  * 阅读页优先于所有视图。
  */
-type View = 'library' | 'notes' | 'search' | 'research' | 'review' | 'project' | 'nutstore'
+type View = 'library' | 'notes' | 'search' | 'research' | 'review' | 'project' | 'nutstore' | 'zotero'
 
 interface Route {
   view: View
@@ -57,6 +58,7 @@ function readRoute(): Route {
   if ((raw === 'research' || raw === 'review') && !mobile) {
     return { view: 'research', projectId: null, sessionId: null, rename: false }
   }
+  if(raw==='zotero')return {view:'zotero',projectId:null,sessionId:null,rename:false}
   if(raw==='nutstore')return {view:'nutstore',projectId:null,sessionId:null,rename:false}
   if (raw === 'notes') {
     return { view: 'notes', projectId: null, sessionId: null, rename: false }
@@ -341,6 +343,7 @@ export default function App() {
     )
   }
 
+  if(route.view==='zotero')return <Suspense fallback={pageLoading}><ZoteroCloudPage onNav={onNav} onOpenPaper={id=>navigatePaper(id)}/></Suspense>
   if(route.view==='nutstore')return <Suspense fallback={pageLoading}><NutstorePage onNav={onNav} onOpenPaper={id=>navigatePaper(id)}/></Suspense>
   if (route.view === 'notes') {
     return (

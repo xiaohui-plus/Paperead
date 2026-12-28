@@ -20,11 +20,39 @@ import re
 import time
 from pathlib import Path
 from typing import Any, Callable
+from urllib.parse import urlsplit
 
 import httpx
 
 CONFIG_NAME = "zotero-web.json"
 DEFAULT_BASE = "https://api.zotero.org"
+CLOUD_PDF_LIMIT = 64 * 1024 * 1024
+KEY_PATTERN = re.compile(r"^[A-Z0-9]{8}$")
+
+
+def storage_url(value: str) -> bool:
+    """Only Zotero's known TLS storage bucket; no API credential to signed storage."""
+    try:
+        u = urlsplit(value)
+        if u.scheme != "https" or u.username or u.password or u.port not in (None, 443) or u.fragment:
+            return False
+        host = (u.hostname or "").lower()
+        return (host in {"zoterofilestorage.s3.amazonaws.com", "zoterofilestorage.s3.us-east-1.amazonaws.com"}
+                or (host in {"s3.amazonaws.com", "s3.us-east-1.amazonaws.com"} and
+                    u.path.startswith("/zoterofilestorage/")))
+    except ValueError:
+        return False
+
+
+def can_write_personal(info: dict[str, Any]) -> bool:
+    access = info.get("access")
+    return isinstance(access, dict) and isinstance(access.get("user"), dict) and access["user"].get("write") is True
+
+
+def _checked_pdf(data: bytes) -> bytes:
+    if not data or len(data)>CLOUD_PDF_LIMIT or b"%PDF-" not in data[:1024] or b"%%EOF" not in data[-4096:]:
+        raise ZoteroWebError("PDF 文件无效或超过 64 MiB")
+    return data
 
 REGULAR_TYPES = {
     "artwork",
@@ -116,6 +144,7 @@ def public_config(data_dir) -> dict[str, Any]:
         "user_id": config.get("user_id") or "",
         "username": config.get("username") or "",
         "auth": config.get("auth") or "",
+        "can_write": bool(config.get("can_write")) and config.get("library_type") != "group",
         "library_type": config.get("library_type") or "user",
         "group_id": config.get("group_id") or "",
         "last_sync": config.get("last_sync") or 0,
@@ -233,7 +262,7 @@ def _write_results(payload: Any) -> list[tuple[str, int]]:
 def _pick_pdf(children: list[dict[str, Any]]) -> dict[str, Any] | None:
     for child in children:
         data = child.get("data") or {}
-        if data.get("itemType") != "attachment":
+        if data.get("itemType") != "attachment" or data.get("linkMode") in {"linked_url","linked_file"}:
             continue
         content_type = str(data.get("contentType") or "").lower()
         filename = str(data.get("filename") or data.get("path") or "")
@@ -252,11 +281,20 @@ class ZoteroWebClient:
         self.config = config
         base = os.environ.get("PAPEREAD_ZOTERO_WEB_BASE") or DEFAULT_BASE
         self.base = base.rstrip("/")
+        if self.base != DEFAULT_BASE:
+            u = urlsplit(self.base)
+            if (u.scheme not in {"http","https"} or u.hostname not in {"localhost","127.0.0.1","::1"}
+                    or u.username or u.password or u.path or u.query or u.fragment):
+                raise ZoteroWebError("Zotero API 地址不受支持")
         library_type = str(config.get("library_type") or "user")
         if library_type == "group":
-            self.prefix = f"/groups/{config.get('group_id')}"
+            identifier = str(config.get("group_id") or "")
+            if not identifier.isdecimal():raise ZoteroWebError("无效的 Zotero 群组 ID")
+            self.prefix = f"/groups/{identifier}"
         else:
-            self.prefix = f"/users/{config.get('user_id')}"
+            identifier = str(config.get("user_id") or "")
+            if identifier and not identifier.isdecimal():raise ZoteroWebError("无效的 Zotero 用户 ID")
+            self.prefix = f"/users/{identifier}"
         self.headers = {
             "Zotero-API-Version": "3",
             "Zotero-API-Key": str(config.get("api_key") or ""),
@@ -362,28 +400,33 @@ class ZoteroWebClient:
         return int(response.headers.get("Last-Modified-Version") or version)
 
     async def download_file(self, attachment_key: str) -> bytes:
+        if not KEY_PATTERN.fullmatch(attachment_key):
+            raise ZoteroWebError("无效的 Zotero 附件")
         url = f"{self.base}{self.prefix}/items/{attachment_key}/file"
-        response = await self._client.get(url, headers=self.headers)
-        if response.is_redirect:
-            location = response.headers.get("location")
-            if not location:
-                raise ZoteroWebError("附件的下载地址为空")
-            # S3 的预签名地址不需要（也不能带）Zotero 的鉴权头。
-            async with httpx.AsyncClient(
-                timeout=httpx.Timeout(120.0, connect=20.0),
-                follow_redirects=True,
-            ) as plain:
-                file_response = await plain.get(location)
-                file_response.raise_for_status()
-                return file_response.content
-        if response.status_code >= 400:
-            raise ZoteroWebError(
-                f"下载附件失败（HTTP {response.status_code}）"
-            )
-        return response.content
+        async def bounded(response):
+            if response.status_code != 200:
+                raise ZoteroWebError(f"PDF 下载失败（HTTP {response.status_code}）")
+            length = response.headers.get("Content-Length")
+            if length and int(length) > CLOUD_PDF_LIMIT:
+                raise ZoteroWebError("PDF 超过 64 MiB")
+            result = bytearray()
+            async for chunk in response.aiter_bytes():
+                result.extend(chunk)
+                if len(result) > CLOUD_PDF_LIMIT:
+                    raise ZoteroWebError("PDF 超过 64 MiB")
+            return _checked_pdf(bytes(result))
+        async with self._client.stream("GET", url, headers=self.headers) as response:
+            if not response.is_redirect:
+                return await bounded(response)
+            location = response.headers.get("location", "")
+        if not storage_url(location):
+            raise ZoteroWebError("Zotero 附件不在支持的官方文件存储中")
+        async with httpx.AsyncClient(timeout=httpx.Timeout(120.0, connect=20.0), follow_redirects=False) as plain:
+            async with plain.stream("GET", location) as response:
+                return await bounded(response)
 
     async def upload_pdf(
-        self, parent_key: str, data: bytes, filename: str
+        self, parent_key: str, data: bytes, filename: str, attachment_key: str | None = None
     ) -> str:
         """按 Zotero Web API 的完整上传流程给条目挂一个 PDF。"""
         attachment = {
@@ -396,13 +439,17 @@ class ZoteroWebClient:
             "tags": [],
             "relations": {},
         }
-        attachment_key, _ = await self.create_item(attachment)
+        if attachment_key is None:
+            attachment_key, _ = await self.create_item(attachment)
+        if not KEY_PATTERN.fullmatch(attachment_key):
+            raise ZoteroWebError("无效的 Zotero 附件")
+        _checked_pdf(data)
         md5 = hashlib.md5(data).hexdigest()
         mtime = int(time.time() * 1000)
         authorization = await self.request(
             "POST",
             f"{self.prefix}/items/{attachment_key}/file",
-            params={
+            data={
                 "md5": md5,
                 "filename": filename or "paper.pdf",
                 "filesize": len(data),
@@ -415,7 +462,7 @@ class ZoteroWebClient:
         if payload.get("exists"):
             return attachment_key
         upload_key = payload.get("uploadKey")
-        if not payload.get("url") or not upload_key:
+        if not storage_url(str(payload.get("url") or "")) or not upload_key:
             raise ZoteroWebError("Zotero 没有返回文件上传地址")
 
         if isinstance(payload.get("params"), list):
@@ -448,17 +495,18 @@ class ZoteroWebClient:
                         )
                     },
                 )
-        if response.status_code >= 400:
+        if response.status_code != 201:
             raise ZoteroWebError(
                 f"上传 PDF 失败（HTTP {response.status_code}）"
             )
 
-        await self.request(
+        registered = await self.request(
             "POST",
             f"{self.prefix}/items/{attachment_key}/file",
             headers={"If-None-Match": "*"},
             data={"upload": upload_key},
         )
+        if registered.status_code != 204:raise ZoteroWebError("Zotero 文件登记未完成")
         return attachment_key
 
 
@@ -867,6 +915,86 @@ def _credential_cache_key(config: dict[str, Any]) -> str:
     return f"{_remote_cache_key(config)}:{digest}"
 
 
+async def list_remote_collections(data_dir) -> dict[str, Any]:
+    config = _require_config(data_dir)
+    async with ZoteroWebClient(config) as client:
+        rows = await client.list_all("collections")
+    return {"collections": [{"key": str(row.get("key") or ""),
+        "name": str((row.get("data") or {}).get("name") or ""),
+        "parent": str((row.get("data") or {}).get("parentCollection") or "") if (row.get("data") or {}).get("parentCollection") else "",
+        "items": int((row.get("meta") or {}).get("numItems") or 0)}
+        for row in rows if KEY_PATTERN.fullmatch(str(row.get("key") or ""))]}
+
+
+async def push_selected(data_dir, store, paper_ids: list[str], collection: str = "") -> dict[str, Any]:
+    """Only explicitly selected local PDFs. No remote library pull or folder mutation."""
+    config = _require_config(data_dir)
+    if config.get("library_type") == "group":
+        raise ZoteroWebError("选择性上传仅支持已授权个人文献库")
+    ids = list(dict.fromkeys(item for item in paper_ids if item))
+    if not ids or len(ids) > 100:
+        raise ZoteroWebError("请选择 1–100 篇本地 PDF")
+    if collection and not KEY_PATTERN.fullmatch(collection):
+        raise ZoteroWebError("无效的 Zotero 分类")
+    scope = _remote_cache_key(config)
+    report = {"ok": True, "started_at": time.time(), "finished_at": 0, "added": 0, "updated": 0,
+              "pushed": 0, "pdf_uploaded": 0, "pdf_downloaded": 0, "collections_pulled": 0,
+              "collections_pushed": 0, "membership_pulled": 0, "membership_pushed": 0,
+              "remote_deleted": 0, "skipped": 0, "errors": []}
+    async with ZoteroWebClient(config) as client:
+        if not can_write_personal(await client.verify()):
+            raise ZoteroWebError("当前 API Key 没有个人库写入权限")
+        for paper_id in ids:
+            row = store.get(paper_id)
+            if not row or row.get("project_id"):
+                report["skipped"] += 1
+                continue
+            try:
+                pdf = store.pdf_path(paper_id)
+                if not pdf or pdf.stat().st_size>CLOUD_PDF_LIMIT:
+                    raise ZoteroWebError("没有原始 PDF 或超过 64 MiB")
+                data = _checked_pdf(pdf.read_bytes())
+                filename = re.sub(r"[\\/\x00-\x1f]", "_", str(row.get("filename") or pdf.name))[:180]
+                if not filename.lower().endswith(".pdf"): filename += ".pdf"
+                key = str(row.get("zotero_key") or "")
+                if key:
+                    # Do not write a legacy or differently scoped Zotero identity.
+                    if row.get("zotero_library_scope") != scope or row.get("zotero_pdf_key"):
+                        report["skipped"] += 1
+                        continue
+                    if not KEY_PATTERN.fullmatch(key):
+                        raise ZoteroWebError("本地 Zotero 关联无效")
+                    children = await client.list_all(f"items/{key}/children")
+                    stored = _pick_pdf(children)
+                    if stored:
+                        store.update(paper_id, zotero_pdf_key=str(stored.get("key") or ""))
+                        report["skipped"] += 1
+                        continue
+                    empty = next((child for child in children if
+                        (child.get("data") or {}).get("itemType") == "attachment" and
+                        (child.get("data") or {}).get("linkMode") == "imported_file" and
+                        (child.get("data") or {}).get("filename") == filename and
+                        not (child.get("data") or {}).get("md5")), None)
+                    attachment = str(empty.get("key") or "") if empty else None
+                else:
+                    key, version = await client.create_item(_item_payload(row, [collection] if collection else []))
+                    if not KEY_PATTERN.fullmatch(key):
+                        raise ZoteroWebError("Zotero 未返回有效文献 key")
+                    store.update(paper_id, zotero_key=key, zotero_version=version,
+                                 zotero_library_scope=scope, zotero_collections=[collection] if collection else [])
+                    report["pushed"] += 1
+                    attachment = None
+                pdf_key = await client.upload_pdf(key, data, filename, attachment_key=attachment)
+                store.update(paper_id, zotero_pdf_key=pdf_key)
+                report["pdf_uploaded"] += 1
+            except Exception as exc:
+                if len(report["errors"]) < 30:
+                    report["errors"].append(str(row.get("title") or paper_id) + ": " + (str(exc) if isinstance(exc,ZoteroWebError) else "PDF 上传失败"))
+    report["finished_at"] = time.time()
+    reset_remote_cache()
+    return report
+
+
 async def _remote_snapshot(
     client: ZoteroWebClient, cache_key: str, refresh: bool = False
 ) -> tuple[list[dict[str, Any]], dict[str, list[dict[str, Any]]]]:
@@ -883,6 +1011,9 @@ async def _remote_snapshot(
             children.setdefault(str(parent), []).append(item)
         elif str(data.get("itemType") or "") in REGULAR_TYPES:
             tops.append(item)
+        elif _pick_pdf([item]) is not None:
+            tops.append(item)
+            children[str(item.get("key") or "")] = [item]
     _REMOTE_CACHE[cache_key] = (time.time(), tops, children)
     return tops, children
 
@@ -943,6 +1074,7 @@ async def list_remote_items(
     limit: int = 100,
     start: int = 0,
     refresh: bool = False,
+    collection: str = "",
 ) -> dict[str, Any]:
     """登录后分页列出 Zotero 云端条目（不要求论文已下载到本机）。"""
     config = _require_config(data_dir)
@@ -956,6 +1088,8 @@ async def list_remote_items(
     for item in tops:
         key = str(item.get("key") or "")
         if not key:
+            continue
+        if collection and collection not in (item.get("data") or {}).get("collections", []):
             continue
         row = _remote_row(item, _pick_pdf(children.get(key) or []), key in imported)
         if needle:
@@ -986,7 +1120,11 @@ async def pull_remote_items(
 ) -> dict[str, Any]:
     """把勾选的云端条目（或全部）连同 PDF 拉进本地文献库。"""
     config = _require_config(data_dir)
-    wanted = {str(key) for key in (keys or []) if str(key).strip()} or None
+    if keys is not None and not keys:
+        raise ZoteroWebError("请选择要下载的文献")
+    wanted = {str(key) for key in keys if str(key).strip()} if keys is not None else None
+    if wanted is not None and not wanted:
+        raise ZoteroWebError("请选择要下载的文献")
     report: dict[str, Any] = {
         "ok": True,
         "imported": 0,
@@ -1034,6 +1172,7 @@ async def pull_remote_items(
                         **meta,
                         "source": "zotero",
                         "source_id": f"zotero:{key}",
+                        "zotero_library_scope": _remote_cache_key(config),
                         "zotero_key": key,
                         "zotero_version": int(
                             item.get("version") or data.get("version") or 0
@@ -1073,3 +1212,95 @@ async def remote_pdf(data_dir, item_key: str) -> tuple[bytes, str]:
         attachment = pdf_child.get("data") or {}
         filename = str(attachment.get("filename") or f"{item_key}.pdf")
     return blob, filename
+
+# New cloud browser: request the current page and selected item/children only.
+def _scoped_imports(store, config: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    scope = _remote_cache_key(config)
+    return {str(row["zotero_key"]): row for row in store.list()
+            if not row.get("project_id") and row.get("zotero_key") and row.get("zotero_library_scope") == scope}
+
+
+async def browse_cloud_page(data_dir, store, q="", collection="", start=0, limit=50) -> dict:
+    config = _require_config(data_dir)
+    if collection and not KEY_PATTERN.fullmatch(collection):
+        raise ZoteroWebError("无效的 Zotero 分类")
+    if not 1 <= limit <= 100 or not 0 <= start <= 100000:
+        raise ZoteroWebError("无效的分页范围")
+    async with ZoteroWebClient(config) as client:
+        path = f"{client.prefix}/collections/{collection}/items/top" if collection else f"{client.prefix}/items/top"
+        response = await client.request("GET", path, params={"format":"json", "start": start, "limit":limit, **({"q":q} if q else {})})
+        data=response.json()
+        if not isinstance(data,list):raise ZoteroWebError("Zotero 返回无效列表")
+        imported=_scoped_imports(store,config)
+        items=[]
+        for item in data:
+            if not isinstance(item,dict):continue
+            d=item.get("data") or {}
+            key=str(item.get("key") or "")
+            if not KEY_PATTERN.fullmatch(key) or d.get("parentItem") or d.get("itemType") in {"note","annotation"}:continue
+            if d.get("itemType")=="attachment" and d.get("contentType")!="application/pdf" and not str(d.get("filename") or "").lower().endswith(".pdf"):continue
+            local=imported.get(key)
+            row=_remote_row(item,_pick_pdf([item]),bool(local))
+            row["attachment_unknown"]=d.get("itemType")!="attachment"
+            if local:row["local_id"]=local["id"]
+            items.append(row)
+        total=int(response.headers.get("Total-Results") or start+len(data))
+        return {"items":items,"total":total,"start":start,"limit":limit,"has_more":start+len(data)<total}
+
+
+async def _selected_file(client, key: str):
+    if not KEY_PATTERN.fullmatch(key):raise ZoteroWebError("无效的 Zotero 文献")
+    item=(await client.request("GET", f"{client.prefix}/items/{key}")).json()
+    if not isinstance(item,dict) or item.get("key")!=key:raise ZoteroWebError("Zotero 文献不存在")
+    d=item.get("data") or {}
+    if d.get("parentItem"):raise ZoteroWebError("请选择顶层 Zotero 文献")
+    if d.get("itemType")=="attachment":
+        attachment=_pick_pdf([item])
+    elif d.get("itemType") in REGULAR_TYPES:
+        children=await client.list_all(f"items/{key}/children")
+        attachment=_pick_pdf([c for c in children if (c.get("data") or {}).get("parentItem")==key])
+    else:attachment=None
+    if not attachment:raise ZoteroWebError("没有可访问的 Zotero 云端 PDF（可能仅存本机或 WebDAV）")
+    filename=str((attachment.get("data") or {}).get("filename") or "paper.pdf")
+    if not filename.lower().endswith(".pdf"):filename+=".pdf"
+    blob=await client.download_file(str(attachment.get("key") or ""))
+    return item,attachment,_checked_pdf(blob),filename
+
+
+async def preview_selected_pdf(data_dir,key:str) -> tuple[bytes,str]:
+    config=_require_config(data_dir)
+    async with ZoteroWebClient(config) as client:
+        _item,_attachment,blob,filename=await _selected_file(client,key)
+        return blob,filename
+
+
+async def download_selected(data_dir,store,schedule_parse,keys:list[str]) -> dict:
+    if not keys or len(keys)>100 or any(not KEY_PATTERN.fullmatch(k) for k in keys):
+        raise ZoteroWebError("请选择有效的云端文献")
+    config=_require_config(data_dir)
+    imported=_scoped_imports(store,config)
+    report={"ok":True,"imported":0,"skipped":0,"errors":[],"papers":[]}
+    async with ZoteroWebClient(config) as client:
+        for key in dict.fromkeys(keys):
+            if key in imported:
+                report["skipped"]+=1;report["papers"].append(imported[key]);continue
+            try:
+                item,attachment,blob,filename=await _selected_file(client,key)
+                existing=store.find_by_pdf_hash(blob)
+                if existing:
+                    # Exact file already present. Only associate an unlinked local
+                    # record, never overwrite another account's existing link.
+                    if not existing.get("zotero_key"):
+                        existing=store.update(str(existing["id"]),zotero_key=key,
+                            zotero_library_scope=_remote_cache_key(config),zotero_pdf_key=str(attachment.get("key") or "")) or existing
+                    report["skipped"]+=1;report["papers"].append(existing);continue
+                data=item.get("data") or {}
+                row=store.add(filename,blob,{**_meta_from_item(data),"source":"zotero",
+                    "source_id":f"zotero-cloud:{_remote_cache_key(config)}:{key}","zotero_key":key,
+                    "zotero_library_scope":_remote_cache_key(config),"zotero_version":int(item.get("version") or 0),
+                    "zotero_pdf_key":str(attachment.get("key") or "")})
+                schedule_parse(str(row["id"]));report["papers"].append(row);report["imported"]+=1
+            except Exception as exc:
+                report["skipped"]+=1
+                report["errors"].append(str(exc) if isinstance(exc,ZoteroWebError) else "PDF 下载失败")
+    return report

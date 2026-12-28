@@ -551,7 +551,7 @@ export function ensureLocalDocumentCover(id:string):Promise<string|null>{
   return task
 }
 
-export async function importLocalPdf(file:File):Promise<OfflineSummary> {
+export async function importLocalPdf(file:File,zoteroMetadata?:{title:string;authors:string}):Promise<OfflineSummary> {
   if (!/\.pdf$/i.test(file.name)) throw new Error('请选择 PDF 文件')
   if (file.size > 200 * 1024 * 1024) throw new Error('本机导入暂支持 200 MB 以内的 PDF')
   const { pdfjs } = await import('react-pdf')
@@ -569,7 +569,7 @@ export async function importLocalPdf(file:File):Promise<OfflineSummary> {
     const metadata=await doc.getMetadata().catch(()=>null)
     const info=metadata?.info as {Title?:string;Author?:string}|undefined
     const id='localpdf-'+localId()
-    const payload={paper_id:id,title:info?.Title?.trim()||file.name.replace(/\.pdf$/i,''),authors:info?.Author||'',page_count:doc.numPages,
+    const payload={paper_id:id,title:zoteroMetadata?.title?.trim()||info?.Title?.trim()||file.name.replace(/\.pdf$/i,''),authors:zoteroMetadata?.authors||info?.Author||'',filename:file.name,page_count:doc.numPages,
       page_sizes:[[viewport.width,viewport.height]],blocks:[],columns:1,glossary:{}}
     const record:OfflineRecord={id,title:payload.title,authors:payload.authors,payload,pdf:file,thumb,coverRevision:thumb?1:undefined,assets:[],bytes:file.size+(thumb?.size??0),updatedAt:Date.now(),source:'paper'}
     await putRecord(record)
