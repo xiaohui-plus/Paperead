@@ -8,7 +8,7 @@ run = root / '.tmp' / ('tablet-reader-workspace-' + uuid.uuid4().hex[:8]); run.m
 fixtures=[]
 for i,title in enumerate(('Retrieval-Augmented Generation','Vision and Language Learning','Graph Representation Learning'),1):
     doc=fitz.open()
-    for j in range(3):
+    for j in range(32):
         page=doc.new_page(width=595,height=842)
         page.insert_text((55,74),title+' - page '+str(j+1),fontsize=21)
         for y in range(125,740,36):page.insert_text((55,y),'Original synthetic paper for offline library layout validation.',fontsize=11)
@@ -233,6 +233,50 @@ def validate(width,height,edition,ua):
         assert js("localStorage.getItem('paperead.tabletNotebook.v1.'+"+json.dumps(first)+")==='Synthetic old notebook'")
         assert not js("!!document.querySelector('.tablet-notebook, .mobile-sheet-scrim')")
         print('PASS tablet anchored stylus annotations, compact card/list without quoted text, edit + persisted reload, AI/pen coexistence, orientation, independent tabs, outline, legacy data retained',flush=True)
+
+        # Tools are attached to the existing ellipsis. Page selection uses the
+        # original page number; the generated thumbnail is a real PDF.js canvas.
+        click(active('.tablet-annotation-close'))
+        click(active('[data-tablet-more]'))
+        wait(lambda:js("!!document.querySelector('.tablet-tool-popover[data-tablet-tool-screen=menu]')"))
+        assert not js("!!document.querySelector('.tablet-tool-menu [aria-label=添加页面]')")
+        snap('tools-menu-landscape')
+        click(active('[data-tablet-menu-tool=overview]'))
+        wait(lambda:js("document.querySelectorAll('.tablet-thumb-paper canvas').length>=4&&document.querySelectorAll('.tablet-thumb-paper canvas').length<=12&&[...document.querySelectorAll('.tablet-thumb-paper canvas')].every(c=>c.width>0)"))
+        js("document.querySelector('.tablet-thumb-viewport').scrollTop=99999")
+        wait(lambda:js("!!document.querySelector('[data-overview-page=\"32\"]')&&document.querySelectorAll('.tablet-thumb').length<=12"))
+        snap('page-overview-bottom')
+        js("document.querySelector('.tablet-thumb-viewport').scrollTop=0")
+        wait(lambda:js("!!document.querySelector('[data-overview-page=\"3\"]')"))
+        snap('page-overview-landscape')
+        click(active('[data-overview-page="3"]'))
+        wait(lambda:js("(()=>{const r=document.querySelectorAll('.pdf-page')[2].getBoundingClientRect(),s=document.querySelector('.pdf-view').getBoundingClientRect();return r.top>=s.top-100&&r.top<s.bottom})()"))
+        widthBefore=js("document.querySelector('.pdf-page-frame').getBoundingClientRect().width")
+        click(active('[data-tablet-more]'));click(active('[data-tablet-menu-tool=margin]'));click(active('[data-margin=wide]'))
+        wait(lambda:js("document.querySelector('.pdf-page-frame').getBoundingClientRect().width")<widthBefore-30)
+        snap('wide-margin-landscape')
+        click(active('[data-margin=default]'))
+        wait(lambda:abs(js("document.querySelector('.pdf-page-frame').getBoundingClientRect().width")-widthBefore)<3)
+        click(active('[aria-label="关闭工具菜单"]'))
+        assert any(m['id']==identifier and m['note']==text for m in rows())
+        click(active('[data-tablet-more]'));click(active('[data-tablet-menu-tool=focus]'))
+        wait(lambda:js("document.querySelector('.app[data-tablet-focus=true]')&&getComputedStyle(document.querySelector('.paper-session-tabs')).display==='none'&&getComputedStyle(document.querySelector('.mobile-reader-topbar')).display==='none'&&document.querySelector('.pdf-view').getBoundingClientRect().height>600&&[...document.querySelectorAll('.pdf-page-frame canvas')].some(c=>{let r=c.getBoundingClientRect();return r.width>100&&r.height>100&&r.bottom>0&&r.top<innerHeight})"))
+        time.sleep(.5);snap('focus-landscape')
+        click(active('[aria-label="退出全屏专注"]'))
+        wait(lambda:js("getComputedStyle(document.querySelector('.paper-session-tabs')).display!=='none'&&getComputedStyle(document.querySelector('.mobile-reader-topbar')).display!=='none'"))
+        click(active('[data-tablet-more]'));click(active('[data-tablet-menu-tool=customize]'))
+        click(active('[aria-label="移除 figures"]'));click(active('[aria-label="添加 overview"]'));click(active('[aria-label="上移 overview"]'))
+        assert js("[...document.querySelectorAll('[data-tablet-action]')].map(e=>e.dataset.tabletAction).join(',')")=='chat,comments,overview,outline'
+        snap('customize-landscape')
+        click(active('[aria-label="关闭工具菜单"]'))
+        cdp('Page.reload');wait(lambda:js("!!document.querySelector('[data-tablet-action=overview]')&&!!document.querySelector('.pdf-page-frame canvas')"),60)
+        assert js("[...document.querySelectorAll('[data-tablet-action]')].map(e=>e.dataset.tabletAction).join(',')")=='chat,comments,overview,outline'
+        size(787,1120);time.sleep(.5);click(active('[data-tablet-action=overview]'))
+        wait(lambda:js("!!document.querySelector('.tablet-tool-popover[data-tablet-tool-screen=overview]')"))
+        assert js("(()=>{let r=document.querySelector('.tablet-tool-popover').getBoundingClientRect();return r.right<=innerWidth&&r.bottom<=innerHeight&&r.width<320})()")
+        snap('page-overview-portrait')
+        click(active('[aria-label="关闭工具菜单"]'))
+        print('PASS tablet real page thumbnails + original-page jump, page margins restore without annotation changes, focus exit and persistent editable quick toolbar',flush=True)
 
         assert not errors,errors[:2]
         ws.close()

@@ -22,6 +22,7 @@ import { savedInkPath, eraseInkStroke } from '../lib/pdfInkGeometry'
 import { snapPenMark } from '../lib/pdfPenMark'
 import { mediaUrl, isMobileShell } from '../lib/mobile'
 import { useTabletWorkspace } from '../lib/tabletWorkspace'
+import { useTabletReaderPrefs } from '../lib/tabletReaderPrefs'
 import { mobilePdfPixelRatio, mobilePdfRasterUrl } from '../lib/mobilePdfResolution'
 import type { Block, ReaderQuoteDraft } from '../types'
 import type {
@@ -998,6 +999,8 @@ export const PdfPages = memo(function PdfPages({
   const activeTool: PdfAnnotTool | null = tool && tool !== 'hand' ? (tool as PdfAnnotTool) : null
   // Share the same hardware/viewport gate as the tablet workspace.
   const tabletInput = useTabletWorkspace()
+  const tabletReaderPrefs = useTabletReaderPrefs()
+  const tabletMargin = tabletInput && tabletReaderPrefs.margin !== 'default' ? (tabletReaderPrefs.margin === 'narrow' ? 4 : 64) : null
   const tabletMarkMode = tabletInput && isPdfTextTool(activeTool)
   const drawingMode = isPdfDrawTool(activeTool) || tabletMarkMode
   // 空白处拖选与页框 mouseup 可能各提交一次，用短时间去重避免建两条一样的标注
@@ -1227,7 +1230,8 @@ export const PdfPages = memo(function PdfPages({
   // 下限必须低于双栏分栏后的实际可用宽度：若这里强制 320 而容器只有 260，
   // .pdf-page 会被 max-width 压到 260，但 canvas/文本层仍按 320 渲染，
   // 页面右侧会被裁掉，文本层与页框宽度也不再一致（选择框与文字对不上）。
-  const fitWidth = Math.max(160, Math.min(width, available ||
+  const marginWidthCap = tabletMargin === 64 ? Math.max(160,width - 96) : width
+  const fitWidth = Math.max(160, Math.min(marginWidthCap, available ||
     (desktopTranslated && fitComparison ? Math.max(160, window.innerWidth / 2 - 16) :
       mobileResolution ? Math.max(160, window.innerWidth - 16) : width)))
   // 显示宽度：随容器/缩放实时变化，只用于外层盒子与 CSS 缩放，不触发布局重绘
@@ -1261,7 +1265,7 @@ export const PdfPages = memo(function PdfPages({
   const setComparisonCanvas = useCallback((canvas: HTMLDivElement | null) => {
     if (canvas) canvas.style.transform = `scale(${displayScaleRef.current})`
   }, [])
-  const pagesClass = `pdf-pages${zoom > 1 ? ' is-zoomed' : ''}`
+  const pagesClass = `pdf-pages${zoom > 1 ? ' is-zoomed' : ''}${tabletMargin !== null ? ' tablet-pages-margin-' + (tabletMargin===4?'narrow':'wide') : ''}`
 
   // 手型工具：拖拽起点只在 ref 里（不触发重渲染），panning 仅用于切光标
   const panDrag = useRef<{ x: number; y: number; left: number; top: number } | null>(null)
@@ -1655,13 +1659,13 @@ export const PdfPages = memo(function PdfPages({
       const notesWidth = reviewMode && !stacked ? REVIEW_WIDTH + REVIEW_GAP : 0
       // 下限必须低于双栏分栏后的实际宽度：若这里兜底到 320 而容器只有 260，
       // .pdf-page 会被 max-width 压窄、canvas/文本层却仍按 320 渲染，右侧会被裁掉。
-      setAvailable(Math.max(160, el.clientWidth - (compact ? 16 : 56) - notesWidth))
+      setAvailable(Math.max(160, el.clientWidth - (tabletMargin === null ? (compact ? 16 : 56) : 2*tabletMargin) - notesWidth))
     }
     measure()
     const observer = new ResizeObserver(measure)
     observer.observe(el)
     return () => observer.disconnect()
-  }, [reviewMode, compact, fitComparison])
+  }, [reviewMode, compact, fitComparison, tabletMargin])
 
   // 直接调整页列表宽度和已挂载画布的缩放，避免 React 重排和文字层继承样式重算。
   // 先记住视口顶部所在的页和页内位置，再恢复滚动，避免页高变化把读者带到其他页。
@@ -1671,12 +1675,12 @@ export const PdfPages = memo(function PdfPages({
     if (!fitComparison || !el || !list) return
     let availableWidth = el.clientWidth
     const widthFor = (clientWidth: number) => {
-      const fitWidth = Math.max(160, Math.min(width, clientWidth - 16))
+      const fitWidth = Math.max(160, Math.min(marginWidthCap, clientWidth - (tabletMargin === null ? 16 : 2*tabletMargin)))
       return zoom > 1 ? Math.max(320, Math.round(fitWidth * zoom)) : fitWidth
     }
     let measureTimer = 0
     const applyWidth = (displayWidth: number, resized = false) => {
-      if (mobileResolution) setAvailable(Math.max(160, availableWidth - 16))
+      if (mobileResolution) setAvailable(Math.max(160, availableWidth - (tabletMargin === null ? 16 : 2*tabletMargin)))
       if (desktopTranslated) {
         window.clearTimeout(measureTimer)
         const next = Math.max(160, availableWidth - 16)
@@ -1721,7 +1725,7 @@ export const PdfPages = memo(function PdfPages({
       window.clearTimeout(measureTimer)
       list.style.removeProperty('width')
     }
-  }, [fitComparison, width, zoom, renderWidth, useTextLayer, pdfReady, setComparisonCanvas, mobileResolution, desktopTranslated])
+  }, [fitComparison, width, zoom, renderWidth, tabletMargin, marginWidthCap, useTextLayer, pdfReady, setComparisonCanvas, mobileResolution, desktopTranslated])
 
   // 只渲染视口附近的页：整本几百页也不会一次性建 DOM。
   // 双栏对照下滚动中冻结可见页更新：否则左右两栏的观察器在滚动时不断切换页，

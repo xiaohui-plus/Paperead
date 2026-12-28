@@ -67,7 +67,7 @@ import {
   type ModelKind,
 } from '../lib/settings'
 import { TopBar } from './TopBar'
-import { IconBack } from './icons'
+import { IconBack, IconCollapse } from './icons'
 import { LeftPanel, PANEL_TABS, type TabKey } from './LeftPanel'
 import { MobileDock } from './MobileDock'
 import { NotesDock } from './NotesDock'
@@ -368,6 +368,12 @@ export function ReaderView({ paperId, onBack, active = true, onTitle }: Props) {
   const [pdfReview, setPdfReview] = useState(readPdfReview)
   // 窄屏没有放右侧批注栏的位置：审阅模式改由底部「批注」抽屉承载
   const tabletWorkspace = useTabletWorkspace()
+  const [tabletFocus,setTabletFocus] = useState(false)
+  const focusOnly = tabletWorkspace && active && tabletFocus
+  const exitTabletFocus = useCallback(()=>setTabletFocus(false),[])
+  const enterTabletFocus = useCallback(()=>setTabletFocus(true),[])
+  useEffect(()=>{if(!tabletWorkspace||!active)setTabletFocus(false)},[tabletWorkspace,active])
+  useEffect(()=>{if(!focusOnly)return;const key=(event:KeyboardEvent)=>{if(event.key==='Escape'){event.preventDefault();event.stopPropagation();exitTabletFocus()}};window.addEventListener('keydown',key,true);return()=>window.removeEventListener('keydown',key,true)},[focusOnly,exitTabletFocus])
   const [narrowLayout, setNarrowLayout] = useState(
     () =>
       typeof window !== 'undefined' &&
@@ -2522,7 +2528,7 @@ export function ReaderView({ paperId, onBack, active = true, onTitle }: Props) {
     translatedPdfReady && translationNotice.tone !== 'info'
 
   return (
-    <div className={'app' + (narrowLayout ? ' mobile-reader-app' : '') + (floatingPaperChrome ? ' has-floating-paper-chrome' : '')}
+    <div data-tablet-focus={focusOnly || undefined} className={'app' + (narrowLayout ? ' mobile-reader-app' : '') + (floatingPaperChrome ? ' has-floating-paper-chrome' : '')}
       style={{
         '--reader-chrome-left': chromeLeft + 'px',
         '--reader-chrome-right': chromeRight,
@@ -2591,7 +2597,11 @@ export function ReaderView({ paperId, onBack, active = true, onTitle }: Props) {
         translatedPdfReady={translatedPdfReady}
         translatedPdfUrl={translatedPdfUrl}
         translationLang={targetLang}
+        tabletPdfDocument={pdfDirectoryDoc?.paperId===paperId ? pdfDirectoryDoc.doc : null}
+        onTabletPageJump={page=>jump('',page)}
+        onTabletFocus={enterTabletFocus}
       />
+      {focusOnly && <button type="button" className="tablet-focus-exit" aria-label="退出全屏专注" onClick={exitTabletFocus}><IconCollapse />退出专注</button>}
 
       <EngineDownloadDialog
         open={active && engineDialogOpen}
@@ -2921,6 +2931,7 @@ export function ReaderView({ paperId, onBack, active = true, onTitle }: Props) {
           active={active}
           localPdfOnly={paperId.startsWith('localpdf-')}
           pdfDocument={pdfDirectoryDoc?.paperId === paperId ? pdfDirectoryDoc.doc : null}
+          pdfReading={pdfMode || dualMode}
           contentReady={blocksReady}
           paperId={paperId}
           paper={paper}

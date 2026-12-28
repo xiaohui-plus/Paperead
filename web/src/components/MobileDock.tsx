@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
 import { useTabletWorkspace } from '../lib/tabletWorkspace'
+import { TABLET_TOOLS, dispatchTabletReaderTool, useTabletReaderPrefs } from '../lib/tabletReaderPrefs'
+import { TabletToolIcon } from './TabletReaderTools'
 import { TabletAnnotationPopup } from './TabletAnnotationPopup'
 import type { Annotation } from '../lib/library'
 import {
@@ -11,7 +13,7 @@ import {
 } from './LeftPanel'
 import { IconClose } from './icons'
 import { isMobileShell } from '../lib/mobile'
-import { MessageSquareText, Sparkles } from 'lucide-react'
+import { Sparkles } from 'lucide-react'
 import type { PDFDocumentProxy } from 'pdfjs-dist'
 import { outlineFromBlocks, readPdfOutline, type PdfOutlineEntry } from '../lib/pdfOutline'
 import { tourBus } from '../tour/tourBus'
@@ -21,6 +23,7 @@ interface Props extends PanelProps {
   onJump: (id: string, page?: number) => void
   localPdfOnly?: boolean
   pdfDocument?: PDFDocumentProxy | null
+  pdfReading?: boolean
 }
 
 const NARROW_QUERY = '(max-width: 860px)'
@@ -190,6 +193,7 @@ export function MobileDock(props: Props) {
     setTabletCommentId(row.id); setTabletCommentsOpen(false)
   }
   const tablet = useTabletWorkspace()
+  const tabletPrefs = useTabletReaderPrefs()
   const tabletAnchor = useRef<HTMLSpanElement>(null)
   const [targets, setTargets] = useState<{toolbar: HTMLElement; workspace: HTMLElement} | null>(null)
   useLayoutEffect(() => {
@@ -329,30 +333,35 @@ export function MobileDock(props: Props) {
     if (!tablet) close()
   }
 
+  useEffect(()=>{
+    if(!tablet||props.active===false)return
+    const handle=(event:Event)=>{
+      const detail=(event as CustomEvent).detail
+      if(detail?.paperId!==props.paperId)return
+      const key=detail.tool
+      if(key==='comments'){if(!tabletCommentEditing){setTabletCommentId(null);setTabletCommentsOpen(prev=>!prev)}return}
+      if(key==='chat'||key==='outline'||key==='figures'){if((assistantOpen?'chat':open)===key)close();else selectTab(key)}
+    }
+    window.addEventListener('paperead:tablet:reader-tool',handle)
+    return()=>window.removeEventListener('paperead:tablet:reader-tool',handle)
+  },[tablet,props.active,props.paperId,tabletCommentEditing,assistantOpen,open])
+
   // On large touch screens the document and tools each have their own space.
   // Portals keep this component's chat/draft state across mode changes.
   if (tablet) {
-    const actions = [
-      { key: 'chat' as const, label: 'AI 助手', icon: <Sparkles /> },
-      { key: 'comments' as const, label: '批注', icon: <MessageSquareText /> },
-      { key: 'outline' as const, label: '目录', icon: PANEL_TABS.find(t => t.key === 'outline')!.icon },
-      { key: 'figures' as const, label: '图表', icon: PANEL_TABS.find(t => t.key === 'figures')!.icon },
-    ]
+    const actions = tabletPrefs.shortcuts.filter(key=> key!=='overview'&&key!=='margin'||props.pdfReading&&(key==='margin'||!!props.pdfDocument)).map(key=>TABLET_TOOLS.find(item=>item.key===key)!)
+    const customized=tabletPrefs.shortcuts.join(',')!=='chat,comments,outline,figures'
     const selected = assistantOpen ? 'chat' : open
     const hasCommentPopup = !!selectedComment || tabletCommentsOpen
     const sideOpen = open !== null && open !== 'comments'
-    const toggleCommentList = () => {
-      if (tabletCommentEditing) return
-      setTabletCommentId(null); setTabletCommentsOpen(prev => !prev)
-    }
     return <>
       <span className="tablet-reader-anchor" ref={tabletAnchor} hidden />
       {targets && createPortal(
-        <nav className="tablet-reader-actions" aria-label="平板阅读工具">
+        <nav className="tablet-reader-actions" data-customized={customized} aria-label="平板阅读工具">
           {actions.map(item => <button type="button" key={item.key} aria-label={item.label} title={item.label}
             data-tablet-action={item.key} aria-pressed={item.key === 'comments' ? hasCommentPopup : selected === item.key}
-            onClick={() => item.key === 'comments' ? toggleCommentList() : selected === item.key ? close() : selectTab(item.key)}>
-            {item.icon}<span>{item.label}</span>
+            onClick={() => dispatchTabletReaderTool(props.paperId,item.key)}>
+            <TabletToolIcon tool={item.key}/><span>{item.label}</span>
           </button>)}
         </nav>, targets.toolbar)}
       {targets && (sideOpen || chatMounted) && createPortal(

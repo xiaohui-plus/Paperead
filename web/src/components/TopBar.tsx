@@ -4,6 +4,8 @@ import { isMobileShell } from '../lib/mobile'
 import { isTabletWorkspace } from '../lib/tabletWorkspace'
 import { MobilePenBar } from './MobilePenBar'
 import { TabletReadingMode } from './TabletReadingMode'
+import { TabletReaderTools } from './TabletReaderTools'
+import type { PDFDocumentProxy } from 'pdfjs-dist'
 import type { Paper, ViewMode } from '../types'
 import { downloadMarkdown } from '../lib/markdown'
 import { tourBus } from '../tour/tourBus'
@@ -78,6 +80,9 @@ interface Props {
   translatedPdfReady?: boolean
   translatedPdfUrl?: string
   translationLang?: string
+  tabletPdfDocument?: PDFDocumentProxy | null
+  onTabletPageJump?: (page:number)=>void
+  onTabletFocus?: ()=>void
 }
 
 const REFLOW_MODES: { key: ViewMode; label: string }[] = [
@@ -134,6 +139,7 @@ export function TopBar({
   translatedPdfReady = false,
   translatedPdfUrl = '',
   translationLang = 'zh-Hans',
+  tabletPdfDocument = null, onTabletPageJump, onTabletFocus,
 }: Props) {
   const pct = total ? Math.round((translated / total) * 100) : 0
 
@@ -241,6 +247,7 @@ export function TopBar({
   }, [mobilePenVisible, pdfTool, onClearPdfTool, narrow])
 
   useEffect(() => { const mq = window.matchMedia('(min-width: 760px)'); const update = () => setMobileWide(mq.matches); mq.addEventListener('change', update); return () => mq.removeEventListener('change', update) }, [])
+  const tabletTools = mobilePenVisible && isMobileShell()
   const readerMode = pdfMode || dualMode
   const destination = dualMode ? 'dual' : pdfMode ? 'source' : 'reflow'
 
@@ -256,27 +263,7 @@ export function TopBar({
         {localPdfOnly && !localPdfRemote && <span className="mobile-local-hint">本机文字层阅读</span>}
   </>
 
-  if (isMobileShell() || narrow) return (
-    <header className="topbar mobile-reader-topbar" data-pen-tray={mobilePenVisible ? 'tablet' : 'hidden'}>
-      <div className="mobile-reader-heading">
-        {onBack && <button type="button" aria-label="返回文献库" onClick={onBack}><ChevronLeft /></button>}
-        <div className="mobile-reader-title">
-          <strong>{paper.title_zh || paper.title}</strong>
-
-        </div>
-        {mobilePenVisible && isMobileShell() && <div className="tablet-reader-actions-slot" />}
-        {onUndo && <button type="button" aria-label="撤销" disabled={!canUndo} onClick={onUndo}><Undo2 /></button>}
-        <button type="button" aria-label="阅读设置和导出" aria-expanded={mobileMore} onClick={() => setMobileMore(!mobileMore)}><Ellipsis /></button>
-      </div>
-      {mobilePenVisible
-        ? <TabletReadingMode label={destination === 'source' ? '原文' : destination === 'dual' ? 'PDF 翻译' : '重排翻译'} active={active} suspended={mobileMore}>{mobileModeControls}</TabletReadingMode>
-        : <div className="mobile-reader-mode-row">{mobileModeControls}</div>}
-      {mobilePenVisible && <MobilePenBar tool={pdfTool} onPick={onPickPdfTool} textOnly={!readerMode} active={active} suspended={mobileMore} />}
-      {showTranslationCount && <div className="mobile-translation-progress" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct}><i style={{width:pct+'%'}} /></div>}
-      {mobileMore && <div className="mobile-reader-more">
-        <button className="mobile-reader-more-dismiss" aria-label="关闭菜单" onClick={() => setMobileMore(false)} />
-        <section role="dialog" aria-label="阅读设置和导出">
-          <header><strong>阅读选项</strong><button aria-label="关闭" onClick={() => setMobileMore(false)}><X /></button></header>
+  const existingReaderOptions = <>
           <button onClick={() => { setMobileMore(false); onOpenSettings() }}><Settings2 /> 模型与阅读设置</button>
           {!readerMode && <>
             <button onClick={onToggleAutoTranslate} aria-pressed={autoTranslate}>自动翻译 · {autoTranslate ? '开' : '关'}</button>
@@ -287,6 +274,34 @@ export function TopBar({
           {canShowPdf && <button disabled={busy !== null} onClick={() => { setMobileMore(false); void handleDownload() }}><Download /> 下载原版 PDF</button>}
           {translatedPdfReady && translatedPdfUrl && <button disabled={busy !== null} onClick={() => { setMobileMore(false); void handleDownloadTranslated() }}><Download /> 下载译文 PDF</button>}
           {!localPdfOnly && <button onClick={() => { setMobileMore(false); downloadMarkdown(paper) }}>导出 Markdown</button>}
+  </>
+
+  if (isMobileShell() || narrow) return (
+    <header className="topbar mobile-reader-topbar" data-pen-tray={mobilePenVisible ? 'tablet' : 'hidden'}>
+      <div className="mobile-reader-heading">
+        {onBack && <button type="button" aria-label="返回文献库" onClick={onBack}><ChevronLeft /></button>}
+        <div className="mobile-reader-title">
+          <strong>{paper.title_zh || paper.title}</strong>
+
+        </div>
+        {mobilePenVisible && isMobileShell() && <div className="tablet-reader-actions-slot" />}
+        {onUndo && <button type="button" aria-label="撤销" disabled={!canUndo} onClick={onUndo}><Undo2 /></button>}
+        <button type="button" aria-label="阅读设置和导出" data-tablet-more={tabletTools || undefined} aria-expanded={mobileMore} onClick={() => setMobileMore(!mobileMore)}><Ellipsis /></button>
+      </div>
+      {mobilePenVisible
+        ? <TabletReadingMode label={destination === 'source' ? '原文' : destination === 'dual' ? 'PDF 翻译' : '重排翻译'} active={active} suspended={mobileMore}>{mobileModeControls}</TabletReadingMode>
+        : <div className="mobile-reader-mode-row">{mobileModeControls}</div>}
+      {mobilePenVisible && <MobilePenBar tool={pdfTool} onPick={onPickPdfTool} textOnly={!readerMode} active={active} suspended={mobileMore} />}
+      {showTranslationCount && <div className="mobile-translation-progress" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct}><i style={{width:pct+'%'}} /></div>}
+      {tabletTools && onTabletPageJump && onTabletFocus && <TabletReaderTools active={active} paperId={paper.paper_id}
+        page={page ?? 1} doc={tabletPdfDocument} pdfMode={pdfMode} dualMode={dualMode} canShowPdf={canShowPdf}
+        open={mobileMore} onOpen={setMobileMore} onJump={onTabletPageJump} onFocus={onTabletFocus}
+        existing={existingReaderOptions} />}
+      {mobileMore && !tabletTools && <div className="mobile-reader-more">
+        <button className="mobile-reader-more-dismiss" aria-label="关闭菜单" onClick={() => setMobileMore(false)} />
+        <section role="dialog" aria-label="阅读设置和导出">
+          <header><strong>阅读选项</strong><button aria-label="关闭" onClick={() => setMobileMore(false)}><X /></button></header>
+          {existingReaderOptions}
           {localPdfOnly && <p>原版 PDF 保存在本机。有文字层的 PDF 可使用提问、划词翻译和重排翻译；保留原版式的 PDF 翻译会在你确认后调用已配对电脑，译文将保存到本机。</p>}
         </section>
       </div>}
