@@ -21,21 +21,10 @@ const { boot, loadOptionalPatches } = await import(pathToFileURL(join(pkg('dsh-a
 const load = path => loadOptionalPatches('paperead-native-spike', path)
 const base = load(join(pkg('dsh-base'), 'cordis.patch.yml'))
 const research = load(join(root,'bundle','cordis.patch.yml'))
-const official = load(join(pkg('dsh-web-app'),'cordis.patch.yml'))
-// Keep the official client/transport roster, not the web preset overlay which
-// would disable existing global agent tools. Reuse the existing loopback host.
-const rows = official.flatMap(p => p.insert || []).filter(row =>
-  !['web-startup','webserver','desktop-product-telemetry','product-analytics','harness-dev-context'].includes(row.id))
-for (const row of rows) {
-  if (row.id === 'web-runtime') {
-    delete row.inject
-    row.config = { printUrl: true, openBrowser: false, surfaceContext: false }
-  }
-  if (row.id === 'connection') { delete row.inject; row.config = { trustedHosts: [] } }
-}
+const { nativeWebPatches, prepareNativeWeb } = await import(pathToFileURL(join(root,'src','native-web.mjs')).href)
 const ctx = await boot('paperead-native-spike', join(root,'cordis.yml'), [
-  ...base, ...research, { insert: rows }
-], ctx => { ctx.provide('webStartup', { trustedHosts: [], openBrowser: false }) })
+  ...base, ...research, ...nativeWebPatches(root)
+], prepareNativeWeb)
 // On a second launch, link a session produced by the legacy API to the
 // official workspace via the upstream registry. It validates the session cwd
 // itself, instead of rewriting any JSONL log or duplicating a conversation.

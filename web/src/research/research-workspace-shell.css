@@ -219,3 +219,15 @@ html[data-sidebar='collapsed'] .library.research-shell.workspace-glass { --libra
  .research-shell .research-project-tree { margin-top: 0; }
  .research-shell.workspace-glass .library-nav-item { min-height: 28px; font-size: 11.5px; }
 }
+
+/* Compact full-text conversation finder, backed by Harness 0.4. */
+.research-session-search { margin: 4px 8px 10px; min-width: 0; }
+.research-session-search input { width: 100%; min-width: 0; box-sizing: border-box; padding: 7px 9px; border: 1px solid var(--dsw-alias-border-l1, #dee4ec); border-radius: 8px; color: inherit; background: var(--dsw-alias-interactive-bg-hover, #fff); font: inherit; }
+.research-session-search-hits { display: grid; gap: 2px; max-height: 220px; overflow-y: auto; margin-top: 4px; }
+.research-session-search-hits button { text-align: left; display: grid; width: 100%; min-width: 0; gap: 3px; background: transparent; border: 0; border-radius: 7px; color: inherit; padding: 7px; cursor: pointer; }
+.research-session-search-hits button:hover { background: var(--dsw-alias-interactive-bg-hover, #e9edf3); }
+.research-session-search-hits strong, .research-session-search-hits span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; font-weight: 400; }
+.research-session-search-hits span, .research-session-search-hits small { opacity: .7; font-size: 11px; }
+
+.research-project-tree .folders-head > span { margin-right: auto; }
+.research-project-tree .folders-head { gap: 4px; }

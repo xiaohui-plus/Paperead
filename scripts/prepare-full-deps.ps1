@@ -44,12 +44,14 @@ if ($pandocExe.Count -ne 1) { throw "Unexpected Pandoc archive layout" }
 Copy-Checked $pandocExe[0].FullName (Join-Path $sourceDir "tools\pandoc\pandoc.exe")
 # Node: official executable + published SHA256
 $nodeExe=Join-Path $work "node.exe"; $nodeSha=Join-Path $work "SHASUMS256.txt"
-Download "https://nodejs.org/dist/v24.11.1/SHASUMS256.txt" $nodeSha
+Download "https://nodejs.org/dist/v24.22.3/SHASUMS256.txt" $nodeSha
 $entry=@(Get-Content -LiteralPath $nodeSha | Where-Object { $_ -match '^([a-fA-F0-9]{64})\s+\*?win-x64/node\.exe$' })
 if ($entry.Count -ne 1) { throw "Missing official Node digest" }
-Download "https://nodejs.org/dist/v24.11.1/win-x64/node.exe" $nodeExe
+Download "https://nodejs.org/dist/v24.22.3/win-x64/node.exe" $nodeExe
 Check-Sha $nodeExe (($entry[0] -split '\s+')[0])
-Copy-Checked $nodeExe (Join-Path $sourceDir "engines\node\24.11.1\node.exe")
+Check-Sha $nodeExe "86FC4785327DB5F5C7558DC6156C543B433C313E813A222E088086222AB4AFA6"
+if ((Get-AuthenticodeSignature -FilePath $nodeExe).Status -ne "Valid") { throw "Node signature invalid" }
+Copy-Checked $nodeExe (Join-Path $sourceDir "engines\node\24.22.3\node.exe")
 # Use clean portable Python and exact BabelDOC version. Never copy a user's engine.
 $pyCache=Join-Path $work "engine-python"
 & uv python install 3.13 --install-dir $pyCache

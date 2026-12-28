@@ -20,7 +20,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 WORK = ROOT / ".tmp"
 DEST = ROOT / "src-tauri" / "resources" / "offline-dependencies"
-NODE_VERSION = "24.11.1"
+NODE_VERSION = "24.22.3"
 PANDOC_VERSION = "2.19.2"
 ENGINE_VERSION = "0.7.1"
 TEX = Path("engines/miktex/portable")

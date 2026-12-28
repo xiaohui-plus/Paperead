@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import { researchApi, type ProjectKind, type ProjectSummary, type SessionSummary } from '../lib/researchApi'
-import { IconChevron, IconFolder, IconPlus, IconChat } from '../components/icons'
+import { IconChevron, IconFolder, IconPlus, IconChat, IconSearch } from '../components/icons'
 import './research-workspace-shell.css'
 
 export interface ProjectOpenOptions {
@@ -76,6 +76,29 @@ export function SidebarProjects({
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null)
   const [busyId, setBusyId] = useState<string | null>(null)
   const [actionError, setActionError] = useState('')
+  const [searchOpen, setSearchOpen] = useState(false)
+  const [searchText, setSearchText] = useState('')
+  const [searchHits, setSearchHits] = useState<(SessionSummary & { snippet: string })[]>([])
+  const [searchBusy, setSearchBusy] = useState(false)
+  const [searchError, setSearchError] = useState('')
+  const [fullText, setFullText] = useState(true)
+  useEffect(() => {
+    const q = searchText.trim()
+    setSearchHits([])
+    setSearchError('')
+    if (!searchOpen || !q) { setSearchBusy(false); return }
+    const controller = new AbortController()
+    setSearchBusy(true)
+    const timer = window.setTimeout(() => {
+      researchApi.searchSessions(q, controller.signal).then(result => {
+        if (controller.signal.aborted) return
+        setSearchHits(result.items)
+        setFullText(result.fullText)
+      }).catch(err => { if (!controller.signal.aborted) setSearchError(errorText(err)) })
+        .finally(() => { if (!controller.signal.aborted) setSearchBusy(false) })
+    }, 250)
+    return () => { controller.abort(); window.clearTimeout(timer) }
+  }, [searchOpen, searchText])
   const treeRef = useRef<HTMLDivElement>(null)
   const renameRef = useRef<HTMLInputElement>(null)
   const mutationBusy = useRef(false)
@@ -245,10 +268,25 @@ export function SidebarProjects({
     <div ref={treeRef} className="library-folders project-section research-project-tree" data-kind={kind}>
       <div className="folders-head">
         <span>项目</span>
+        <button className="icon-btn" title="搜索会话" aria-label="搜索会话" aria-expanded={searchOpen} onClick={() => { setSearchOpen(v => !v); setSearchText('') }}><IconSearch /></button>
         <button className="icon-btn" title="新建项目" aria-label="新建项目" disabled={creating} onClick={onCreate}>
           <IconPlus />
         </button>
       </div>
+      {searchOpen && <div className="research-session-search">
+        <input autoFocus aria-label="搜索科研会话" placeholder="搜索会话内容" value={searchText} onChange={e => setSearchText(e.target.value)} onKeyDown={e => { if (e.key === 'Escape') { setSearchOpen(false); setSearchText('') } }} />
+        {searchText.trim() && <div className="research-session-search-hits" aria-live="polite">
+          {searchBusy ? <small>搜索中…</small> : searchError ? <small>{searchError}</small> : <>
+            {searchHits.map(hit => {
+              const project = projects.find(p => p.id === hit.projectId)
+              if (!project) return null
+              return <button key={hit.id} onClick={() => { openProject(project, { sessionId: hit.id }); setSearchOpen(false); setSearchText('') }}><strong>{hit.title || '未命名会话'}</strong><span>{project.name}{hit.snippet ? ' · ' + hit.snippet : ''}</span></button>
+            })}
+            {!searchHits.length && <small>没有匹配的会话</small>}
+            {!fullText && <small>仅部分会话内容可检索</small>}
+          </>}
+        </div>}
+      </div>}
       {loading && projects.length === 0 && (
         <div className="project-skeleton" aria-label="正在加载项目"><span /><span /><span /></div>
       )}

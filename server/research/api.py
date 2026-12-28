@@ -1270,6 +1270,38 @@ def build_router(
         mime = mimetypes.guess_type(path.name)[0] or "text/markdown"
         return FileResponse(str(path), media_type=mime)
 
+    @router.get("/session-search")
+    async def search_sessions(q: str = Query(min_length=1, max_length=256)) -> dict[str, Any]:
+        query = q.strip()
+        if not query:
+            return {"items": [], "fullText": True}
+        sessions = {
+            row["id"]: row
+            for project in store.list_projects()
+            for row in store.list_sessions(project["id"])
+        }
+        # Never expose deleted, archived or unrelated native sessions.
+        items = []
+        seen: set[str] = set()
+        full_text = False
+        if sessions:
+            try:
+                result = await agent_client.post_json("/v1/session-search", {
+                    "query": query, "sessionIds": list(sessions),
+                }, timeout=20)
+                full_text = bool(result.get("complete"))
+                for hit in result.get("items", []):
+                    row = sessions.get(hit.get("sessionId"))
+                    if row and row["id"] not in seen:
+                        seen.add(row["id"])
+                        items.append({**_session(row), "snippet": str(hit.get("snippet") or "")[:300]})
+            except agent_client.AgentUnavailable:
+                pass
+        for row in sessions.values():
+            if row["id"] not in seen and query.casefold() in (row.get("title") or "").casefold():
+                items.append({**_session(row), "snippet": ""})
+        return {"items": items[:30], "fullText": full_text}
+
     @router.get("/projects/{project_id}/sessions")
     def list_sessions(project_id: str) -> dict[str, Any]:
         if store.get_project(project_id) is None:

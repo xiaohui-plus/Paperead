@@ -575,6 +575,9 @@ export const researchApi = {
     return `/api/research/projects/${projectId}/artifacts/${artifactId}/content`
   },
 
+  searchSessions(q: string, signal?: AbortSignal): Promise<{ items: (SessionSummary & { snippet: string })[]; fullText: boolean }> {
+    return jsonFetch('/api/research/session-search?' + new URLSearchParams({ q }), { signal })
+  },
   async listSessions(projectId: string): Promise<SessionSummary[]> {
     const data = await jsonFetch<{ items: SessionSummary[] }>(
       `/api/research/projects/${projectId}/sessions`,

@@ -13,7 +13,7 @@
 准备一个新 `.tmp/full-deps-input-<build-id>` 文件夹，结构严格如下（不要指向用户数据、已安装过的个人库、凭据或缓存）：
 
     tools/pandoc/pandoc.exe
-    engines/node/24.11.1/node.exe
+    engines/node/24.22.3/node.exe
     engines/babeldoc/0.7.1/python/python.exe
     engines/babeldoc/0.7.1/python/... (完整独立 Python)
     engines/babeldoc/0.7.1/run_babeldoc.py
@@ -26,7 +26,7 @@
     notices/REDISTRIBUTION.md
     notices/... (所有依赖实际许可、版权声明、相应源代码下载位置)
 
-- Pandoc 2.19.2 取自官方 Windows ZIP，核对 `server/research/pandoc_setup.py` 的固定 SHA256。Node 24.11.1 从 nodejs.org 官方发布取 x64 可执行文件，校验官方 SHASUMS256，保留许可原文。
+- Pandoc 2.19.2 取自官方 Windows ZIP，核对 `server/research/pandoc_setup.py` 的固定 SHA256。Node 24.22.3 从 nodejs.org 官方发布取 x64 可执行文件，校验官方 SHASUMS256，保留许可原文。
 - BabelDOC 使用 `scripts/build-engine.ps1 -Version 0.7.1 -OutDir .tmp/full-engine-dist` 在洁净环境中构建（需 uv）；解压其 engine ZIP 到上述版本目录。将子进程 USERPROFILE/HOME/APPDATA/LOCALAPPDATA 指向新空临时目录，用该引擎执行 `python/python.exe -u run_babeldoc.py --generate-offline-assets <新临时文件夹>`，命令不需要论文/API key。只将生成的 offline_assets ZIP 解压到 assets 目录。脚本会按引擎内部官方 SHA3-256 列表验证并逐个复制，不纳入翻译缓存数据库。
 - 使用官方 MiKTeX Setup Utility 在隔离目录创建 portable 安装，装 basic + ctex、默认模板使用的宏包与 Fandol 字体。可参考 `server/tex_setup.py` 的 --portable 安装过程。不要把 D:\MiKTeX 之类系统安装复制进来。在目标迁移后的目录做 xelatex --disable-installer 实际编译，确保不依赖系统 PATH 或在线补包。
 - `notices` 必须是独立准备的完整第三方许可证/源代码合规材料。尤其 Pandoc/AGPL/GPL、BabelDOC/DocLayout-YOLO 权重、Python 依赖、OFL 字体和 MiKTeX 各组件均应明确许可。Microsoft WebView2 离线安装器由 Tauri 官方安装器集成。不得直接假定所有缓存文件都可再分发。

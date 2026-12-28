@@ -136,6 +136,7 @@ def test_existing_desktop_dependencies_reused_from_another_data_root(
     monkeypatch.delenv("PAPEREAD_BABELDOC_HOME", raising=False)
     monkeypatch.setattr(latex, "bundled_tools_dir", lambda: None)
     monkeypatch.setattr(dependency_paths, "find_system_executable", lambda name: None)
+    monkeypatch.setattr(node_setup, "compatible_exe", lambda path: path.is_file())
     for key in ("PROGRAMFILES", "ProgramFiles(x86)", "LOCALAPPDATA"):
         monkeypatch.setenv(key, str(tmp_path / "empty"))
     pandoc = _fake_exe(installed, "tools/pandoc/pandoc.exe")

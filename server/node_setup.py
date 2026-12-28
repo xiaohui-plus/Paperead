@@ -15,6 +15,8 @@ mathtext / 裁图，不影响应用启动。
 from __future__ import annotations
 
 import hashlib
+import re
+from functools import lru_cache
 import logging
 import os
 import shutil
@@ -32,10 +34,13 @@ from server import deps_source
 
 log = logging.getLogger("paperead.node")
 
-NODE_VERSION = "24.11.1"
+NODE_VERSION = "24.22.3"
 ASSET_NAME = f"node-{NODE_VERSION}-win-x64-lite.zip"
-# 由 scripts/stage-node.ps1 打包后回填；为空时退化为「能运行且版本匹配」校验。
-ASSET_SHA256 = "75016D00570E8664406454504F3F1740BC7AFF8A2144B1D2180C3303EBB2DDAB"
+# Official executable digest is fixed even when the archive is repacked.
+NODE_EXE_SHA256 = "86FC4785327DB5F5C7558DC6156C543B433C313E813A222E088086222AB4AFA6"
+ASSET_SHA256 = ""  # Optional compressed archive hash; extracted executable is always pinned.
+OFFICIAL_EXE_URL = f"https://nodejs.org/dist/v{NODE_VERSION}/win-x64/node.exe"
+MAX_NODE_BYTES = 128 * 1024 * 1024
 CHUNK = 256 * 1024
 
 _LOCK = threading.Lock()
@@ -59,9 +64,35 @@ def install_dir() -> Path:
     return default_data_dir() / "engines" / "node" / NODE_VERSION
 
 
+def compatible_version(value: str) -> bool:
+    match = re.fullmatch(r"v?(\d+)\.(\d+)\.(\d+)", value.strip())
+    if not match:
+        return False
+    major, minor, patch = map(int, match.groups())
+    return (major == 24 and (minor, patch) >= (22, 3)) or (major, minor, patch) >= (26, 13, 1)
+
+
+@lru_cache(maxsize=128)
+def _probe_version(path: str, mtime_ns: int, size: int) -> bool:
+    from server.winproc import run_hidden
+    try:
+        result = run_hidden([path, "--version"], capture_output=True, text=True, timeout=5)
+        return result.returncode == 0 and compatible_version(result.stdout or "")
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def compatible_exe(path: Path) -> bool:
+    try:
+        stat = path.stat()
+        return path.is_file() and _probe_version(str(path.resolve()), stat.st_mtime_ns, stat.st_size)
+    except OSError:
+        return False
+
+
 def installed_exe() -> Path | None:
     target = install_dir() / "node.exe"
-    return target if target.is_file() else None
+    return target if compatible_exe(target) else None
 
 
 def system_exe() -> Path | None:
@@ -72,7 +103,7 @@ def system_exe() -> Path | None:
     env = os.environ.get("PAPEREAD_NODE", "").strip()
     if env:
         path = Path(env)
-        if path.is_file():
+        if compatible_exe(path):
             return path
     base = getattr(sys, "_MEIPASS", None)
     roots: list[Path] = [Path(base)] if base else []
@@ -80,32 +111,32 @@ def system_exe() -> Path | None:
     for root in roots:
         for rel in (Path("vendor") / "node", Path("paperead") / "vendor" / "node"):
             candidate = root / rel / ("node.exe" if os.name == "nt" else "node")
-            if candidate.is_file():
+            if compatible_exe(candidate):
                 return candidate
     from server.dependency_paths import bundled_dependency_root, dependency_data_roots, find_system_executable
 
     bundled = bundled_dependency_root()
     if bundled is not None:
         candidate = bundled / "engines" / "node" / NODE_VERSION / "node.exe"
-        if candidate.is_file():
+        if compatible_exe(candidate):
             return candidate
     found = find_system_executable("node") or find_system_executable("node.exe")
-    if found:
+    if found and compatible_exe(Path(found)):
         return Path(found)
     for key in ("PROGRAMFILES", "ProgramFiles(x86)", "LOCALAPPDATA"):
         base = os.environ.get(key)
         if base:
             for candidate in (Path(base) / "nodejs" / "node.exe", Path(base) / "Programs" / "nodejs" / "node.exe"):
-                if candidate.is_file():
+                if compatible_exe(candidate):
                     return candidate
     for root in dependency_data_roots()[1:]:
         node_root = root / "engines" / "node"
         preferred = node_root / NODE_VERSION / "node.exe"
-        if preferred.is_file():
+        if compatible_exe(preferred):
             return preferred
         try:
-            for candidate in sorted(node_root.glob("*/node.exe"), reverse=True):
-                if candidate.is_file():
+            for candidate in sorted(node_root.glob("*/node.exe"), key=lambda p: tuple(int(x) for x in p.parent.name.split(".")) if re.fullmatch(r"\d+\.\d+\.\d+", p.parent.name) else (0,), reverse=True):
+                if compatible_exe(candidate):
                     return candidate
         except OSError:
             continue
@@ -127,7 +158,7 @@ def _sources() -> list[str]:
             f"https://ghproxy.net/https://github.com/xiaohui-plus/Paperead/releases/latest/download/{ASSET_NAME}",
             f"https://github.com/xiaohui-plus/Paperead/releases/latest/download/{ASSET_NAME}",
         ],
-    )
+    )[:2] + [OFFICIAL_EXE_URL]
 
 
 def status() -> dict[str, Any]:
@@ -142,7 +173,7 @@ def status() -> dict[str, Any]:
     data["version"] = NODE_VERSION
     alive = _THREAD is not None and _THREAD.is_alive()
     data["threadAlive"] = alive
-    if data["usable"] and data["status"] == "idle" and os.environ.get("PAPEREAD_MOCK") != "1":
+    if data["usable"] and data["status"] in ("idle", "error") and os.environ.get("PAPEREAD_MOCK") != "1":
         data.update(status="done", phase="done", percent=100, error="")
     elif data["status"] == "running" and not alive:
         data["status"] = "error"
@@ -183,12 +214,14 @@ def _download(url: str, target: Path) -> None:
                 block = response.read(CHUNK)
                 if not block:
                     break
-                handle.write(block)
                 done += len(block)
+                if done > MAX_NODE_BYTES:
+                    raise ValueError("Node 下载超过大小限制")
+                handle.write(block)
                 _set(phase="download", bytes=done, total=total)
                 if total:
                     _set(percent=min(93, int(done * 93 / total)))
-    if ASSET_SHA256 and _sha256(target) != ASSET_SHA256:
+    if ASSET_SHA256 and zipfile.is_zipfile(target) and _sha256(target) != ASSET_SHA256:
         target.unlink(missing_ok=True)
         raise ValueError("下载内容校验失败，请重试")
 
@@ -202,6 +235,8 @@ def _extract(archive: Path, target: Path) -> None:
         )
         if member is None:
             raise ValueError("压缩包里没有 node.exe")
+        if bundle.getinfo(member).file_size > MAX_NODE_BYTES:
+            raise ValueError("Node 解压超过大小限制")
         with bundle.open(member) as source, target.open("wb") as handle:
             while True:
                 block = source.read(CHUNK)
@@ -224,7 +259,7 @@ def _verify(exe: Path) -> None:
     except (OSError, subprocess.SubprocessError) as error:
         raise ValueError(f"node 无法运行：{error}") from error
     output = (result.stdout or "").strip()
-    if result.returncode != 0 or not output.startswith("v"):
+    if result.returncode != 0 or output != f"v{NODE_VERSION}":
         raise ValueError("下载的 node 无法运行")
 
 
@@ -245,6 +280,7 @@ def _run() -> None:
     work = install_dir()
     work.mkdir(parents=True, exist_ok=True)
     archive = work / ASSET_NAME
+    candidate = work / "node.pending.exe"
     errors: list[str] = []
     for url in _sources():
         host = url.split("/")[2] if "://" in url else url
@@ -252,9 +288,15 @@ def _run() -> None:
             _set(phase="download", percent=0, bytes=0, total=0, error="")
             _download(url, archive)
             _set(phase="extract", percent=94)
-            _extract(archive, work / "node.exe")
+            if zipfile.is_zipfile(archive):
+                _extract(archive, candidate)
+            else:
+                archive.replace(candidate)
             _set(phase="verify", percent=97)
-            _verify(work / "node.exe")
+            if _sha256(candidate) != NODE_EXE_SHA256:
+                raise ValueError("Node 可执行文件校验失败")
+            _verify(candidate)
+            candidate.replace(work / "node.exe")
             archive.unlink(missing_ok=True)
             _apply_to_mathjax()
             _set(status="done", phase="done", percent=100, finishedAt=int(time.time()))
@@ -269,7 +311,7 @@ def _run() -> None:
             errors.append(f"{host}: {error}")
             log.warning("node 运行时下载失败（%s）：%s", host, error)
             archive.unlink(missing_ok=True)
-            (work / "node.exe").unlink(missing_ok=True)
+            candidate.unlink(missing_ok=True)
             # 换源时不清零已下载字节的「已完成」，但重新下载会重新计数；
             # 这里只更新失败源，避免界面一直停在旧源的错误上。
             _set(phase="download", error=f"{host}：{error}，正在尝试备用下载源…")

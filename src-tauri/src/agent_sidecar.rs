@@ -158,7 +158,7 @@ impl AgentSidecar {
             job,
         };
 
-        let deadline = Instant::now() + Duration::from_secs(30);
+        let deadline = Instant::now() + Duration::from_secs(90);
         loop {
             let last_error = match api::agent_health(port, &sidecar.token) {
                 Ok(value) if value["ok"].as_bool() == Some(true) => {
@@ -310,15 +310,47 @@ fn bundled_python(agent_dir: &Path) -> Option<PathBuf> {
     None
 }
 
+fn compatible_node(path: &Path) -> bool {
+    if !path.is_file() { return false; }
+    let mut command = Command::new(path);
+    command.arg("--version").stdin(Stdio::null());
+    #[cfg(windows)]
+    command.creation_flags(CREATE_NO_WINDOW);
+    command.stdout(Stdio::piped()).stderr(Stdio::null());
+    let Ok(mut child) = command.spawn() else { return false; };
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(25)),
+            _ => { let _ = child.kill(); let _ = child.wait(); return false; }
+        }
+    }
+    let Ok(output) = child.wait_with_output() else { return false; };
+    if !output.status.success() { return false; }
+    compatible_node_version(&String::from_utf8_lossy(&output.stdout))
+}
+
+fn compatible_node_version(value: &str) -> bool {
+    let parts: Option<Vec<u64>> = value.trim().trim_start_matches('v').split('.')
+        .map(|part| part.parse().ok()).collect();
+    match parts.as_deref() {
+        Some([major, minor, patch]) =>
+            (*major == 24 && (*minor, *patch) >= (22, 3)) ||
+            (*major, *minor, *patch) >= (26, 13, 1),
+        _ => false,
+    }
+}
+
 fn find_node(agent_dir: &Path, data_dir: &Path) -> Option<PathBuf> {
     if let Some(value) = paths::var("PAPEREAD_NODE") {
         let path = PathBuf::from(value);
-        if path.is_file() {
+        if compatible_node(&path) {
             return Some(path);
         }
     }
     let bundled = agent_dir.join("node.exe");
-    if bundled.is_file() {
+    if compatible_node(&bundled) {
         return Some(bundled);
     }
     // Full installer ships Node with the other independent tool resources.
@@ -329,7 +361,7 @@ fn find_node(agent_dir: &Path, data_dir: &Path) -> Option<PathBuf> {
             if let Ok(entries) = fs::read_dir(root) {
                 for entry in entries.flatten() {
                     let candidate = entry.path().join("node.exe");
-                    if candidate.is_file() {
+                    if compatible_node(&candidate) {
                         return Some(candidate);
                     }
                 }
@@ -337,18 +369,20 @@ fn find_node(agent_dir: &Path, data_dir: &Path) -> Option<PathBuf> {
         }
     }
     let root = data_dir.join("engines").join("node");
+    let preferred = root.join("24.22.3").join("node.exe");
+    if compatible_node(&preferred) { return Some(preferred); }
     if let Ok(entries) = fs::read_dir(&root) {
         for entry in entries.flatten() {
             let candidate = entry.path().join("node.exe");
-            if candidate.is_file() {
+            if compatible_node(&candidate) {
                 return Some(candidate);
             }
         }
     }
     if let Ok(value) = std::env::var("PATH") {
-        for dir in value.split(';').filter(|dir| !dir.is_empty()) {
-            let candidate = PathBuf::from(dir).join("node.exe");
-            if candidate.is_file() {
+        for dir in std::env::split_paths(&value) {
+            let candidate = dir.join("node.exe");
+            if compatible_node(&candidate) {
                 return Some(candidate);
             }
         }
@@ -369,7 +403,7 @@ fn wait_for_node(
         return Ok(path);
     }
     if paths::var("PAPEREAD_NODE_AUTODOWNLOAD").as_deref() == Some("0") {
-        return Err("未找到 node 运行时，且自动下载已关闭（PAPEREAD_NODE_AUTODOWNLOAD=0）。".into());
+        return Err("未找到兼容 Node 24.22.3+ 运行时，且自动下载已关闭（PAPEREAD_NODE_AUTODOWNLOAD=0）。".into());
     }
     // 触发一次后台下载（Python 已就绪；已在下载时接口幂等返回当前状态）。
     let url = format!("http://127.0.0.1:{python_port}/api/toolchain/node");
@@ -378,7 +412,15 @@ fn wait_for_node(
         .timeout(Duration::from_secs(5))
         .call()
     {
-        Ok(_) => paths::log_line(app, "node 运行时未安装：已触发后台下载，等待就绪"),
+        Ok(response) => {
+            if let Ok(status) = response.into_json::<serde_json::Value>() {
+                if let Some(value) = status["system"].as_str() {
+                    let path = PathBuf::from(value);
+                    if compatible_node(&path) { return Ok(path); }
+                }
+            }
+            paths::log_line(app, "node 运行时未安装：已触发后台下载，等待就绪");
+        },
         Err(error) => paths::log_line(
             app,
             &format!("触发 node 运行时下载失败（继续等待已有下载）：{error}"),
@@ -392,7 +434,7 @@ fn wait_for_node(
             return Ok(path);
         }
     }
-    Err("node 运行时尚未下载完成（首次启动约 33 MB，通常 1–3 分钟）。请稍后重启应用，或在「设置 → 工具链」里重试。".into())
+    Err("node 运行时尚未下载完成（首次启动约 30–90 MB，通常 1–3 分钟）。请稍后重启应用，或在「设置 → 工具链」里重试。".into())
 }
 
 fn agent_home(_app: &AppHandle, data_dir: &Path) -> PathBuf {

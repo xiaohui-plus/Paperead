@@ -57,6 +57,9 @@ def isolated(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     monkeypatch.setenv("PAPEREAD_DATA", str(tmp_path))
     monkeypatch.delenv("PAPEREAD_MOCK", raising=False)
     monkeypatch.delenv("PAPEREAD_NODE_URL", raising=False)
+    monkeypatch.setattr(node_setup, "compatible_exe", lambda path: path.is_file())
+    monkeypatch.setattr(node_setup, "system_exe", lambda: None)
+    monkeypatch.setattr(node_setup, "NODE_EXE_SHA256", hashlib.sha256(b"fake-node").hexdigest().upper())
     node_setup._STATE.update(
         status="idle", percent=0, error="", startedAt=0, finishedAt=0
     )
@@ -242,3 +245,44 @@ def test_manual_start_reuses_system_node(monkeypatch: pytest.MonkeyPatch, isolat
     assert state["status"] == "done"
     assert state["usable"] is True
     assert node_setup._THREAD is None
+
+
+@pytest.mark.parametrize("version,expected", [
+    ("v24.11.1", False), ("v24.22.2", False), ("v24.22.3", True),
+    ("v24.30.0", True), ("v25.99.0", False), ("v26.13.0", False),
+    ("v26.13.1", True), ("v27.0.0", True), ("v24.22.3-rc.1", False), ("garbage", False)])
+def test_version_range(version, expected):
+    assert node_setup.compatible_version(version) == expected
+
+
+def test_wrong_executable_in_valid_zip_rejected(monkeypatch, isolated, server):
+    monkeypatch.setattr(node_setup, "NODE_EXE_SHA256", "0" * 64)
+    monkeypatch.setattr(node_setup, "_sources", lambda: [server.url])
+    monkeypatch.setattr(node_setup, "_verify", lambda path: pytest.fail("unverified file executed"))
+    node_setup._run()
+    assert not node_setup.installed_exe()
+    assert not (node_setup.install_dir() / "node.pending.exe").exists()
+
+
+def test_raw_official_fallback(monkeypatch, isolated):
+    monkeypatch.setattr(node_setup, "_sources", lambda: ["https://example.invalid/node.exe"])
+    monkeypatch.setattr(node_setup, "_download", lambda url, dest: dest.write_bytes(b"fake-node"))
+    monkeypatch.setattr(node_setup, "_verify", lambda path: None)
+    monkeypatch.setattr(node_setup, "_apply_to_mathjax", lambda: None)
+    node_setup._run()
+    assert node_setup.installed_exe().read_bytes() == b"fake-node"
+
+
+def test_launcher_skips_old_explicit_and_bundled(monkeypatch, tmp_path):
+    from server.agent_launcher import _find_node
+    import os
+    name = "node.exe" if os.name == "nt" else "node"
+    old = tmp_path / "agent" / name
+    old.parent.mkdir()
+    old.write_bytes(b"old")
+    new = tmp_path / "engines" / "node" / node_setup.NODE_VERSION / name
+    new.parent.mkdir(parents=True)
+    new.write_bytes(b"new")
+    monkeypatch.setenv("PAPEREAD_NODE", str(old))
+    monkeypatch.setattr(node_setup, "compatible_exe", lambda path: path.is_file() and path.read_bytes() == b"new")
+    assert _find_node(old.parent, tmp_path) == new

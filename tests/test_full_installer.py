@@ -31,6 +31,7 @@ def test_full_resources_selected_in_clean_library(monkeypatch, tmp_path):
     monkeypatch.delenv("PAPEREAD_MOCK", raising=False)
     monkeypatch.setattr(latex, "bundled_tools_dir", lambda: None)
     monkeypatch.setattr(dependency_paths, "find_system_executable", lambda name: None)
+    monkeypatch.setattr(node_setup, "compatible_exe", lambda path: path.is_file())
     for key in ("PROGRAMFILES", "ProgramFiles(x86)", "LOCALAPPDATA"):
         monkeypatch.setenv(key, str(tmp_path / "empty"))
     _write(bundled, "bundle-manifest.json", b"{}")
@@ -144,6 +145,7 @@ def test_missing_bundled_node_not_marked_installed(monkeypatch, tmp_path):
     monkeypatch.delenv("PAPEREAD_NODE", raising=False)
     monkeypatch.delenv("PAPEREAD_DEPENDENCY_ROOTS", raising=False)
     monkeypatch.setattr(dependency_paths, "find_system_executable", lambda name: None)
+    monkeypatch.setattr(node_setup, "compatible_exe", lambda path: path.is_file())
     for key in ("PROGRAMFILES", "ProgramFiles(x86)", "LOCALAPPDATA"):
         monkeypatch.setenv(key, str(tmp_path / "empty"))
     _write(bundle, "bundle-manifest.json")

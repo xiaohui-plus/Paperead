@@ -81,6 +81,15 @@ try:
  assert js("Array.from(document.querySelectorAll('.project-empty-chip')).map(n=>n.innerText).join(',')")=='找文献,定研究问题,设计研究,列大纲,找证据,写初稿'
  print('PASS legacy review route unified, both project types visible, six shortcuts',flush=True)
  snap('unified-home.png')
+ click('[aria-label="搜索会话"]')
+ js("""(()=>{const input=document.querySelector('[aria-label="搜索科研会话"]');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,'Review session');input.dispatchEvent(new Event('input',{bubbles:true}));})()""")
+ expect("Review session")
+ wait(lambda:js("document.querySelector('.research-session-search-hits button')?.innerText.includes('Review session')"))
+ snap('session-search.png')
+ click('.research-session-search-hits button')
+ expect('Review history answer content.')
+ print('PASS search opens existing session and title fallback works offline',flush=True)
+
  for project,session,label in [(first['project_id'],first['id'],'Research history'),(second['project_id'],second['id'],'Review history')]:
   cdp('Page.navigate',{'url':base+'/?view=project&id='+project+'&sid='+session})
   expect(label+' question');expect(label+' answer content.')

@@ -28,6 +28,7 @@ from pathlib import Path
 import httpx
 
 from server.runtime import bundle_root
+from server import node_setup
 
 log = logging.getLogger("paperead.agent")
 
@@ -108,9 +109,17 @@ class AgentLauncher:
             )
             return
         node = _find_node(agent_dir, self.data_dir)
+        if node is None and os.name == "nt" and _env("PAPEREAD_NODE_AUTODOWNLOAD") != "0":
+            node_setup.start()
+            deadline = time.monotonic() + 480
+            while node is None and time.monotonic() < deadline:
+                if node_setup.status()["status"] == "error":
+                    break
+                time.sleep(2)
+                node = _find_node(agent_dir, self.data_dir)
         if node is None:
             log.warning(
-                "未找到 node 运行时，研究功能保持离线。请安装 Node.js 18+，"
+                "未找到 node 运行时，研究功能保持离线。请安装 Node.js 24.22.3（或兼容的 26.13.1+），"
                 "或用 PAPEREAD_NODE 指定可执行文件。"
             )
             return
@@ -262,21 +271,17 @@ def _find_agent_dir() -> Path | None:
 
 
 def _find_node(agent_dir: Path, data_dir: Path) -> Path | None:
-    explicit = _env("PAPEREAD_NODE")
-    if explicit and Path(explicit).is_file():
-        return Path(explicit)
     name = "node.exe" if os.name == "nt" else "node"
-    bundled = agent_dir / name
-    if bundled.is_file():
-        return bundled
+    explicit = _env("PAPEREAD_NODE")
+    candidates = ([Path(explicit)] if explicit else []) + [agent_dir / name]
     engines = data_dir / "engines" / "node"
+    candidates.append(engines / node_setup.NODE_VERSION / name)
     if engines.is_dir():
-        for entry in sorted(engines.iterdir()):
-            candidate = entry / name
-            if candidate.is_file():
-                return candidate
-    found = shutil.which("node")
-    return Path(found) if found else None
+        candidates.extend(sorted(engines.glob(f"*/{name}"), reverse=True))
+    for candidate in candidates:
+        if node_setup.compatible_exe(candidate):
+            return candidate
+    return node_setup.installed_exe() or node_setup.system_exe()
 
 
 def _agent_home(data_dir: Path) -> Path:

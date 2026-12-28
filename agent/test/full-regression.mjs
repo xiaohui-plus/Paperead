@@ -16,6 +16,7 @@
  * Run: node test/full-regression.mjs
  */
 import { spawn } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import { createServer as createHttpServer } from 'node:http'
@@ -170,7 +171,7 @@ const root = await mkdtemp(join(tmpdir(), 'paperead-regress-'))
 const recordPath = join(root, 'requests.json')
 const dataHome = join(root, 'dsh-home')
 const token = 'regress-token'
-const sessionId = `regress-${Date.now()}`
+const sessionId = randomUUID().replaceAll('-', '')
 
 let mock
 let agent
@@ -274,6 +275,38 @@ try {
     'GET /v1/sessions/:id/subagents returns a list',
     JSON.stringify(subagentList),
   )
+
+  const permissionPath = `${base}/v1/sessions/${sessionId}/commands`
+  const callPermission = preset => fetchJson(permissionPath, {
+    method: 'POST', headers: { 'x-agent-token': token },
+    body: JSON.stringify({ line: `/permission ${preset}` }),
+  })
+  const readonly = await callPermission('read-only')
+  check(readonly.kind === 'success' && readonly.text === 'preset read-only', 'official read-only permission preset', JSON.stringify(readonly))
+  const rw = await callPermission('workspace-write')
+  check(rw.kind === 'success' && rw.text === 'preset workspace-write', 'official workspace-write permission preset', JSON.stringify(rw))
+
+  const search = await fetchJson(base + '/v1/session-search', {
+    method: 'POST', headers: { 'x-agent-token': token },
+    body: JSON.stringify({ query: '研究计划', sessionIds: [sessionId] }),
+  })
+  check(search.items.some(item => item.sessionId === sessionId), 'official SQLite full-text search finds Chinese prompt')
+  const emptySearch = await fetchJson(base + '/v1/session-search', {
+    method: 'POST', headers: { 'x-agent-token': token },
+    body: JSON.stringify({ query: '研究计划', sessionIds: [] }),
+  })
+  check(emptySearch.items.length === 0, 'session search is restricted to approved IDs')
+  if (process.env.PAPEREAD_AGENT_NATIVE_WEB === '1') {
+    const request = { method: 'POST', headers: { 'x-agent-token': token },
+      body: JSON.stringify({ sessionId, cwd: agentDir, title: 'Synthetic Paperead project' }) }
+    const deniedNative = await fetch(base + '/v1/native/workspace', { ...request, headers: { 'content-type': 'application/json', connection: 'close' } })
+    check([401, 403].includes(deniedNative.status), 'native workspace rejects unauthenticated callers')
+    await deniedNative.text()
+    const linked = await fetchJson(base + '/v1/native/workspace', request)
+    check(linked.linked === true && linked.sessionId === sessionId, 'official workspace links existing Paperead session')
+    const login = await fetch(linked.loginUrl, { redirect: 'manual' })
+    check([302, 303, 307].includes(login.status) && !!login.headers.get('set-cookie'), 'official login issues authenticated browser cookie')
+  }
 
   // ---- tool inventory from the stub's request log ---------------------
   const records = JSON.parse(await readFile(recordPath, 'utf8'))

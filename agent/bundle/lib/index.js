@@ -6,6 +6,7 @@
  * proxy; the wire shape here is already the one the React client consumes.
  */
 import { randomUUID } from 'node:crypto'
+import { realpath } from 'node:fs/promises'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 
 export const name = 'research-host'
@@ -366,6 +367,57 @@ export function apply(ctx, config = {}) {
 
       if (!authorized(req)) return json(res, 401, { error: 'unauthorized' })
 
+      if (pathname === '/v1/session-search' && req.method === 'POST') {
+        try {
+          const body = await readJson(req)
+          const query = typeof body.query === 'string' ? body.query.trim() : ''
+          const ids = body.sessionIds
+          if (!query || query.length > 256 || !Array.isArray(ids) || ids.length > 10000 ||
+              ids.some(id => typeof id !== 'string' || id.length > 128))
+            return json(res, 400, { error: 'invalid search' })
+          const searchService = ctx.get('sessionSearch')
+          if (!searchService) return json(res, 503, { error: 'search unavailable' })
+          if (!ids.length) return json(res, 200, { items: [], complete: true })
+          const result = await searchService.search({ query, includeSessionIds: ids,
+            fields: ['title', 'prompt', 'response'], limit: 30 })
+          return json(res, 200, { items: result.items.map(hit => ({
+            sessionId: hit.sessionId, snippet: hit.match?.snippet || ''
+          })), complete: result.complete })
+        } catch (error) {
+          return json(res, 503, { error: String(error?.message || error) })
+        }
+      }
+
+      // Native preview only: callers must use the already authenticated
+      // Paperead bridge. The workspace registry checks the persisted session.
+      // No token is printed or surfaced from the public health endpoint.
+      if (pathname === '/v1/native/workspace' && req.method === 'POST') {
+        const registry = ctx.get('workspaceRegistry')
+        if (process.env.PAPEREAD_AGENT_NATIVE_WEB !== '1' || !registry)
+          return json(res, 404, { error: 'native workspace unavailable' })
+        try {
+          const body = await readJson(req)
+          const { sessionId, cwd, title } = body
+          if (typeof sessionId !== 'string' || !/^[a-f0-9]{32}$/.test(sessionId) ||
+              typeof cwd !== 'string' || !cwd || !agents.has(sessionId))
+            return json(res, 400, { error: 'existing Paperead session required' })
+          const active = await agents.get(sessionId)
+          if (!active?.session?.header?.cwd || await realpath(active.session.header.cwd) !== await realpath(cwd))
+            return json(res, 409, { error: 'session workspace mismatch' })
+          const workspace = await registry.resolveByPath(cwd) || await registry.create(cwd, typeof title === 'string' ? title : 'Paperead')
+          await workspace.attachSession(sessionId)
+          if (!workspace.sessionIds.includes(sessionId)) throw new Error('session is not indexed')
+          const entries = []
+          ctx.emit(ctx.webServer, 'webserver/entry-url', ctx.webServer.getOrigin(), entries)
+          const entry = entries.find(item => item.open && item.url)
+          if (!entry) throw new Error('native authentication is unavailable')
+          res.setHeader('Cache-Control', 'no-store')
+          return json(res, 200, { sessionId, linked: true, loginUrl: entry.url })
+        } catch (error) {
+          return json(res, 409, { error: String(error?.message || error) })
+        }
+      }
+
       if (pathname === '/v1/sessions' && req.method === 'POST') {
         try {
           const body = await readJson(req)
@@ -405,7 +457,7 @@ export function apply(ctx, config = {}) {
             if (!line.startsWith('/')) return json(res, 400, { error: 'line must start with /' })
             if (agent.status === 'running') return json(res, 409, { error: 'agent is running' })
             const controller = new AbortController()
-            const execution = await ctx.commands.execute(agent, line, controller.signal)
+            const execution = await ctx.commands.execute(agent, line, [], controller.signal)
             if (!execution) return json(res, 400, { error: 'unknown command' })
             return json(res, 200, {
               name: line.slice(1).split(/\s+/)[0],
