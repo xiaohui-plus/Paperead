@@ -28,24 +28,35 @@
 # 桌面端网络切换/代理重连常见数十秒级中断，这里放宽到 8 次、
 # 1s→30s 指数退避；鉴权/参数类错误不在 eligible 列表里，不会被误重试。
 - id: llm-deepseek
+  disabled: true
+# v0.4 native DeepSeek uses Anthropic Messages only. Reuse official pi-ai
+# OpenAI-compatible adapter for our existing multi-provider proxy; keep the
+# legacy route id so stored model selections are not silently lost.
+- id: llm-pi-ai
   config:
-    apiKeyEnv: PAPEREAD_LLM_KEY
-    baseURL: !!js process.env.PAPEREAD_LLM_BASE || 'https://api.deepseek.com'
-    thinking: enabled
-    reasoningEffort: high
-    retryPolicy:
-      mode: normal
-      maxRetries: 8
-      retryableCodes:
-        - EMPTY_RESPONSE
-        - RATE_LIMIT
-        - SERVER
-        - TIMEOUT
-        - TRANSPORT
-      backoff:
-        initialDelayMs: 1000
-        maxDelayMs: 30000
-        jitterRatio: 0.2
+    providers:
+      deepseek-official:
+        displayName: Paperead
+        api: openai-completions
+        apiKeyEnv: PAPEREAD_LLM_KEY
+        baseURL: !!js process.env.PAPEREAD_LLM_BASE || 'http://127.0.0.1:8010/api/llm-proxy/v1'
+        models:
+          - id: !!js process.env.PAPEREAD_MODEL || 'deepseek-v4-flash'
+            contextWindow: 1000000
+            maxTokens: 8192
+            input: [text]
+            reasoningEfforts:
+              off: null
+              low: low
+              medium: medium
+              high: high
+        reasoning: high
+        compat:
+          supportsStore: false
+          supportsDeveloperRole: false
+          supportsReasoningEffort: true
+          requiresReasoningContentOnAssistantMessages: true
+          maxTokensField: max_tokens
 
 # 长程任务：DSH 的 goal + goal-round-driver 在 agent 空闲时自动续轮，
 # 由模型自己判断「目标是否真正完成」。研究任务经常跨多轮（检索→精读→
@@ -104,12 +115,6 @@
 - id: hmr
   disabled: true
 # A second line-oriented editor would duplicate read/write/edit.
-- id: tool-str-replace-editor
-  disabled: true
-- id: tool-ralph
-  disabled: true
-- id: tool-workflow
-  disabled: true
 # 长程任务入口：get_goal / create_goal / update_goal。goal-round-driver
 # 已在基础组合里，没有这三个工具时模型无法建立目标，自动续轮就不会触发。
 - id: tool-goal

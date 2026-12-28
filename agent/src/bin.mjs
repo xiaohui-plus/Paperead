@@ -15,6 +15,10 @@ import { fileURLToPath } from 'node:url'
 
 import { boot, loadOptionalPatches } from '@deepseek-ai/dsh-app-boot'
 
+const [major, minor, patch] = process.versions.node.split('.').map(Number)
+if (!((major === 24 && (minor > 22 || (minor === 22 && patch >= 3))) || (major === 26 && (minor > 13 || (minor === 13 && patch >= 1))) || major > 26)) {
+  throw new Error('Paperead Harness 0.4 preview requires Node 24.22.3+ (24.x) or 26.13.1+')
+}
 const here = dirname(fileURLToPath(import.meta.url))
 const agentDir = join(here, '..')
 

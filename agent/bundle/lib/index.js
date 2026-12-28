@@ -95,7 +95,7 @@ export function apply(ctx, config = {}) {
   const callNames = new Map()
 
   const authorized = (req) => {
-    if (!token) return true
+    if (!token) return false
     const bearer = req.headers.authorization?.replace(/^Bearer\s+/i, '')
     return req.headers['x-agent-token'] === token || bearer === token
   }
@@ -147,6 +147,36 @@ export function apply(ctx, config = {}) {
     })
   })
 
+  // In 0.4 the official assistant stream is a transient start/chunk/end
+  // channel; the settled assistant/message persists all chunks at once.
+  // Project live frames once into the existing Paperead SSE bridge.
+  const liveAttempts = new Map()
+  ctx.on('agent/assistant-stream', ({ agent, frame }) => {
+    const sid = agent?.session?.id
+    if (!sid || !frame) return
+    if (frame.type === 'start') {
+      liveAttempts.set(frame.attemptId, { sid, turn: frame.turn, step: frame.step })
+      return
+    }
+    const attempt = liveAttempts.get(frame.attemptId)
+    if (!attempt || attempt.sid !== sid) return
+    if (frame.type === 'end') {
+      liveAttempts.delete(frame.attemptId)
+      return
+    }
+    const chunk = frame.chunk
+    if (!chunk) return
+    const { turn, step } = attempt
+    if (chunk.type === 'text-delta' && chunk.text) {
+      emit(sid, { type: 'text.delta', turn, step, text: chunk.text })
+    } else if (chunk.type === 'reasoning-delta' && chunk.text) {
+      emit(sid, { type: 'reasoning.delta', turn, step, text: chunk.text })
+    } else if (chunk.type === 'tool-call-delta') {
+      emit(sid, { type: 'tool.draft', turn, step, callId: chunk.id,
+        name: chunk.name, argumentsDelta: chunk.argumentsDelta })
+    }
+  })
+
   // DSH publishes the same durable event stream the session log records. The
   // mapping below is intentionally lossless enough for the spike UI and becomes
   // the canonical projection in A4.
@@ -163,24 +193,6 @@ export function apply(ctx, config = {}) {
           reason: event.data.reason,
         })
         break
-      case 'assistant/chunk': {
-        const chunk = event.data.chunk
-        if (chunk.type === 'text-delta' && chunk.text) {
-          emit(sid, { type: 'text.delta', turn: event.data.turn, step: event.data.step, text: chunk.text })
-        } else if (chunk.type === 'reasoning-delta' && chunk.text) {
-          emit(sid, { type: 'reasoning.delta', turn: event.data.turn, step: event.data.step, text: chunk.text })
-        } else if (chunk.type === 'tool-call-delta') {
-          emit(sid, {
-            type: 'tool.draft',
-            turn: event.data.turn,
-            step: event.data.step,
-            callId: chunk.id,
-            name: chunk.name,
-            argumentsDelta: chunk.argumentsDelta,
-          })
-        }
-        break
-      }
       case 'tool/call': {
         const names = callNames.get(sid) ?? new Map()
         names.set(event.data.callId, event.data.name)
@@ -196,20 +208,20 @@ export function apply(ctx, config = {}) {
         break
       }
       case 'tool/result': {
-        // `tool/result` itself carries no callId: the pairing lives on the
-        // tool-result content blocks, and a result may contain more than one.
-        const blocks = Array.isArray(event.data.message?.content) ? event.data.message.content : []
-        const block = blocks.find((item) => item && typeof item === 'object' && item.toolCallId)
-        const callId = block?.toolCallId
+        // Native 0.4 tool messages carry toolCallId on the message, not on
+        // each content block. Keep the original meta on the matching card.
+        const message = event.data.message
+        const callId = message?.toolCallId
+        const failed = Boolean(event.data.error) || message?.isError === true
         emit(sid, {
           type: 'tool.end',
           turn: event.data.turn,
           step: event.data.step,
           callId,
-          name: callId ? callNames.get(sid)?.get(callId) : undefined,
-          isError: Boolean(event.data.error) || block?.isError === true,
-          error: event.data.error ?? (block?.isError ? errorText(block) : undefined),
-          result: block?.isError ? undefined : resultText(block),
+          name: callId ? callNames.get(sid)?.get(callId) ?? message?.source?.name : undefined,
+          isError: failed,
+          error: failed ? event.data.error?.reason || errorText(message) || event.data.error?.code : undefined,
+          result: failed ? undefined : resultText(message),
           meta: event.data.meta,
         })
         break
@@ -323,6 +335,13 @@ export function apply(ctx, config = {}) {
   ctx.webServer.register({
     kind: 'prefix',
     path: '/v1',
+    // New DSH requires a web-auth policy on routes. This internal loopback
+    // bridge continues to authenticate its existing per-process secret.
+    auth: request => {
+      const url = new URL(String(request.url || '/'), 'http://127.0.0.1')
+      if (request.method === 'GET' && url.pathname === '/v1/health') return 'anonymous'
+      return authorized(request) ? 'anonymous' : 'deny'
+    },
     handler: async (req, res) => {
       const url = new URL(req.url || '/', 'http://127.0.0.1')
       const pathname = url.pathname
@@ -340,7 +359,7 @@ export function apply(ctx, config = {}) {
         return json(res, 200, {
           ok: true,
           pid: process.pid,
-          sessions: ctx.agents.roots().length,
+          sessions: ctx.agents.list().filter(agent => agents.has(agent.id)).length,
           version: '0.0.0-a0',
         })
       }
@@ -360,7 +379,7 @@ export function apply(ctx, config = {}) {
 
       if (pathname === '/v1/sessions' && req.method === 'GET') {
         return json(res, 200, {
-          sessions: ctx.agents.roots().map((agent) => {
+          sessions: ctx.agents.list().filter(agent => agents.has(agent.id)).map((agent) => {
             const titles = (history.get(agent.id) ?? []).filter((event) => event.type === 'title.update')
             return {
               sessionId: agent.id,
@@ -458,7 +477,7 @@ export function apply(ctx, config = {}) {
         try {
           const runtime = ctx.get('subagents')
           if (!runtime) return json(res, 200, { subagents: [] })
-          const rows = await runtime.listChildren(sessionId)
+          const rows = (await runtime.listDescendants(sessionId)).filter(row => row.parentId === sessionId)
           const subagents = rows
             .filter((row) => row.kind === 'child')
             .map((row) => ({

@@ -226,6 +226,8 @@ try {
     return res.ok
   })
   console.log('\n[1] full composition booted\n')
+  const untrusted = await fetch(`${base}/v1/sessions`)
+  check([401,403].includes(untrusted.status), 'private Agent bridge rejects missing token', untrusted.status)
 
   // ---- turn 1: tools, todo, title, meta -------------------------------
   const first = await collectTurn(base, sessionId, token, '请先列出研究计划，然后回声确认。')
