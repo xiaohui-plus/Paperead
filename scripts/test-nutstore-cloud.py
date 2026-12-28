@@ -172,7 +172,10 @@ class Browser:
 def open_nutstore(browser,mobile,connected=False):
  if mobile:browser.click('[data-nav-key=settings]')
  else:browser.click('[data-tour=settings-entry]')
- browser.click('[data-category=sync]');browser.textclick('连接坚果云')
+ wait(lambda:browser.js("!!document.querySelector('[data-category=sync],[data-settings-tab=sync],.file-sync-target-grid')"),35,'settings connection entry')
+ if not browser.js("!!document.querySelector('[data-settings-tab=sync]')"):browser.click('[data-category=sync]')
+ if not browser.js("!!document.querySelector('.file-sync-target-grid')"):browser.click('.settings-subnav button:first-child')
+ browser.textclick('连接坚果云')
  wait(lambda:browser.js("!!document.querySelector('.nutstore-hero.is-connected')" if connected else "!!document.querySelector('.nutstore-form')"),35,'Nutstore settings panel')
 
 def connect(browser,password):

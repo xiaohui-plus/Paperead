@@ -29,7 +29,7 @@ row=store.add('desktop.pdf',original)
 store.update(row['id'],status='ready')
 folder=store.create_folder('V2 fixture folder');store.move_paper(row['id'],folder['id'])
 mark=store.add_annotation(row['id'],{'block_id':'','source':'en','quote':'Synthetic mark','color':'yellow','page':1,'rects':[{'x':.1,'y':.1,'w':.1,'h':.03}]})
-mobile_file=run/'mobile.pdf';mobile_file.write_bytes(pdf('V2 Mobile Synthetic'))
+mobile_file=run/'mobile.pdf';mobile_file.write_bytes(pdf('V2 Mobile Synthetic',True))
 bp=port()
 env=os.environ.copy();env.update(PAPEREAD_DATA=str(data),PAPEREAD_CONFIG_DIR=str(run/'config'),PAPEREAD_HOST='127.0.0.1',PAPEREAD_PORT=str(bp),PAPEREAD_MOCK='1',PAPEREAD_NOTES_AUTOSYNC='0',PAPEREAD_SCHOLAR_PREFETCH='0',PAPEREAD_AGENT_AUTOSTART='0',PYTHONUTF8='1')
 env.pop('PAPEREAD_TOKEN',None);env.pop('PAPEREAD_AGENT_PORT',None);env.pop('PAPEREAD_AGENT_TOKEN',None)
@@ -192,7 +192,10 @@ class Browser:
 def open_nutstore(browser,mobile,connected=False):
  if mobile:browser.click('[data-nav-key=settings]')
  else:browser.click('[data-tour=settings-entry]')
- browser.click('[data-category=sync]');browser.textclick('连接坚果云')
+ wait(lambda:browser.js("!!document.querySelector('[data-category=sync],[data-settings-tab=sync],.file-sync-target-grid')"),35,'settings connection entry')
+ if not browser.js("!!document.querySelector('[data-settings-tab=sync]')"):browser.click('[data-category=sync]')
+ if not browser.js("!!document.querySelector('.file-sync-target-grid')"):browser.click('.settings-subnav button:first-child')
+ browser.textclick('连接坚果云')
  wait(lambda:browser.js("!!document.querySelector('.nutstore-hero.is-connected')" if connected else "!!document.querySelector('.nutstore-form')"),35,'Nutstore settings panel')
 
 def connect(browser,password,account="synthetic@example.invalid"):
@@ -284,14 +287,17 @@ try:
  # Switch to a different account whose same cloud path, length & ETag point to different bytes.
  other_folder=other/'Paperead Library';other_folder.mkdir();(other_folder/uploaded.name).write_bytes(alternate)
  disconnect(b,True);assert len(cloud_files())==2
- b.cdp('Page.navigate',{'url':base+'/?edition=mobile'});wait(lambda:b.js("!!document.querySelector('[data-library-file-import]')"),45)
- open_nutstore(b,True);connect(b,'other-fixture-pass','other@example.invalid');cloud_home(b,True);show_uploaded(b)
+ connect(b,'other-fixture-pass','other@example.invalid')
+ # Keep the same mounted cloud page: close nested connection and compact settings dialogs.
+ b.click('.sync-modal-head .icon-btn');b.click('.settings-compact-back');wait(lambda:b.js("!!document.querySelector('.settings-compact-index')"),15,'settings index');b.click('.settings-compact-back')
+ wait(lambda:b.js("!!document.querySelector('.nutstore-main') && !document.querySelector('.sync-modal')"),40,'same mounted account page');show_uploaded(b)
  wait(lambda:b.js("document.querySelector('.nutstore-file-list')?.innerText.includes('V2 Desktop Synthetic')"),55,'other account same path')
  assert not b.js("document.querySelector('.nutstore-file-list')?.innerText.includes('V2 Mobile Synthetic')")
  b.textclick('V2 Desktop Synthetic');wait(lambda:b.js("!!document.querySelector('.nutstore-preview .react-pdf__Page canvas')"),90,'other account actual preview')
  assert b.js("document.querySelector('.nutstore-preview>header>.btn')?.innerText.includes('\u4fdd\u5b58\u5230\u6587\u732e\u5e93')"),'must not reuse prior account saved ID'
  b.click('.nutstore-preview>header>.btn');wait(lambda:len(offline_rows(b))>=count+3,75,'separate other account local original')
  assert hashlib.sha256(alternate).hexdigest()!=digest
+ assert hashlib.sha256(alternate).hexdigest() in received_hash(b,'Other Account Object'),'other account bytes must be separately saved'
  b.click('.nutstore-preview>header button:first-child');disconnect(b,True);assert (other_folder/uploaded.name).read_bytes()==alternate
  b.close();b=None
  print('PASS different account same path/length/ETag never reuses earlier account display or saved ID; disconnect preserves both account folders',flush=True)
