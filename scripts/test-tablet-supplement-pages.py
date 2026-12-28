@@ -133,7 +133,13 @@ try:
   b=js("(()=>{const n=[...document.querySelectorAll("+json.dumps(sel)+")].find(n=>n.textContent.includes("+json.dumps(phrase)+"));n?.scrollIntoView({block:'nearest'});const r=n?.getBoundingClientRect();return r?{x:r.left+r.width/2,y:r.top+r.height/2}:null})()");assert b,(sel,phrase)
   touch('touchStart',[(b['x'],b['y'])]);time.sleep(.04);touch('touchEnd',[]);time.sleep(.17)
  def add(page,position,template,count):
-  openDialog(page);taptext('.tablet-supplement-positions button',position);taptext('.tablet-supplement-templates button',template);tap('.tablet-supplement-add')
+  if count==1:
+   tap('[data-tablet-more]')
+   wait(lambda:js("!!document.querySelector('.tablet-tool-popover[data-tablet-tool-screen=menu]')"))
+   taptext('.tablet-tool-menu button','添加页面')
+   wait(lambda:js("!!document.querySelector('.tablet-supplement-dialog')"))
+  else:openDialog(page)
+  taptext('.tablet-supplement-positions button',position);taptext('.tablet-supplement-templates button',template);tap('.tablet-supplement-add')
   wait(lambda:len(supp())==count);wait(lambda:js("!document.querySelector('.tablet-supplement-dialog')"));return supp()
  js("window.qaAvailability=null;window.addEventListener('paperead:tablet:tool-availability',e=>{if(e.detail.paperId==="+json.dumps(paperid)+")window.qaAvailability=e.detail.available});window.dispatchEvent(new CustomEvent('paperead:tablet:query-tools'))")
  wait(lambda:js('window.qaAvailability===true'))
@@ -167,6 +173,28 @@ try:
  cdp('DOM.enable');rootid=cdp('DOM.getDocument')['root']['nodeId'];fileid=cdp('DOM.querySelector',{'nodeId':rootid,'selector':endsel+' input[type=file]'})['nodeId'];cdp('DOM.setFileInputFiles',{'nodeId':fileid,'files':[str(image)]})
  wait(lambda:any(p['id']==third['id'] and p['image'] and p['image']['size']>0 for p in supp()));wait(lambda:js('!!document.querySelector('+json.dumps(endsel+' img')+')'))
  snap('grid-image.png')
+ # Open the real compact overview. Mixed original/supplement numbering remains
+ # distinct and all six entries are in the same order as the document.
+ tap('[data-tablet-more]');tap('[data-tablet-menu-tool=overview]')
+ wait(lambda:js("document.querySelectorAll('[data-overview-supplement-id]').length===3"))
+ assert js("document.querySelector('.tablet-thumb-jump').innerText.includes('原文 3 页 · 附页 3 张')")
+ assert js("document.querySelector('.tablet-thumb[aria-current=page]').dataset.overviewSupplementId")==third['id']
+ assert js("[...document.querySelectorAll('.tablet-thumb')].map(n=>n.dataset.overviewSupplementId||n.dataset.overviewPage)")==['1',sid,second['id'],'2','3',third['id']]
+ assert js("document.querySelector('[data-overview-supplement-id=\""+sid+"\"]').querySelectorAll('.tablet-thumb-supplement-ink path').length")>0
+ wait(lambda:js("document.querySelector('[data-overview-supplement-id=\""+third['id']+"\"] img')?.naturalWidth>0"))
+ snap('overview-mixed.png')
+ size(787,1120);time.sleep(.5);snap('overview-mixed-portrait.png');size(1024,768);time.sleep(.5)
+ js("document.querySelector('.tablet-thumb-viewport').scrollTop=0");time.sleep(.3)
+ tap('[data-overview-supplement-id="'+sid+'"]')
+ wait(lambda:js("!document.querySelector('.tablet-tool-popover')"))
+ wait(lambda:0<=boxes(selector)['y']<200)
+ snap('overview-jump-supplement.png')
+ tap('[data-tablet-more]');tap('[data-tablet-menu-tool=overview]')
+ wait(lambda:js("!!document.querySelector('[data-overview-page=\"2\"]')"))
+ tap('[data-overview-page="2"]');wait(lambda:js("!document.querySelector('.tablet-tool-popover')"))
+ wait(lambda:0<=boxes('.pdf-page[data-page="2"]')['y']<200)
+ snap('overview-jump-original.png')
+
  # Jump to a specific attached page from its compact addition dialog.
  openDialog(1);taptext('.tablet-supplement-existing button','原文1页后');wait(lambda:js("!document.querySelector('.tablet-supplement-dialog')"));assert boxes(selector)['y']<200
  cdp('Page.reload');wait(lambda:js('document.querySelectorAll("[data-supplement-id]").length===3'),60)
@@ -179,7 +207,7 @@ try:
  size(390,844);wait(lambda:js('document.querySelectorAll("[data-supplement-id]").length===0 && document.querySelectorAll(".pdf-page[data-page]").length===3'),60)
  size(1024,768);wait(lambda:js('document.querySelectorAll("[data-supplement-id]").length===2'));assert len(supp())==2
  snap('restored-supplements.png')
- print('PASS original PDF unchanged, three templates and placements, stable UUID, pen/finger/pinch, erase, image, reload/jump/delete, phone excluded',flush=True)
+ print('PASS original PDF unchanged, three templates and placements, stable UUID, pen/finger/pinch, erase, image, mixed overview original/supplement navigation, reload/jump/delete, phone excluded',flush=True)
  (run/'results.json').write_text(json.dumps({'passed':True,'original_annotations_preserved':1,'original_pdf_pages':3,'remaining_supplements':2,'stable_ids':[sid,third['id']],'checks':['three local templates/placements','pen pressure persisted','finger pan and pinch','pixel erase on supplement only','local image Blob','reload and specific jump','delete selected page only','phone does not render supplements']},ensure_ascii=False,indent=2),encoding='utf-8')
 finally:
  browser.terminate();server.shutdown();vite.terminate();vitelog.close();conf.unlink(missing_ok=True)

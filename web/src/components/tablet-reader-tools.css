@@ -49,3 +49,10 @@
 .app.mobile-reader-app .pdf-view .pdf-pages.tablet-pages-margin-narrow{padding-inline:4px;gap:9px}
 .app.mobile-reader-app .pdf-view .pdf-pages.tablet-pages-margin-wide{padding-inline:64px;gap:27px}
 .app.mobile-reader-app .pdf-view-comparison .pdf-pages.tablet-pages-margin-narrow,.app.mobile-reader-app .pdf-view-comparison .pdf-pages.tablet-pages-margin-wide{padding-inline:0}
+.tablet-thumb-supplement{display:block;position:relative;width:87px;height:124px;background:white;box-shadow:0 1px 3px #50637b30;overflow:hidden}
+.tablet-thumb-supplement>svg,.tablet-thumb-supplement>img{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+.tablet-thumb-supplement>img{object-fit:contain}
+.tablet-thumb-supplement-button>span:last-child{color:#487e85;font-size:11px}
+.tablet-thumb-supplement-button .tablet-thumb-paper{background:#e0eced}
+.tablet-thumb-jump span{white-space:nowrap;font-size:11px}
+.tablet-thumb-status{padding:3px 10px;color:#758899;font-size:11px}

@@ -1,6 +1,9 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { ArrowDown, ArrowUp, Check, ChevronLeft, ChevronRight, Expand, Grid2X2, Image, List, Maximize2, MessageSquareText, Minus, Plus, SlidersHorizontal, Sparkles, X, FileDown, FilePlus2 } from 'lucide-react'
 import type { PDFDocumentProxy } from 'pdfjs-dist'
+import { readSupplementOverview } from './TabletSupplementPages'
+import { SUPPLEMENT_TEMPLATES, SUPPLEMENT_GUIDE_SPACING, SUPPLEMENT_GUIDE_COLOR, type SupplementPage } from '../lib/tabletSupplementPages'
+import { savedInkPath } from '../lib/pdfInkGeometry'
 import { dispatchTabletReaderTool, resetTabletShortcuts, TABLET_TOOLS, updateTabletReaderPrefs, useTabletReaderPrefs, type TabletMargin, type TabletReaderTool } from '../lib/tabletReaderPrefs'
 import { useTabletToolAvailable } from '../lib/tabletToolAvailability'
 import './tablet-reader-tools.css'
@@ -36,32 +39,98 @@ function Thumbnail({doc,page}:{doc:PDFDocumentProxy;page:number}) {
   return <span className="tablet-thumb-paper">{failed ? <span>无法预览</span> : <canvas ref={canvas} aria-label={'第 '+page+' 页缩略图'}/>}</span>
 }
 
-/** Only the viewport rows and one row of overscan are mounted. Off-screen
- * PDF.js tasks cancel; the original PDFDocumentProxy is reused without copying bytes. */
-function ThumbnailOverview({doc,page,onJump}:{doc:PDFDocumentProxy;page:number;onJump:(page:number)=>void}) {
+function SupplementThumbnail({page}:{page:SupplementPage}){
+  const [url,setUrl]=useState('')
+  useEffect(()=>{
+    setUrl('')
+    // Only trusted local image Blobs from the app's approved import formats.
+    if(!(page.image instanceof Blob)||!['image/png','image/jpeg','image/webp'].includes(page.image.type))return
+    const objectUrl=URL.createObjectURL(page.image);setUrl(objectUrl)
+    return()=>URL.revokeObjectURL(objectUrl)
+  },[page.image])
+  return <span className="tablet-thumb-paper"><span className="tablet-thumb-supplement" data-template={page.template}>
+    <svg viewBox={'0 0 '+page.width+' '+page.height} preserveAspectRatio="none" aria-hidden="true">
+      {page.template!=='blank'&&Array.from({length:Math.floor(page.height/SUPPLEMENT_GUIDE_SPACING)-1},(_,i)=><line key={i} x1="0" y1={(i+1)*SUPPLEMENT_GUIDE_SPACING} x2={page.width} y2={(i+1)*SUPPLEMENT_GUIDE_SPACING} stroke={SUPPLEMENT_GUIDE_COLOR} strokeWidth="2"/>)}
+      {page.template==='grid'&&Array.from({length:Math.floor(page.width/SUPPLEMENT_GUIDE_SPACING)},(_,i)=><line key={i} x1={(i+1)*SUPPLEMENT_GUIDE_SPACING} y1="0" x2={(i+1)*SUPPLEMENT_GUIDE_SPACING} y2={page.height} stroke={SUPPLEMENT_GUIDE_COLOR} strokeWidth="2"/>)}
+    </svg>
+    {url&&<img src={url} alt="" draggable={false}/>}
+    <svg className="tablet-thumb-supplement-ink" viewBox="0 0 1 1" preserveAspectRatio="none" aria-hidden="true">{page.strokes.map((stroke,i)=>{
+      const path=savedInkPath(stroke)
+      if(path)return <path key={i} d={path} fill={stroke.color} fillOpacity={stroke.opacity}/>
+      const points=stroke.points.map(p=>p.join(',')).join(' ')
+      return points?<polyline key={i} points={stroke.points.length===1?points+' '+(stroke.points[0][0]+.0001)+','+stroke.points[0][1]:points} fill="none" stroke={stroke.color} strokeWidth={Math.max(.3,stroke.width*.14)} strokeOpacity={stroke.opacity} strokeLinecap="round" strokeLinejoin="round" vectorEffect="non-scaling-stroke"/>:null
+    })}</svg>
+  </span></span>
+}
+type OverviewSheet = {kind:'original';page:number}|{kind:'supplement';page:SupplementPage;index:number}
+/** Keep original page indexes distinct from inserted paper, in reader order. */
+function buildOverviewSheets(total:number,supplements:SupplementPage[]):OverviewSheet[]{
+  const before=new Map<number,OverviewSheet[]>(),after=new Map<number,OverviewSheet[]>(),end:OverviewSheet[]=[]
+  supplements.forEach((page,index)=>{
+    if(page.position!=='end'&&page.anchorPage>total)return
+    const sheet:OverviewSheet={kind:'supplement',page,index:index+1}
+    if(page.position==='end'){end.push(sheet);return}
+    const target=page.position==='before'?before:after
+    const bucket=target.get(page.anchorPage)??[];bucket.push(sheet);target.set(page.anchorPage,bucket)
+  })
+  const sheets:OverviewSheet[]=[]
+  for(let page=1;page<=total;page++)sheets.push(...(before.get(page)??[]),{kind:'original',page},...(after.get(page)??[]))
+  return [...sheets,...end]
+}
+
+/** Only viewport rows and one row of overscan are mounted. Off-screen work
+ * cancels; source PDF bytes are never copied. Supplement previews use local data. */
+function ThumbnailOverview({doc,page,paperId,includeSupplements,onJump,onSupplementJump}:{doc:PDFDocumentProxy;page:number;paperId:string;includeSupplements:boolean;onJump:(page:number)=>void;onSupplementJump:(id:string)=>void}) {
   const scroll=useRef<HTMLDivElement>(null)
   const [area,setArea]=useState({top:0,height:420})
   const [jump,setJump]=useState(String(page))
-  const rowHeight=155,cols=2, rowCount=Math.ceil(doc.numPages/cols)
+  const [supplements,setSupplements]=useState<SupplementPage[]>([])
+  const [loading,setLoading]=useState(includeSupplements)
+  const [error,setError]=useState(false)
+  const [currentSupplement,setCurrentSupplement]=useState<string|null>(null)
+  useLayoutEffect(()=>{
+    if(!includeSupplements)return
+    const view=scroll.current?.closest('.app')?.querySelector<HTMLElement>('.pdf-view')
+    if(!view)return
+    const rect=view.getBoundingClientRect(),sample=rect.top+Math.min(160,rect.height*.25)
+    const sheet=Array.from(view.querySelectorAll<HTMLElement>('[data-supplement-id]')).find(el=>{const r=el.getBoundingClientRect();return r.top<=sample&&r.bottom>sample})
+    setCurrentSupplement(sheet?.dataset.supplementId??null)
+  },[paperId,includeSupplements])
+  useEffect(()=>{
+    let cancelled=false;setSupplements([]);setError(false);setLoading(includeSupplements)
+    if(includeSupplements)void readSupplementOverview(paperId).then(rows=>{
+      if(!cancelled){setSupplements(rows);setLoading(false)}
+    }).catch(()=>{if(!cancelled){setError(true);setLoading(false)}})
+    return()=>{cancelled=true}
+  },[paperId,includeSupplements])
+  const sheets=useMemo(()=>buildOverviewSheets(doc.numPages,supplements),[doc.numPages,supplements])
+  const supplementCount=sheets.length-doc.numPages
+  const rowHeight=155,cols=2,rowCount=Math.ceil(sheets.length/cols)
+  const activeSupplement=!!currentSupplement&&supplements.some(item=>item.id===currentSupplement)
+  const initialRow=Math.max(0,Math.floor(sheets.findIndex(sheet=>activeSupplement?sheet.kind==='supplement'&&sheet.page.id===currentSupplement:sheet.kind==='original'&&sheet.page===page)/cols))
   useLayoutEffect(()=>{
     const el=scroll.current
     if(!el)return
-    el.scrollTop=Math.floor((Math.max(1,page)-1)/cols)*rowHeight
+    el.scrollTop=initialRow*rowHeight
     const refresh=()=>setArea({top:el.scrollTop,height:el.clientHeight})
     refresh()
     const ro=new ResizeObserver(refresh);ro.observe(el)
     return()=>ro.disconnect()
-  },[doc])
+  },[doc,supplementCount])
   const first=Math.max(0,Math.floor(area.top/rowHeight)-1), last=Math.min(rowCount,Math.ceil((area.top+area.height)/rowHeight)+1)
   return <>
     <form className="tablet-thumb-jump" onSubmit={e=>{e.preventDefault();const n=Number(jump);if(Number.isInteger(n)&&n>=1&&n<=doc.numPages)onJump(n)}}>
-      <span>共 {doc.numPages} 页</span><input type="number" aria-label="跳到页码" min={1} max={doc.numPages} value={jump} onChange={e=>setJump(e.target.value)} /><button type="submit">跳转</button>
+      <span>原文 {doc.numPages} 页{includeSupplements&&!loading&&!error?' · 附页 '+supplementCount+' 张':''}</span><input type="number" aria-label="跳到页码" min={1} max={doc.numPages} value={jump} onChange={e=>setJump(e.target.value)} /><button type="submit">跳转</button>
     </form>
+    {loading&&<div className="tablet-thumb-status">正在读取本机附页…</div>}
+    {error&&<div className="tablet-thumb-status" role="status">附页暂时无法读取，仍可跳转原文。</div>}
     <div ref={scroll} className="tablet-thumb-viewport" onScroll={e=>setArea({top:e.currentTarget.scrollTop,height:e.currentTarget.clientHeight})}>
       <div style={{height:rowCount*rowHeight,position:'relative'}}>
         {Array.from({length:last-first},(_,i)=>first+i).map(row=><div className="tablet-thumb-row" key={row} style={{top:row*rowHeight,height:rowHeight}}>
-          {[row*2+1,row*2+2].filter(n=>n<=doc.numPages).map(n=><button className="tablet-thumb" type="button" key={n} aria-label={'跳到第 '+n+' 页'} aria-current={page===n?'page':undefined} data-overview-page={n} onClick={()=>onJump(n)}>
-            <Thumbnail doc={doc} page={n}/><span>{n}</span>
+          {sheets.slice(row*cols,row*cols+cols).map(sheet=>sheet.kind==='original'?<button className="tablet-thumb" type="button" key={'original-'+sheet.page} aria-label={'跳到第 '+sheet.page+' 页'} aria-current={!activeSupplement&&page===sheet.page?'page':undefined} data-overview-page={sheet.page} onClick={()=>onJump(sheet.page)}>
+            <Thumbnail doc={doc} page={sheet.page}/><span>{sheet.page}</span>
+          </button>:<button className="tablet-thumb tablet-thumb-supplement-button" type="button" key={sheet.page.id} aria-label={'跳到附页 '+sheet.index} aria-current={sheet.page.id===currentSupplement?'page':undefined} data-overview-supplement-id={sheet.page.id} onClick={()=>onSupplementJump(sheet.page.id)}>
+            <SupplementThumbnail page={sheet.page}/><span>附页 {sheet.index} · {SUPPLEMENT_TEMPLATES[sheet.page.template]}</span>
           </button>)}
         </div>)}
       </div>
@@ -158,7 +227,7 @@ export function TabletReaderTools({active,paperId,page,doc,pdfMode,dualMode,canS
       <div className="tablet-tool-menu-divider"/>
       <button type="button" data-tablet-menu-tool="customize" onClick={()=>setScreen('customize')}><SlidersHorizontal/><span>自定义快捷栏</span><ChevronRight/></button>
     </div>}
-    {screen==='overview'&&doc&&pdf&&<ThumbnailOverview doc={doc} page={page} onJump={n=>{close();onJump(n)}}/>}
+    {screen==='overview'&&doc&&pdf&&<ThumbnailOverview doc={doc} page={page} paperId={paperId} includeSupplements={pdfMode&&!dualMode&&addAvailable} onJump={n=>{close();onJump(n)}} onSupplementJump={supplementId=>{close();window.dispatchEvent(new CustomEvent('paperead:tablet:jump-supplement-page',{detail:{paperId,supplementId}}))}}/>}
     {screen==='margin'&&<div className="tablet-margin-options">
       <p>仅调整页面外侧留白，不修改 PDF 或批注。</p>
       {options.map(opt=><button type="button" key={opt.key} data-margin={opt.key} aria-pressed={prefs.margin===opt.key} onClick={()=>applyMargin(opt.key)}><i/><span><strong>{opt.label}</strong><small>{opt.description}</small></span>{prefs.margin===opt.key&&<Check/>}</button>)}

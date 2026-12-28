@@ -10,6 +10,12 @@ import '../tablet-supplement-pages.css'
 
 // Keep unsaved drafts visible even if the reader temporarily unmounts (mode/tab switch).
 const unsavedDrafts=new Map<string,SupplementPage>()
+export async function readSupplementOverview(paperId:string){
+ const saved=await listSavedSupplementPages(paperId)
+ const byId=new Map(saved.map(row=>[row.id,row]))
+ for(const row of unsavedDrafts.values())if(row.paperId===paperId)byId.set(row.id,row)
+ return orderedSupplementPages([...byId.values()])
+}
 type PagePatch=Partial<Pick<SupplementPage,'strokes'|'image'>>
 type Draw={id:number;bounds:InkBounds;tool:InkTool|'eraser';trace?:InkTrace;last:InkPoint;original:PdfStroke[];erased:PdfStroke[];changed:boolean}
 function StoredStroke({stroke}:{stroke:PdfStroke}){const path=savedInkPath(stroke);if(path)return <path d={path} fill={stroke.color} fillOpacity={stroke.opacity}/>
@@ -103,6 +109,17 @@ export function useTabletSupplementPages({paperId,total,enabled,active,scrollRef
  const remove=async(p:SupplementPage)=>{if(deleting.current.has(p.id))return;deleting.current.add(p.id);setRows(prev=>prev.filter(x=>x.id!==p.id));try{await deleteSupplementPage(p.paperId,p.id);unsavedDrafts.delete(p.id);setErrors(old=>{const n={...old};delete n[p.id];return n})}catch{setRows(prev=>orderedSupplementPages([...prev,unsavedDrafts.get(p.id)??p]));setErrors(old=>({...old,[p.id]:'附页删除失败，请重试。'}))}finally{deleting.current.delete(p.id)}}
  const focus=(id:string)=>{const target=Array.from(scrollRef.current?.querySelectorAll<HTMLElement>('[data-supplement-id]')??[]).find(x=>x.dataset.supplementId===id);if(target){onFocus();target.scrollIntoView({block:'start'});return true}return false}
  useLayoutEffect(()=>{if(jump.current&&focus(jump.current))jump.current=null},[rows])
+ useEffect(()=>{
+   if(!enabled||!active||!loaded)return
+   const jumpSupplement=(e:Event)=>{
+     const detail=(e as CustomEvent).detail
+     if(detail?.paperId!==paperId||typeof detail.supplementId!=='string'||!rowRef.current.some(row=>row.id===detail.supplementId&&row.paperId===paperId))return
+     if(!focus(detail.supplementId))jump.current=detail.supplementId
+   }
+   window.addEventListener('paperead:tablet:jump-supplement-page',jumpSupplement)
+   return()=>window.removeEventListener('paperead:tablet:jump-supplement-page',jumpSupplement)
+ },[enabled,active,loaded,paperId,scrollRef,onFocus])
+
  const add=async()=>{if(!dialog||busy)return;setBusy(true);try{const p=makeSupplementPage(paperId,position==='end'?total:dialog,position,template);await putSupplementPage(p);if(paperKey.current!==paperId)return;jump.current=p.id;setRows(prev=>orderedSupplementPages([...prev,p]));setDialog(null)}catch{setError('无法新增本地附页，请重新尝试。')}finally{setBusy(false)}}
  const render=(number:number,where:'before'|'after')=>enabled?rows.filter(p=>p.paperId===paperId&&(p.position===where&&p.anchorPage===number || where==='after'&&number===total&&p.position==='end')).map(p=><SupplementSheet key={p.id} page={p} width={displayWidth} viewportWidth={viewportWidth} tool={tool} error={errors[p.id]} onChange={change=>patch(p.id,change)} onRetry={unsavedDrafts.has(p.id)?()=>{const retry=unsavedDrafts.get(p.id);if(retry)enqueue(retry)}:undefined} onDelete={()=>void remove(p)} onReturn={()=>onReturn(Math.min(total,p.anchorPage))}/>):null
  const overlay=enabled&&active&&dialog!==null?createPortal(<div className="tablet-supplement-dialog" onPointerDown={e=>e.stopPropagation()} onPointerMove={e=>e.stopPropagation()} onPointerUp={e=>e.stopPropagation()} onPointerCancel={e=>e.stopPropagation()} role="dialog" aria-label="添加手写附页"><header><strong>添加手写附页</strong><button aria-label="关闭附页设置" onClick={()=>setDialog(null)}>×</button></header><p>附属于原文，不改变 PDF 或原始页码。</p><div className="tablet-supplement-positions">{Object.entries(SUPPLEMENT_POSITIONS).map(([v,l])=><button key={v} aria-pressed={position===v} onClick={()=>setPosition(v as SupplementPosition)}>{l}</button>)}</div><div className="tablet-supplement-templates">{Object.entries(SUPPLEMENT_TEMPLATES).map(([v,l])=><button key={v} aria-pressed={template===v} onClick={()=>setTemplate(v as SupplementTemplate)}><i data-template={v}/>{l}</button>)}</div><button className="tablet-supplement-add" disabled={busy} onClick={()=>void add()}>{busy?'正在添加…':'添加到文档'}</button>{error&&<p role="alert">{error}</p>}{rows.length>0&&<div className="tablet-supplement-existing"><strong>已有补充页</strong>{rows.map((p,i)=><button key={p.id} onClick={()=>{setDialog(null);if(!focus(p.id))jump.current=p.id}}>补充页 {i+1} · {p.position==='end'?'末尾':`原文${p.anchorPage}页${p.position==='before'?'前':'后'}`} · {SUPPLEMENT_TEMPLATES[p.template]}</button>)}</div>}</div>,document.body):null
