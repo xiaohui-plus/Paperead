@@ -135,7 +135,8 @@ try:
  print('PASS desktop pairing QR generated',flush=True)
  b=Browser('mobile')
  wait(lambda:b.js("!!document.querySelector('[data-library-file-import]') || !!document.querySelector('.sync-v2-panel')"),description='mobile library')
- if not b.js("!!document.querySelector('.sync-v2-panel')"):b.click('.sync-v2-library-indicator')
+ assert not b.js("!!document.querySelector('.sync-v2-panel') || !!document.querySelector('.sync-v2-library-indicator')"), 'fresh mobile must not be prompted to sync'
+ b.click('[data-nav-key=settings]');b.click('[data-category=sync]');b.textclick('打开设备同步')
  wait(lambda:b.js("document.querySelector('.sync-v2-panel')?.dataset.view==='scan'"),description='mobile pairing sheet')
  b.shot('mobile-pairing.png')
  b.textclick('使用配对码')
