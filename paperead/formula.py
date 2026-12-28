@@ -292,7 +292,11 @@ async def recognize_inline_math(
 
     async def one(block: Block, item: dict, bbox: list[float]) -> None:
         try:
-            page = doc[block.page - 1]
+            # Inline math can belong to a continuation on a later source page.
+            page_no = int(item.get("page") or block.page)
+            if not 1 <= page_no <= len(doc):
+                raise ValueError("invalid inline formula source page")
+            page = doc[page_no - 1]
             pix = page.get_pixmap(
                 clip=pymupdf.Rect(bbox), dpi=dpi, alpha=False
             )

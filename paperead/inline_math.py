@@ -459,7 +459,45 @@ def build_inline_math(spans: list[dict], ranges: list[tuple[int, int, dict]]) ->
         flush()
 
     flush()
-    return out
+    # In Word/Elsevier-style PDFs a variable and its displaced script may
+    # both use ordinary italic Times rather than a named math font. Recover
+    # only a single italic variable with a tightly adjacent, truly shifted
+    # small italic script in a line containing a relation. Author footnote
+    # numbers and ordinary italic prose are deliberately excluded.
+    if any(re.search(r"[=≤≥≈≠]", str(span.get("text", ""))) for span in spans):
+        covered = [(m.start, m.end) for m in out]
+        def italic(span):
+            return bool(int(span.get("flags") or 0) & 2) or bool(
+                re.search(r"Italic|Oblique|(?:^|[-_])It(?:$|[-_])", str(span.get("font", "")), re.I)
+            )
+        for base, script in zip(ranges, ranges[1:]):
+            a, b, left = base
+            c, d, right = script
+            x = str(left.get("text", "")).strip()
+            y = str(right.get("text", "")).strip()
+            if not (len(x) == 1 and x.isalpha() and x.isascii()
+                    and re.fullmatch(r"[A-Za-z0-9]{1,2}", y)
+                    and italic(left) and italic(right)):
+                continue
+            size = float(left.get("size") or 0)
+            small = float(right.get("size") or 0)
+            if size <= 0 or not 0.45 * size <= small < 0.88 * size:
+                continue
+            base_y = float((left.get("origin") or (0, baseline))[1])
+            script_y = float((right.get("origin") or (0, baseline))[1])
+            if abs(script_y - base_y) < size * 0.10:
+                continue
+            box1, box2 = left.get("bbox"), right.get("bbox")
+            if not box1 or not box2 or not -size * 0.2 <= box2[0] - box1[2] <= size * 0.35:
+                continue
+            if any(lo < d and hi > a for lo, hi in covered):
+                continue
+            tex = x + ("^" if script_y < base_y else "_") + "{" + y + "}"
+            bbox = (min(box1[0], box2[0]), min(box1[1], box2[1]),
+                    max(box1[2], box2[2]), max(box1[3], box2[3]))
+            out.append(InlineMath(a, d, tex, bbox, False, x + y))
+            covered.append((a, d))
+    return sorted(out, key=lambda item: item.start)
 
 
 def spans_with_offsets(spans: list[dict]) -> tuple[str, list[tuple[int, int, dict]]]:

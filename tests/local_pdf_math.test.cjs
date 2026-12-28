@@ -2,7 +2,7 @@ const test=require('node:test'),assert=require('node:assert/strict'),fs=require(
 const ts=require('../web/node_modules/typescript'),katex=require('../web/node_modules/katex')
 const cache=new Map
 function load(f){if(cache.has(f))return cache.get(f).exports;const m={exports:{}};cache.set(f,m);const code=ts.transpileModule(fs.readFileSync(f,'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,esModuleInterop:true}}).outputText;new Function('module','exports','require',code)(m,m.exports,n=>n==='katex'?katex:load(path.resolve(path.dirname(f),n+'.ts')));return m.exports}
-const {deriveVerifiedLocalMath:derive,selectLocalMathRuns:select}=load(path.resolve(__dirname,'../web/src/lib/localPdfMath.ts'))
+const {deriveExplicitDisplayEquation:explicit,deriveVerifiedLocalMath:derive,selectLocalMathRuns:select}=load(path.resolve(__dirname,'../web/src/lib/localPdfMath.ts'))
 const g=(text,x,baseline,size=10,w=5,fontName='math')=>({text,bbox:[x,baseline-size,x+w,baseline],height:size,baseline,fontName})
 test('actual glyph geometry creates a subscript and superscript, not flattened text guesses',()=>{
  const spans=[g('X',10,100,10,8),g('i',18,102,7,3),g('∈',24,100,10,7),g('X',34,100,10,8)]
@@ -28,4 +28,11 @@ test('formula ranges preserve exact surrounding prose, omit footnotes and acrony
  assert.equal(reconstructed+text.slice(last),text)
  const foot=[g('paper',0,100,10,20,'body'),g('2',20,96,7,4,'body'),g(' discusses the QRD method',28,100,10,120,'body')]
  assert.deepEqual(select({text:'paper2 discusses the QRD method',bbox:[0,90,148,100],height:10,baseline:100,spans:foot}),[])
+})
+
+test('explicit display equation uses exact printed script, separates number, never guesses missing geometry',()=>{
+ assert.deepEqual(explicit('E = m c^2 (1)'),{latex:'E = m c^{2}',number:'1'})
+ assert.deepEqual(explicit('x = y_i'),{latex:'x = y_{i}',number:''})
+ assert.equal(explicit('E = m c2 (1)'),undefined)
+ assert.equal(explicit('The result x = y_i'),undefined)
 })
