@@ -76,3 +76,13 @@ test('unconfigured relay does not offer OAuth or contact provider',async()=>{
   assert.equal(s.status,503)
  }finally{await new Promise(r=>server.close(r))}
 })
+
+
+test('provider must explicitly confirm the registered OAuth callback',async()=>{
+ const server=createRelay({clientKey:'fixture-client',clientSecret:'fixture-secret',fetcher:async()=>new Response(new URLSearchParams({oauth_token:'temp',oauth_token_secret:'secret'}))})
+ await new Promise(r=>server.listen(0,'127.0.0.1',r))
+ const base='http://127.0.0.1:'+server.address().port+P
+ const fetchReal=globalThis.fetch
+ globalThis.fetch=(url,init)=>fetchReal(url.replace('https://paperead.cn'+P,base),init)
+ try{await assert.rejects(startMobileZoteroOAuth(),/官网授权服务暂时不可用/)}finally{globalThis.fetch=fetchReal;await new Promise(r=>server.close(r))}
+})

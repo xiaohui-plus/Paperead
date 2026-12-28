@@ -99,7 +99,7 @@ export function createRelay({clientKey='',clientSecret='',fetcher=fetch,now=Date
     sessions.set(id,row)
     try{
      const data=await exchange('request',{oauth_callback:CALLBACK})
-     if(!token(data.oauth_token)||!token(data.oauth_token_secret)||data.oauth_callback_confirmed==='false'||requests.has(data.oauth_token)||!sessions.has(id))throw Error('provider')
+     if(!token(data.oauth_token)||!token(data.oauth_token_secret)||data.oauth_callback_confirmed!=='true'||requests.has(data.oauth_token)||!sessions.has(id))throw Error('provider')
      row.secret=data.oauth_token_secret;row.request=data.oauth_token;row.state='pending';requests.set(row.request,id)
      const q=new URLSearchParams({oauth_token:row.request,name:'Paperead mobile',library_access:'1',notes_access:'0',write_access:b.write===true?'1':'0',all_groups:'none'})
      return json(res,200,{session:id,authorize_url:ROOT+'authorize?'+q})
