@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import { researchApi, type ProjectKind, type ProjectSummary, type SessionSummary } from '../lib/researchApi'
-import { IconChevron, IconFolder, IconPlus, IconChat, IconSearch } from '../components/icons'
+import { IconChevron, IconFolder, IconPlus, IconSearch } from '../components/icons'
 import './research-workspace-shell.css'
 
 export interface ProjectOpenOptions {
@@ -28,18 +28,12 @@ interface Props {
 type SessionBucket = { items: SessionSummary[]; loading: boolean; error: string | null }
 type RenameTarget = { project: ProjectSummary; session: SessionSummary; draft: string }
 
-const expandedKey = (_kind: ProjectKind) => 'paperead:project-tree-expanded:unified'
+const expandedKey = (_kind: ProjectKind) => 'paperead:project-list-expanded:v2'
 
 function readExpanded(kind: ProjectKind): string[] | null {
   try {
     const raw = localStorage.getItem(expandedKey(kind))
-    if (raw === null) {
-      const previous = ['research', 'review'].flatMap(key => {
-        const value: unknown = JSON.parse(localStorage.getItem('paperead:project-tree-expanded:' + key) || '[]')
-        return Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : []
-      })
-      return previous.length ? [...new Set(previous)] : null
-    }
+    if (raw === null) return null
     const data: unknown = JSON.parse(raw)
     return Array.isArray(data) ? data.filter((item): item is string => typeof item === 'string') : null
   } catch {
@@ -67,6 +61,7 @@ export function SidebarProjects({
   const initial = useRef(readExpanded(kind)).current
   const seeded = useRef(initial !== null)
   const [expanded, setExpanded] = useState<string[]>(initial ?? [])
+  const [sectionOpen, setSectionOpen] = useState(true)
   const [buckets, setBuckets] = useState<Record<string, SessionBucket>>({})
   const bucketsRef = useRef<Record<string, SessionBucket>>({})
   const requestIds = useRef<Record<string, number>>({})
@@ -82,6 +77,7 @@ export function SidebarProjects({
   const [searchBusy, setSearchBusy] = useState(false)
   const [searchError, setSearchError] = useState('')
   const [fullText, setFullText] = useState(true)
+  const searching = searchOpen && !!searchText.trim()
   useEffect(() => {
     const q = searchText.trim()
     setSearchHits([])
@@ -135,12 +131,12 @@ export function SidebarProjects({
     }
   }, [storeBucket])
 
-  // Expand the initial project once for discoverability, or the active deep
-  // link. An intentionally collapsed tree stays collapsed on rerenders.
+  // The flat project list starts expanded; explicit user collapses persist.
+  // An active deep link is always made visible.
   useEffect(() => {
     if (!seeded.current && projects.length > 0) {
       seeded.current = true
-      setExpanded(prev => prev.length ? prev : [activeId ?? projects[0].id])
+      setExpanded(prev => [...new Set([...prev, ...projects.map(p => p.id)])])
     }
   }, [projects, activeId])
   useEffect(() => {
@@ -266,16 +262,21 @@ export function SidebarProjects({
 
   return (
     <div ref={treeRef} className="library-folders project-section research-project-tree" data-kind={kind}>
-      <div className="folders-head">
-        <span>项目</span>
-        <button className="icon-btn" title="搜索会话" aria-label="搜索会话" aria-expanded={searchOpen} onClick={() => { setSearchOpen(v => !v); setSearchText('') }}><IconSearch /></button>
-        <button className="icon-btn" title="新建项目" aria-label="新建项目" disabled={creating} onClick={onCreate}>
-          <IconPlus />
+      <div className="folders-head research-project-heading">
+        <button type="button" className="research-section-toggle" aria-expanded={sectionOpen} aria-controls="research-project-list"
+          title={sectionOpen ? '折叠项目列表' : '展开项目列表'} onClick={() => { setSectionOpen(v => !v); setSearchOpen(false); setSearchText('') }}>
+          <span>项目</span><IconChevron />
         </button>
+        <div className="research-heading-actions">
+          <button type="button" className="icon-btn research-heading-action" title="搜索会话" aria-label="搜索会话" aria-expanded={searchOpen}
+            onClick={() => { setSearchOpen(v => !v); setSectionOpen(true); setSearchText('') }}><IconSearch /></button>
+          <button type="button" className="icon-btn research-heading-action" title="新建项目" aria-label="新建项目" disabled={creating}
+            onClick={() => { setSectionOpen(true); setSearchOpen(false); setSearchText(''); onCreate() }}><IconPlus /></button>
+        </div>
       </div>
-      {searchOpen && <div className="research-session-search">
+      {sectionOpen && searchOpen && <div className="research-session-search">
         <input autoFocus aria-label="搜索科研会话" placeholder="搜索会话内容" value={searchText} onChange={e => setSearchText(e.target.value)} onKeyDown={e => { if (e.key === 'Escape') { setSearchOpen(false); setSearchText('') } }} />
-        {searchText.trim() && <div className="research-session-search-hits" aria-live="polite">
+        {searchText.trim() && <div className="research-session-search-hits" aria-live="polite" title={!fullText ? "离线时仅检索可用会话" : undefined}>
           {searchBusy ? <small>搜索中…</small> : searchError ? <small>{searchError}</small> : <>
             {searchHits.map(hit => {
               const project = projects.find(p => p.id === hit.projectId)
@@ -283,11 +284,10 @@ export function SidebarProjects({
               return <button key={hit.id} onClick={() => { openProject(project, { sessionId: hit.id }); setSearchOpen(false); setSearchText('') }}><strong>{hit.title || '未命名会话'}</strong><span>{project.name}{hit.snippet ? ' · ' + hit.snippet : ''}</span></button>
             })}
             {!searchHits.length && <small>没有匹配的会话</small>}
-            {!fullText && <small>仅部分会话内容可检索</small>}
           </>}
         </div>}
       </div>}
-      {loading && projects.length === 0 && (
+      {sectionOpen && loading && projects.length === 0 && (
         <div className="project-skeleton" aria-label="正在加载项目"><span /><span /><span /></div>
       )}
       {error && (
@@ -296,8 +296,8 @@ export function SidebarProjects({
         </div>
       )}
       {actionError && <p className="research-tree-error" role="alert">{actionError}</p>}
-      {projects.length > 0 && (
-        <nav className="project-list" aria-label="项目及会话">
+      {sectionOpen && !searching && projects.length > 0 && (
+        <nav id="research-project-list" className="project-list" aria-label="项目及会话">
           {projects.map(project => {
             const open = expanded.includes(project.id)
             const bucket = buckets[project.id]
@@ -308,12 +308,15 @@ export function SidebarProjects({
                   <button type="button" className="research-project-expand" title={open ? '折叠项目' : '展开项目'}
                     aria-label={(open ? '折叠 ' : '展开 ') + project.name} aria-expanded={open}
                     aria-controls={'project-sessions-'+project.id} onClick={()=>toggle(project.id)}>
-                    <IconChevron />
+                    <span className="research-folder-glyph" aria-hidden="true">
+                      {open ? <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinejoin="round" strokeLinecap="round"><path d="M3 18V6a2 2 0 0 1 2-2h4l2 3h8a2 2 0 0 1 2 2v1"/><path d="M3 18l3-8h16l-3.5 9H5a2 2 0 0 1-2-1Z"/></svg> : <IconFolder />}
+                    </span>
+                    <span className="research-folder-chevron" aria-hidden="true"><IconChevron /></span>
                   </button>
                   <button type="button" className="research-project-link" title={project.name}
                     aria-current={project.id === activeId && !activeSessionId ? 'page' : undefined}
                     onClick={() => openProject(project, { sessionId: null })}>
-                    <IconFolder/><span>{project.name}</span>
+                    <span>{project.name}</span>
                     {project.running && <i className="project-running" title="有会话正在运行"/>}
                   </button>
                   <button type="button" className="research-project-new-session" title="新建会话" aria-label={project.name+' 新建会话'}
@@ -347,7 +350,7 @@ export function SidebarProjects({
                             <button type="button" className="research-session-link" aria-current={current?'page':undefined}
                               title={session.title || '新会话'}
                               onClick={() => openProject(project, { sessionId: session.id })}>
-                              <IconChat/><span>{session.title || '新会话'}</span>
+                              <span>{session.title || '新会话'}</span>
                               {session.running && <i className="project-running" title="正在运行"/>}
                             </button>
                           )}
