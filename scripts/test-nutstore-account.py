@@ -270,6 +270,40 @@ def close_inspector(browser):browser.click('.cloud-inspector-header button')
 a=b=None
 try:
  wait(lambda:client.get(base+'/api/health').status_code==200,description='backend health')
+ if '--layout-only' in sys.argv:
+  account_folder.mkdir()
+  long_name='这是一篇很长的科研文献名称用于检验手机文件列表两行标题与真正PDF类型图标.pdf'
+  (account_folder/long_name).write_bytes(original)
+  (account_folder/'研究笔记.md').write_text('# Local layout fixture',encoding='utf8')
+  (account_folder/'其他类型.docx').write_bytes(b'fixture only')
+  (account_folder/'资料子目录').mkdir()
+  b=Browser('mobile');wait(lambda:b.js("!!document.querySelector('[data-library-file-import]')"))
+  open_nutstore(b,True);connect(b,'mobile-fixture-pass');cloud_home(b,True)
+  b.textclick('Paperead Library');wait(lambda:b.js("document.querySelectorAll('.nutstore-file-row').length===4"),40,'mobile cloud fixture list')
+  assert b.js("document.querySelector('.nutstore-file-list').dataset.view==='list'")
+  before=get_count()
+  for width,columns in ((390,3),(320,2)):
+   b.cdp('Emulation.setDeviceMetricsOverride',{'width':width,'height':844,'deviceScaleFactor':1,'mobile':True})
+   time.sleep(.3)
+   assert b.js("(()=>{const list=document.querySelector('.nutstore-file-list'),rows=[...list.querySelectorAll('.nutstore-file-row')];return document.documentElement.scrollWidth<=innerWidth&&list.scrollWidth<=list.clientWidth+1&&rows.every(r=>r.getBoundingClientRect().height>=64&&r.getBoundingClientRect().height<90)&&[...list.querySelectorAll('.nutstore-file-text b')].every(n=>getComputedStyle(n).webkitLineClamp==='2')&&list.querySelectorAll('.nutstore-mobile-filetype').length===3})()"),'flat list bounds'
+   assert b.js("[...document.querySelectorAll('.nutstore-mobile-filetype')].every(img=>img.complete&&img.naturalWidth>0)&&document.querySelector('.nutstore-mobile-subtitle').innerText.length>0")
+   assert b.js("document.querySelector('.nutstore-file-list').innerText.includes('云端') && document.querySelector('.nutstore-file-list').innerText.includes('5.0 MB')")
+   b.shot('mobile-list-'+str(width)+'.png')
+   b.click('.nutstore-mobile-view-toggle');wait(lambda:b.js("document.querySelector('.nutstore-file-list').dataset.view==='grid'"))
+   assert b.js("getComputedStyle(document.querySelector('.nutstore-file-list')).gridTemplateColumns.split(' ').length")==columns
+   assert b.js("document.documentElement.scrollWidth<=innerWidth && document.querySelector('.nutstore-file-list').scrollWidth<=document.querySelector('.nutstore-file-list').clientWidth+1")
+   b.shot('mobile-grid-'+str(width)+'.png')
+   b.click('.nutstore-mobile-view-toggle');wait(lambda:b.js("document.querySelector('.nutstore-file-list').dataset.view==='list'"))
+  assert get_count()==before,'view toggles must not fetch originals'
+  gets=select_inspector(b,long_name,True);assert gets==before;close_inspector(b)
+  select_inspector(b,long_name,True);b.click('.cloud-inspector-actions .btn.primary')
+  wait(lambda:hashlib.sha256(original).hexdigest() in received_hash(b,'V2 Desktop Synthetic'),75,'explicit layout fixture save');close_inspector(b)
+  cloud_home(b,True);b.textclick('Paperead Library');wait(lambda:b.js("document.querySelector('.nutstore-file-list')?.innerText.includes('本机已保存')"),45,'durable saved status shown in list')
+  assert get_count()>before;after=get_count();time.sleep(.5);assert get_count()==after
+  b.shot('mobile-list-saved-320.png')
+  assert put_count()==0 and no_pair(b)
+  print('PASS 320/390 compact list + grid, true icons, two-line titles, overflow bounds, selection/view toggle no READ; explicit save only then local status after reload',flush=True)
+  raise SystemExit(0)
  a=Browser('desktop');wait(lambda:a.js("!!document.querySelector('[data-library-file-import]')"),description='desktop library')
  assert not a.js("!!document.querySelector('[data-tour=nav-nutstore]')")
  open_nutstore(a,False);connect(a,'desktop-fixture-pass');cloud_home(a)

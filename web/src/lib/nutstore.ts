@@ -329,3 +329,20 @@ export async function rememberNutstoreSavedRef(account:string,group:string,entry
  const key=await savedOriginalRefKey(account,group,entry)
  if(key&&config?.account===account&&config?.group===group)await put(key,id)
 }
+
+/** Check all listed strong-version save receipts in a single local transaction.
+ * No cloud requests and no original-file reads. */
+export async function readNutstoreSavedRefs(account:string,group:string,entries:NutstoreEntry[]):Promise<Array<{entry:NutstoreEntry;id:string}>>{
+ await startNutstore();if(config?.account!==account||config?.group!==group)return []
+ const gen=generation,keys=await Promise.all(entries.map(async entry=>({entry,key:await savedOriginalRefKey(account,group,entry)})))
+ if(gen!==generation)return []
+ const d=await db()
+ try{
+  const store=d.transaction('private').objectStore('private')
+  const matches=await Promise.all(keys.map(({entry,key})=>new Promise<{entry:NutstoreEntry;id:string}|null>((resolve,reject)=>{
+   if(!key){resolve(null);return}
+   const r=store.get(key);r.onsuccess=()=>resolve(typeof r.result==='string'?{entry,id:r.result}:null);r.onerror=()=>reject(r.error)
+  })))
+  return gen===generation?matches.filter((value):value is {entry:NutstoreEntry;id:string}=>!!value):[]
+ }finally{d.close()}
+}
