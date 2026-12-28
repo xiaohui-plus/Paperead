@@ -1428,6 +1428,14 @@ async def zotero_cloud_browse(q: str = Query("",max_length=200), collection: str
         raise HTTPException(400,str(error)) from error
 
 
+@app.get("/api/zotero/web/cloud-details")
+async def zotero_cloud_details(key: str = Query(...,max_length=8)) -> dict:
+    try:
+        return await zotero_web.cloud_item_details(DATA_DIR,key)
+    except zotero_web.ZoteroWebError as error:
+        raise HTTPException(404,str(error)) from error
+
+
 @app.get("/api/zotero/web/cloud-pdf")
 async def zotero_cloud_pdf(key: str = Query(...,max_length=8)) -> Response:
     try:

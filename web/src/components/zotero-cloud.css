@@ -26,3 +26,5 @@
 .zotero-preview-body .pdf-preview-scroll{min-height:0;flex:1;overflow:auto;padding:6px;background:#edf2f8}
 .zotero-preview-body .pdf-preview-sheet{margin:0 auto 10px;background:white;box-shadow:0 2px 8px #2c446019;max-width:none}
 @media(max-width:819px){.zotero-preview-body .pdf-preview-toolbar{font-size:11px;gap:5px}.zotero-preview-body .pdf-preview-scroll{padding:3px}}
+
+.zotero-paper[data-focused=true]{border-color:#a8c5e4;background:#eaf2fc}

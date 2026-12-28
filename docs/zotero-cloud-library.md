@@ -17,3 +17,7 @@ The desktop upload endpoint validates nonempty selected IDs and personal-library
 ## Verification
 
 31 Python tests passed (existing Zotero OAuth and Agent tests, new real local-store synthetic API tests for directory/page filtering, exact selected download/ upload, no unrelated remote writes/downloads, read-only and different-scope protection, official storage URL allowlist). Node MD5 vectors match Node crypto across padding/block boundaries; full frontend TypeScript compilation passed. First isolated desktop Edge run verified account, directory/search, list/grid, rendered PDF, explicit selected download and upload, using fake Zotero and actual local library store. Mobile native API command is code-only pending Android/iOS toolchain compile and physical device test. The separate browser fixture exercises the native request adapter with mock invoke; this is not a real Zotero account or Rust runtime test. No production service, credentials or private user documents were accessed.
+
+## 文献详情
+
+点击 Zotero 条目仅查询该单条的书目信息和附件元数据，不读取 PDF 文件字节。桌面/宽平板右侧保留文献列表与可滚动信息栏，手机显示底部详情。预览与保存为显式按钮；多附件列出真实文件名称和状态，当前预览/保存针对首个可读取的 PDF，不把本地链接与 WebDAV 文件误标为可读。批量勾选模式与当前详情焦点独立。没有元数据的字段不显示，DOI 与 URL 仅作文本展示。

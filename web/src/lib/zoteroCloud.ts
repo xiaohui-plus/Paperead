@@ -8,6 +8,7 @@ export const ZOTERO_CLOUD_CHANGED='paperead:zotero-cloud-changed'
 export const ZOTERO_KEY_PAGE='https://www.zotero.org/settings/keys/new'
 export type ZoteroCloudStatus={configured:boolean;verified:boolean;username:string;userId:string;libraryType:'user'|'group';groupId:string;canWrite:boolean;oauthAvailable:boolean;native:boolean;error?:string}
 export type CloudZoteroItem=ZoteroItem & {attachment_unknown?:boolean;local_id?:string}
+export type CloudZoteroDetails={fields:Record<string,string>;attachments:Array<{key:string;filename:string;content_type:string;available_pdf:boolean;link_mode:string}>;preview_key:string}
 export type CloudZoteroCollection={key:string;name:string;parent:string;items:number}
 export type CloudZoteroPage=Omit<ZoteroPage,'items'> & {items:CloudZoteroItem[]}
 export type LocalZoteroPaper={id:string;title:string;authors:string;filename:string;size:number;uploaded?:boolean;partial?:boolean}
@@ -131,6 +132,25 @@ export async function zoteroCloudItems(params:{collection:string;q:string;start:
  for(const item of items)if(item.local_id&&!await hasOffline(item.local_id)){item.local_id=undefined;item.imported=false}
  const total=reply.total??params.start+rows.length
  return {items,total,start:params.start,limit:50,has_more:reply.total!=null?params.start+rows.length<reply.total:rows.length===50}
+}
+export async function zoteroCloudDetails(item:CloudZoteroItem):Promise<CloudZoteroDetails>{
+ if(!isNativeMobileShell())return desktopJson<CloudZoteroDetails>('/api/zotero/web/cloud-details?key='+encodeURIComponent(item.key))
+ const c=nativeActive(),reply=await nativeRequest(c,'item',{item_key:item.key})
+ if(nativeConfig!==c)throw new Error('Zotero 账号已更改')
+ const top=reply.data as any,d=top?.data||{}
+ if(rowKey(top)!==item.key||d.parentItem)throw new Error('Zotero 文献不存在')
+ const children:any[]=d.itemType==='attachment'?[top]:[]
+ if(d.itemType!=='attachment')for(let start=0;start<5000;start+=50){
+  const page=await nativeRequest(c,'children',{item_key:item.key,start})
+  if(nativeConfig!==c)throw new Error('Zotero 账号已更改')
+  const rows=Array.isArray(page.data)?page.data:[]
+  children.push(...rows.filter(x=>x.data?.parentItem===item.key))
+  if(rows.length<50||page.total!=null&&start+rows.length>=page.total)break
+ }
+ const attachments=children.filter(x=>x.data?.itemType==='attachment').map(x=>({key:rowKey(x),filename:String(x.data.filename||x.data.title||''),content_type:String(x.data.contentType||''),available_pdf:!!pdfAttachment(x),link_mode:String(x.data.linkMode||'')}))
+ const fields:Record<string,string>={}
+ for(const name of ['date','volume','issue','pages','publisher','place','language','ISBN','ISSN','abstractNote','edition','dateAdded','dateModified'])fields[name]=String(d[name]||'')
+ return {fields,attachments,preview_key:attachments.find(x=>x.available_pdf)?.key||''}
 }
 function boundedUtf8(value:string,limit:number){
  const encoder=new TextEncoder();let result='',used=0
