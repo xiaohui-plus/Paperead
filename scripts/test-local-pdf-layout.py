@@ -38,6 +38,11 @@ for row,y in [(['Metric','Value','Status'],335),(['A','0.82','Ready'],351),(['B'
 line(p2,50,389,'Table 3: Measurements.',10)
 p3=doc.new_page(width=600,height=800);p3.insert_image(p3.rect,stream=buf.getvalue())
 doc.save(pdf);doc.close()
+blank=run/'synthetic-blank.pdf'
+doc=fitz.open();doc.new_page(width=600,height=800);doc.save(blank);doc.close()
+scan=run/'synthetic-scan-only.pdf'
+doc=fitz.open();p_scan=doc.new_page(width=600,height=800);p_scan.insert_image(p_scan.rect,stream=buf.getvalue());doc.save(scan);doc.close()
+
 acl=root/'.tmp'/'mobile-reflow-quality'/'acl-public-test.pdf'
 tag=uuid.uuid4().hex[:8]
 html=root/'web'/('.tmp-layout-'+tag+'.html');tsx=root/'web'/('.tmp-layout-'+tag+'.tsx')
@@ -162,6 +167,16 @@ try:
  js("[...document.querySelectorAll('#reader figure')].find(f=>f.innerText.includes('未进行 OCR'))?.scrollIntoView({block:'center'})")
  time.sleep(.4);snap('reflow-scan-render.png')
  print('PASS actual Reader rendering: KaTeX, table, translation, scanned page warning')
+ for target in (blank, scan):
+  js("document.getElementById('status').textContent='';delete window.layout;delete window.layoutError")
+  result=extract(target)
+  assert result['indexedPages']==1
+  if target==blank:
+   assert result['blocks']==[] and result['images']==[],result
+  else:
+   assert len(result['blocks'])==1 and result['blocks'][0]['kind']=='figure' and not result['blocks'][0]['translatable']
+   assert '未进行 OCR' in result['blocks'][0]['caption'] and result['images'][0]['size']>100
+ print('PASS mobile pure blank has no fabricated blocks; real scan preserves non-translatable original image')
  if os.environ.get('PAPEREAD_TEST_PUBLIC_PDF')=='1' and acl.is_file():
   js("document.getElementById('status').textContent='';delete window.layout;delete window.layoutError")
   result=extract(acl)

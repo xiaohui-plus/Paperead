@@ -5669,9 +5669,16 @@ async def _parse_task(paper_id: str, vision_config: LLMConfig | None = None) -> 
             )
             log.warning("解析为空（疑似扫描版）：%s", paper_id)
             return
+        # A source-page image makes the original readable, not translated.
+        # Use the same eligibility contract as translation jobs; incidental
+        # page labels or other non-translateable material cannot mark a scan ready.
+        scan_only = (
+            any(b.source_page_image for b in parsed.blocks)
+            and not build_manifest([b.to_dict() for b in parsed.blocks], paper_id)["eligible_total"]
+        )
         # 配了识图模型就把显示公式转成 LaTeX；阅读页优先用 KaTeX 矢量渲染，
         # 识别失败或没配置时自动回落到裁图，不影响阅读。
-        cfg = vision_config or _vision_config
+        cfg = None if scan_only else (vision_config or _vision_config)
         if cfg is not None:
             try:
                 stats = await asyncio.wait_for(
@@ -5736,14 +5743,16 @@ async def _parse_task(paper_id: str, vision_config: LLMConfig | None = None) -> 
             blocks.append(d)
         store.write_blocks(paper_id, blocks)
         store.update(
-            paper_id, status="ready", blocks=len(blocks),
-            pages=parsed.page_count, columns=parsed.columns, error="",
+            paper_id, status="failed" if scan_only else "ready", blocks=len(blocks),
+            pages=parsed.page_count, columns=parsed.columns,
+            error=("扫描版或无可提取正文文本：已保留原页图像，未进行 OCR，暂无法全文翻译。" if scan_only else ""),
             # 重新解析会生成全新的 blocks；旧的已译计数不再成立
             translated=0,
         )
         log.info("解析完成 %s：%d 块", paper_id, len(blocks))
         # 手动上传的 PDF 只有正文；解析完再按 DOI/标题补题录摘要，检索时才能按摘要筛选。
-        asyncio.create_task(_abstract_task(paper_id))
+        if not scan_only:
+            asyncio.create_task(_abstract_task(paper_id))
     except Exception as e:
         log.exception("解析失败 %s", paper_id)
         store.update(paper_id, status="failed", error=str(e)[:300])
