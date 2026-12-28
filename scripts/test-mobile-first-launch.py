@@ -19,6 +19,8 @@ dist = pathlib.Path(os.environ.get('PAPEREAD_TEST_WEB_DIST', root / 'web' / 'dis
 assert (dist / 'index.html').is_file(), 'build frontend first'
 requests = []
 class Handler(http.server.SimpleHTTPRequestHandler):
+    # Windows registry MIME mappings can label .mjs as text/plain; production Paperead explicitly serves JavaScript.
+    extensions_map = {**http.server.SimpleHTTPRequestHandler.extensions_map, '.mjs': 'text/javascript', '.js': 'text/javascript'}
     def __init__(self,*args,**kwargs): super().__init__(*args,directory=str(dist),**kwargs)
     def log_message(self,*args): pass
     def do_GET(self):
