@@ -17,6 +17,7 @@
     "allow-check-apk-update",
     "allow-install-apk-update",
     "allow-native-sync-background",
-    "allow-nutstore-request"
+    "allow-nutstore-request",
+    "allow-zotero-cloud-request"
   ]
 }

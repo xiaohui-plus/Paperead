@@ -1,4 +1,6 @@
 import { AutoDeviceSyncPanel } from './AutoDeviceSyncPanel'
+import { ZoteroConnectionPanel, openZoteroCloudPage } from './ZoteroConnectionPanel'
+import { ZoteroImportDialog } from './ZoteroImportDialog'
 import { NutstorePanel } from './NutstorePanel'
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import {
@@ -327,9 +329,16 @@ export function FileSyncDialog({
   }
   return (
     <SyncShell open={open} onClose={onClose} tone="zotero">
-      <ZoteroSyncPane onSynced={onSynced} />
+      <ZoteroConnectionGateway onSynced={onSynced} onClose={onClose}/>
     </SyncShell>
   )
+}
+
+function ZoteroConnectionGateway({onSynced,onClose}:{onSynced:()=>void;onClose:()=>void}){
+ const [legacy,setLegacy]=useState(false)
+ return <div className="file-sync-pane"><ZoteroConnectionPanel compact onBrowse={()=>{onClose();openZoteroCloudPage()}}/>
+ {!isMobileShell()&&<div style={{textAlign:'center',padding:12}}><button className="btn ghost" onClick={()=>setLegacy(true)}>从本机 Zotero 导入（兼容模式）</button></div>}
+ {legacy&&<ZoteroImportDialog open onClose={()=>setLegacy(false)} onImported={()=>{onSynced();setLegacy(false)}}/>}</div>
 }
 
 function PhoneSyncPane({onSynced}:{onSynced:()=>void}){
@@ -344,7 +353,7 @@ function PhoneSyncPane({onSynced}:{onSynced:()=>void}){
 
 // ── Zotero ──────────────────────────────────────────────
 
-function ZoteroSyncPane({ onSynced }: { onSynced: () => void }) {
+export function ZoteroSyncPane({ onSynced }: { onSynced: () => void }) {
   const previewDrag = useDialogDrag<HTMLDivElement>()
   const alive = useRef(true)
   const [direction, setDirection] = useState<ZoteroDirection>('pull')
@@ -429,13 +438,7 @@ function ZoteroSyncPane({ onSynced }: { onSynced: () => void }) {
       setItems((prev) => (append ? [...prev, ...page.items] : page.items))
       setTotal(page.total)
       setHasMore(page.has_more)
-      setChecked((prev) => {
-        const next = append ? new Set(prev) : new Set<string>()
-        for (const item of page.items) {
-          if (item.pdf && !item.imported) next.add(item.key)
-        }
-        return next
-      })
+      setChecked(prev=>append?new Set(prev):new Set())
     } catch (loadError) {
       if (!append) {
         setItems([])
@@ -462,9 +465,7 @@ function ZoteroSyncPane({ onSynced }: { onSynced: () => void }) {
     try {
       const list = await listPapers()
       setPapers(list)
-      setCheckedPapers(
-        new Set(list.filter((item) => item.status === 'ready').map((item) => item.id)),
-      )
+      setCheckedPapers(new Set())
     } catch {
       setPapers([])
     }
@@ -633,13 +634,13 @@ function ZoteroSyncPane({ onSynced }: { onSynced: () => void }) {
 
   const pdfUrl = (key: string) => (cloud ? zoteroWebPdfUrl(key) : zoteroPdfUrl(key))
 
-  const push = async (all = false) => {
-    if (!all && checkedPapers.size === 0) return
+  const push = async () => {
+    if (checkedPapers.size === 0) return
     setSyncing(true)
     setError('')
     setNotice('')
     try {
-      const next = await pushZoteroWeb(all ? [] : [...checkedPapers])
+      const next = await pushZoteroWeb([...checkedPapers])
       setReport(next)
       setWeb((prev) =>
         prev ? { ...prev, last_sync: next.finished_at, last_report: next } : prev,
@@ -910,17 +911,11 @@ function ZoteroSyncPane({ onSynced }: { onSynced: () => void }) {
                 <button
                   className="btn primary"
                   disabled={syncing || !web?.configured || checkedPapers.size === 0}
-                  onClick={() => void push(false)}
+                  onClick={() => void push()}
                 >
                   {syncing ? '同步中…' : '推送选中'}
                 </button>
-                <button
-                  className="btn"
-                  disabled={syncing || !web?.configured}
-                  onClick={() => void push(true)}
-                >
-                  全部推送
-                </button>
+
               </>
             )}
             <CheckAll

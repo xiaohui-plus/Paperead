@@ -18,6 +18,7 @@ fn main() {
             "install_apk_update",
             "native_sync_background",
             "nutstore_request",
+            "zotero_cloud_request",
         ]),
     );
     tauri_build::try_build(attributes).expect("failed to run tauri-build");
