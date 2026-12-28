@@ -229,6 +229,8 @@ try:
   node=cdp('DOM.querySelector',{'nodeId':root_node,'selector':'input[data-library-file-import]'})['nodeId']
   cdp('DOM.setFileInputFiles',{'nodeId':node,'files':[str(first),str(second)]})
   wait(lambda:js("document.querySelectorAll('.mobile-home-grid .paper-card[data-paper-id]').length===2"),60)
+  js("document.querySelector('[aria-label=\"网格\"]').click()")
+  wait(lambda:js("!!document.querySelector('.mobile-home-grid:not(.is-list)')"))
   ids=js("[...document.querySelectorAll('.mobile-home-grid .paper-card[data-paper-id]')].map(e=>e.dataset.paperId)")
   time.sleep(.6)
   def coords(sel,offset=.32):
@@ -891,7 +893,7 @@ try:
  assert not js("!!document.querySelector('.mobile-folder-trigger,.mobile-tablet-folders')")
  snap('phone-notes-nav.png')
  clicktext('.mobile-library-nav nav button','文献')
- wait(lambda:js("!!document.querySelector('.mobile-new-folder')"))
+ wait(lambda:js("!!document.querySelector('.mobile-new-folder,.mobile-library-start-folder')"))
  print('PASS mobile notes bottom nav without folder entry')
  # All mobile settings categories use full-height drill-in pages, not a
  # scaled desktop panel, and model editor stays reachable with keyboard.
@@ -975,7 +977,7 @@ try:
  click('.settings-page [aria-label="返回主界面"]')
  wait(lambda:js("!document.querySelector('.settings-page[role=dialog]')"))
 
- click('.mobile-new-folder')
+ click('.mobile-new-folder,.mobile-library-start-folder')
  wait(lambda:js("!!document.querySelector('.mobile-library-edit input')"))
  js("document.querySelector('.mobile-library-edit input').focus()")
  cdp('Input.insertText',{'text':'Course notes'})

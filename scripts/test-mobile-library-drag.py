@@ -119,16 +119,18 @@ try:
  cdp('Runtime.enable');cdp('Page.enable');cdp('Network.enable');cdp('Network.setBlockedURLs',{'urls':['https://*','http://localhost:*']})
  url=f'http://127.0.0.1:{port}/?edition=mobile'
  size(360,792);cdp('Page.navigate',{'url':url})
- wait(lambda:js("!!document.querySelector('.mobile-new-folder') && !!document.querySelector('.library-main')"))
+ wait(lambda:js("!!document.querySelector('.mobile-library-start-folder') && !!document.querySelector('.library-main')"))
  assert not js("!!document.querySelector('.mobile-folder-trigger') || !!document.querySelector('.library-notice')")
- assert js("getComputedStyle(document.querySelector('.mobile-home-grid')).gridTemplateColumns.split(' ').length===3")
- assert js("!document.querySelector('.workspace-library-heading p') && !!document.querySelector('.mobile-library-grid-heading .library-toolbar')")
+ assert js("!document.querySelector('.workspace-library-heading p') && !document.querySelector('.library-search')")
  files=[]
  for i in range(3):
   f=run/f'fixture-{i}.pdf';d=fitz.open();page=d.new_page();page.insert_text((70,80),f'Mobile grid paper {i}',fontsize=18);d.set_metadata({'title':f'Mobile grid paper {i}'});d.save(f);d.close();files.append(str(f))
  root_node=cdp('DOM.getDocument')['root']['nodeId'];node=cdp('DOM.querySelector',{'nodeId':root_node,'selector':'input[type=file][data-library-file-import]'})['nodeId']
  cdp('DOM.setFileInputFiles',{'nodeId':node,'files':files})
  wait(lambda:js("document.querySelectorAll('.mobile-home-grid .paper-card[data-paper-id]').length===3"),60)
+ js("document.querySelector('[aria-label=\"网格\"]').click()")
+ wait(lambda:js("!!document.querySelector('.mobile-home-grid:not(.is-list)')"))
+ assert js("getComputedStyle(document.querySelector('.mobile-home-grid')).gridTemplateColumns.split(' ').length===3 && !!document.querySelector('.mobile-library-grid-heading .library-toolbar')")
  time.sleep(.4)
  def ids(scope=''):
   return js("[...document.querySelectorAll('[data-mobile-scope='+JSON.stringify("+json.dumps(scope)+")+'] .paper-card[data-paper-id]')].map(n=>n.dataset.paperId)")

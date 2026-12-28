@@ -84,7 +84,17 @@ def validate(width,height,edition,ua):
         cdp('DOM.setFileInputFiles',{'nodeId':input_id,'files':fixtures})
         wait(lambda:js("document.querySelectorAll('[data-mobile-entry]').length>=3 && !!document.querySelector('.library-search')"),45)
         assert not js("!!document.querySelector('.mobile-library-start')")
+        if width<820:
+            assert js("!!document.querySelector('.mobile-home-grid.is-list') && document.querySelectorAll('.mobile-paper-type-icon').length===3")
+        else:
+            assert js("!!document.querySelector('.mobile-home-grid:not(.is-list)')")
         (run/(edition+'-populated-library.png')).write_bytes(base64.b64decode(cdp('Page.captureScreenshot',{'format':'png'})['data']))
+        if width<820:
+            click('[aria-label="网格"]')
+            wait(lambda:js("!!document.querySelector('.mobile-home-grid:not(.is-list)') && getComputedStyle(document.querySelector('.mobile-home-grid')).gridTemplateColumns.split(' ').length===3"))
+            (run/(edition+'-grid-library.png')).write_bytes(base64.b64decode(cdp('Page.captureScreenshot',{'format':'png'})['data']))
+            click('[aria-label="列表"]')
+            wait(lambda:js("!!document.querySelector('.mobile-home-grid.is-list') && localStorage.getItem('paperead.mobile.libraryView.v2')==='list'"))
         click('[data-nav-key=settings]');click('[data-category=sync]')
         wait(lambda:js("[...document.querySelectorAll('button')].some(e=>e.textContent.includes('打开设备同步'))"))
         js("[...document.querySelectorAll('button')].find(e=>e.textContent.includes('打开设备同步')).click()")
