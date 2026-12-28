@@ -49,3 +49,30 @@ def test_official_resource_limit_and_provider_strictness(tmp_path):
         for url in ["https://api.deepseek.com.evil.example/v1","https://api.deepseek.com/v1?x=1","https://api.deepseek.com:444/v1","https://a@api.deepseek.com/v1"]:
             assert c.post(PREFIX,headers={**h,"X-Paperead-Model-Base":url},content=pdf()).status_code==400
         assert c.post(PREFIX,headers={**h,"Content-Length":str(HOSTED_BYTES+1)},content=b"").status_code==413
+
+
+def test_hosted_phase_uses_verified_completed_pages_only(tmp_path,monkeypatch):
+    import asyncio
+    import pymupdf as fitz
+    from server import hosted_pdf_engine as h
+    source=tmp_path/"source.pdf";dest=tmp_path/"dest.pdf"
+    with fitz.open() as doc:
+        for i in range(2):
+            page=doc.new_page()
+            page.insert_text((60,100),f"Synthetic source page {i}",fontsize=12)
+        doc.save(source)
+    monkeypatch.setattr(h.Path,"symlink_to",lambda self,*a,**kw:self.mkdir())
+    seen=[]
+    async def process(part,out,temp,cfg,env,deadline,should_cancel,report):
+        for stage in ("parse","parse","translate","translate","unknown","typeset","save"):
+            report(stage,999,999)  # must not leak stage counters into page progress
+        with fitz.open(part) as original, fitz.open() as translated:
+            page=translated.new_page(width=original[0].rect.width,height=original[0].rect.height)
+            page.insert_text((60,100),"测试译文",fontname="china-s",fontsize=12)
+            translated.save(out/"part.mono.no_watermark.pdf")
+    monkeypatch.setattr(h,"_process",process)
+    async def run():
+        await h.run(source,{"lang":"zh-Hans"},on_progress=lambda *args:seen.append(args),should_cancel=lambda:False,save_pdf=dest,timeout=30,qps=2,private_home=tmp_path/"job")
+    asyncio.run(run())
+    phases=["prepare","parsing","translate","typesetting","saving"]
+    assert seen==[(stage,0,2) for stage in phases]+[("pages",1,2)]+[(stage,1,2) for stage in phases]+[("pages",2,2)]

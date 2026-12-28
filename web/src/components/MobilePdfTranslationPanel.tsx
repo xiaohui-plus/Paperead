@@ -12,14 +12,15 @@ export function MobilePdfTranslationPanel({translation,onSettings}:{
   const cancelable=['checking','uploading','running','downloading'].includes(state.phase)
   const total=Number(state.job?.total)||0,current=Math.max(0,Number(state.job?.current)||0)
   const fraction=total>0?Math.min(current,total):0
+  const hostedPages=hosted&&state.phase==='running'&&['prepare','pages','parsing','translate','typesetting','saving'].includes(state.job?.stage||'')
   return <div className="mobile-pdf-translation-panel" role="status" aria-live="polite" data-phase={state.phase}>
     <section>
       <span className="mobile-pdf-translation-label">{hosted?'云端 · 原版式 PDF':'电脑协同 · 原版式 PDF'}</span>
       <h3>{busy?'PDF 翻译进行中':state.phase==='unavailable'?'翻译服务暂不可用':state.phase==='canceled'?'任务已取消':state.phase==='error'?'PDF 翻译暂未完成':'保留原版式翻译'}</h3>
       <p>{state.message}</p>
       {state.phase==='running'&&state.job?.stage&&<small>{stages[state.job.stage]||'处理中'}</small>}
-      {busy&&(total>0?<progress value={fraction} max={total} aria-label="当前翻译阶段进度"/>:<progress aria-label="服务器正在处理"/>)}
-      {total>0&&busy&&<small>{fraction} / {total} · 当前阶段</small>}
+      {busy&&(total>0?<progress value={fraction} max={total} aria-label={hostedPages?'已完成页数':'当前翻译阶段进度'}/>:<progress aria-label="服务器正在处理"/>)}
+      {total>0&&busy&&<small>{hostedPages?'已完成 '+fraction+' / '+total+' 页':fraction+' / '+total+' · 当前阶段'}</small>}
       {!busy&&!state.canResume&&['prompt','unavailable','error','canceled'].includes(state.phase)&&<div className="mobile-pdf-worker-select" role="group" aria-label="翻译方式">
         <button aria-pressed={hosted} onClick={()=>chooseWorker('official')}>云端翻译</button>
         <button aria-pressed={!hosted} onClick={()=>chooseWorker('paired')}>配对电脑</button>

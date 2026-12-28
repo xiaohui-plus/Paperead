@@ -145,8 +145,19 @@ async def run(source,cfg,*,on_progress,should_cancel,save_pdf,timeout,qps,privat
                 with fitz.open() as piece:
                     piece.insert_pdf(doc,from_page=start,to_page=end-1)
                     piece.save(part,garbage=3,deflate=True)
-                on_progress("pages",start,pages)
-                await _process(part,out,temp,cfg,env,deadline,should_cancel,lambda *_:None)
+                # Report the actual current engine stage without treating its
+                # paragraph counters as whole-document progress. A page is only
+                # counted as complete once its translated PDF is validated.
+                phase = "prepare"
+                on_progress(phase,start,pages)
+                def report_phase(stage, _done, _total):
+                    nonlocal phase
+                    label = {"parse":"parsing","translate":"translate",
+                             "typeset":"typesetting","save":"saving"}.get(stage)
+                    if label and label != phase:
+                        phase = label
+                        on_progress(phase,start,pages)
+                await _process(part,out,temp,cfg,env,deadline,should_cancel,report_phase)
                 candidates=sorted([p for p in out.rglob("*.pdf") if ".mono." in p.name and ".decompressed" not in p.name],key=lambda p:(".no_watermark" not in p.name,len(p.name)))
                 if not candidates:raise EngineError("translated output missing",code="output_missing")
                 with fitz.open(candidates[0]) as translated:
