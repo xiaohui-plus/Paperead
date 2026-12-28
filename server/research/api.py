@@ -365,6 +365,8 @@ def build_router(
     ``data_dir`` 用来定位应用级设置（综述模板），缺省时从 ``research`` 目录回退。
     """
     router = APIRouter(prefix="/api/research", tags=["research"])
+    from server.research.workspace_manifest_api import workspace_manifest_router
+    router.include_router(workspace_manifest_router(store))
     pump = _AgentEventPump(store)
 
     # 进程重启后把卡在 running 的会话标回 idle，由 server.main 的 lifespan

@@ -38,3 +38,16 @@ C. 账户及私有同步 API：清单版本、按需上传下载、断点续传�
 D. 移动端：只同步结构/摘要，点击下载文件，离线修改/批注队列、断网续传。
 
 本次未创建联网账户、未在服务器部署同步服务，也未上传或移动用户的项目文件。
+
+## Local manifest foundation v1 (2026-12-28)
+
+Implemented an opt-in **local-only** metadata layer in `server/research/workspace_manifest.py` and `workspace_manifest_api.py`. Existing project file operations and all DS Harness conversation logs remain unchanged. No existing project is scanned or registered on startup; the separate `workspace-manifests.db` is created only on a confirmed bind.
+
+- Local project ID is associated with its own random workspace ID, a persistent local device ID and a device-only absolute root. A deliberate rebind after moving the folder retires the old manifest rather than interpreting all missing files as deletions; the new workspace has its own ID/cursor. No files are copied or moved.
+- An explicit selection of 1–100 relative file paths is hashed in bounded chunks (200 MiB/file, 500 MiB/batch). No recursive scan, network upload or automatic sync starts. Hidden, credential, cache, build and dependency paths, symlinks and Windows reparse points are rejected. Path case/Unicode collisions are rejected so cross-platform exchange cannot silently alias two files.
+- A versioned local delta log contains file IDs, relative paths, SHA-256, size, per-file revision, tombstone and monotonically increasing workspace cursor. Unchanged content is not emitted. A new scan or explicit metadata rename/tombstone requires the current cursor, and rename/tombstone require the exact file revision. Rebinding or a missing file never creates an implicit tombstone. Rename validates the selected target hash and preserves the file ID. Tombstones change metadata only and never remove the source file.
+- Local read-only conflict preflight checks a base revision against current metadata; a stale base is a conflict, not an overwrite. Nothing applies foreign content to disk.
+
+Local developer API prefix: `/api/research/projects/{project_id}/workspace-manifest`, loopback + explicit `X-Paperead-Local-Action: workspace-manifest` required, cross-origin requests rejected. GET status is harmless before binding. POST `/bind` requires `confirmed:true` (optional `replace:<old workspace id>` for changed roots); POST `/scan` requires workspace_id/cursor/paths; POST `/rename` and `/tombstone` require workspace_id/cursor/file_id/revision/confirmed (rename also requires target). GET `/changes?workspace_id=...&after=...&limit=...` pages at a snapshot cursor. No absolute root is returned in change records. This API is a foundation for a later user-facing project sync UI, not a mobile or cloud sync endpoint.
+
+Verify with `python -m pytest tests/test_workspace_manifest.py tests/test_workspace_pagination.py` (synthetic temporary files only). Cross-device encrypted transport, shared workspace-ID adoption, content exchange, user-facing workspace sync controls, mobile offline queue, remote conflict resolution and DSH session-workspace association remain unimplemented. No user files, model keys, or production server were accessed.
