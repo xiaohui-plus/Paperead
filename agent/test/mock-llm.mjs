@@ -272,6 +272,12 @@ const server = createServer(async (req, res) => {
 
   if (info.kind === 'title') return streamText(res, 'DSH 接入回归')
   if (info.kind === 'compaction') return streamText(res, '压缩摘要：早期对话已折叠。')
+  if (info.kind === 'main' && process.env.MOCK_NATIVE_APPROVAL === '1' && info.prompt === '创建合成审批测试文件。') {
+    return streamToolCall(res, 'call_native_approval', 'write', {
+      file_path: 'approval-synthetic.md', content: 'synthetic only',
+      sandbox_permissions: 'danger-full-access', justification: '仅用于隔离的模拟审批拒绝测试',
+    }, '原版审批合成验证')
+  }
   if (info.kind === 'main' && allText(body).includes('ZOTERO_TOOL_REGRESSION')) {
     return streamToolCall(res, 'call_zotero', 'zotero_search',
       { query: 'immune HCC', collection: 'COLL0001', limit: 5 }, 'Zotero 工具回归')

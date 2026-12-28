@@ -32,6 +32,12 @@
 # v0.4 native DeepSeek uses Anthropic Messages only. Reuse official pi-ai
 # OpenAI-compatible adapter for our existing multi-provider proxy; keep the
 # legacy route id so stored model selections are not silently lost.
+# Official native composer defaults to the same proxy-backed route as Paperead.
+- id: agent-default-model
+  config:
+    provider: deepseek-official
+    model: !!js process.env.PAPEREAD_MODEL || 'deepseek-v4-flash'
+
 - id: llm-pi-ai
   config:
     providers:

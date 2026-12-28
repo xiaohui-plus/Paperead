@@ -991,6 +991,44 @@ def build_router(
             raise HTTPException(status_code=404, detail="project not found")
         return session, project
 
+    def _require_native_bridge(token: str | None) -> None:
+        expected = os.environ.get("PAPEREAD_INTERNAL_TOKEN", "")
+        if not expected or token != expected:
+            raise HTTPException(status_code=401, detail="invalid native bridge token")
+
+    @router.post("/native/session")
+    def register_native_session(body: dict[str, Any], x_internal_token: str | None = Header(None)) -> dict[str, Any]:
+        _require_native_bridge(x_internal_token)
+        try:
+            row = research.register_native_session(
+                str(body.get("sessionId") or ""), str(body.get("cwd") or ""), str(body.get("source") or "")
+            )
+        except LookupError as error:
+            raise HTTPException(status_code=404, detail=str(error)) from error
+        except (ValueError, PermissionError, OSError) as error:
+            raise HTTPException(status_code=409, detail=str(error)) from error
+        return {"sessionId": row["id"], "projectId": row["project_id"]}
+
+    @router.post("/native/sessions/{session_id}/events")
+    def ingest_native_events(session_id: str, body: dict[str, Any], x_internal_token: str | None = Header(None)) -> dict[str, Any]:
+        _require_native_bridge(x_internal_token)
+        _session_project(session_id)
+        events = body.get("events")
+        allowed = {"message.user", "turn.start", "turn.end", "text.delta", "reasoning.delta",
+                   "tool.draft", "tool.start", "tool.end", "plan.update", "llm.retry",
+                   "llm.retry.started", "goal.change", "permission.update", "title.update",
+                   "approval.request", "approval.resolved", "notice"}
+        if not isinstance(events, list) or not 1 <= len(events) <= 64:
+            raise HTTPException(status_code=400, detail="invalid event batch")
+        for event in events:
+            if (not isinstance(event, dict) or event.get("type") not in allowed
+                or not isinstance(event.get("seq"), int) or event["seq"] < 1
+                or not isinstance(event.get("at"), int) or event["at"] < 1):
+                raise HTTPException(status_code=400, detail="invalid native event")
+        for event in events:
+            research.append_agent_event(session_id, event["seq"], event)
+        return {"accepted": len(events)}
+
     # ── 学术检索 / 入库 ────────────────────────────────
 
     @router.get("/scholar/search")

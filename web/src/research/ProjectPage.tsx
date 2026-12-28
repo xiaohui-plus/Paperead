@@ -34,6 +34,7 @@ import {
 import type { OpenFileTarget } from '../lib/researchTypes'
 import { pickNativeFolder } from '../lib/nativeFolderPicker'
 import { Composer } from './Composer'
+import { NativeWorkspaceEntry } from './NativeWorkspaceEntry'
 import { WorkspaceWelcome } from './WorkspaceWelcome'
 import { WorkspaceFileTree } from './WorkspaceFileTree'
 import { ProjectFileTree } from './ProjectFileTree'
@@ -1267,6 +1268,7 @@ export function ProjectPage({
                   <IconChat />
                   打开会话
                 </button>
+                <NativeWorkspaceEntry sessionId={sessionMenu.session.id} onClose={() => setSessionMenu(null)} onError={setError} />
                 <button
                   type="button"
                   onClick={() => startSessionRename(sessionMenu.session)}

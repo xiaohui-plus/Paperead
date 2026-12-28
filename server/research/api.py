@@ -10,6 +10,7 @@ import asyncio
 import contextlib
 import json
 import mimetypes
+import os
 import re
 import time
 from pathlib import Path
@@ -17,7 +18,7 @@ from urllib.parse import urlsplit
 from typing import Any
 
 from fastapi import APIRouter, File, Form, HTTPException, Query, Request, UploadFile
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from server.research import agent_client, explorer, open_with, ppt_templates, templates as review_templates
@@ -1349,6 +1350,37 @@ def build_router(
         if project is None:
             raise HTTPException(status_code=404, detail="project not found")
         return str(store.workspace_root(str(project["id"])))
+
+    @router.post("/sessions/{session_id}/native-workspace")
+    async def open_native_workspace(session_id: str, request: Request) -> JSONResponse:
+        # Experimental desktop-only entry. Never advertise or expose the
+        # authenticated native UI on a public/LAN Paperead server.
+        if os.environ.get("PAPEREAD_AGENT_NATIVE_WEB") != "1":
+            raise HTTPException(status_code=404, detail="native workspace unavailable")
+        if (request.client is None or request.client.host not in {"127.0.0.1", "::1"}
+                or request.url.hostname not in {"127.0.0.1", "localhost", "::1"}
+                or request.headers.get("origin") != f"{request.url.scheme}://{request.url.netloc}"
+                or request.headers.get("x-paperead-native-preview") != "1"):
+            raise HTTPException(status_code=403, detail="local native preview required")
+        session = _session_or_404(session_id)
+        cwd = _workspace(session)
+        project = store.get_project(session["project_id"])
+        try:
+            await agent_client.ensure_session(session_id, cwd)
+            value = await agent_client.post_json("/v1/native/workspace", {
+                "sessionId": session_id, "cwd": cwd, "title": project["name"],
+            })
+            base, _ = agent_client.agent_target()
+            login_url = value.get("loginUrl")
+            parsed = urlsplit(login_url) if isinstance(login_url, str) else None
+            expected = urlsplit(base)
+            if (not parsed or parsed.scheme != expected.scheme or parsed.netloc != expected.netloc
+                    or value.get("sessionId") != session_id or value.get("linked") is not True):
+                raise agent_client.AgentUnavailable("native login origin mismatch")
+        except (agent_client.AgentUnavailable, ValueError):
+            raise HTTPException(status_code=503, detail="native workspace unavailable")
+        return JSONResponse({"loginUrl": login_url, "sessionId": session_id},
+                            headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
 
     @router.get("/sessions/{session_id}/commands")
     async def list_session_commands(session_id: str) -> dict[str, Any]:

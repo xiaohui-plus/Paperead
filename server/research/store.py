@@ -8,6 +8,8 @@ from __future__ import annotations
 import json
 import mimetypes
 import os
+import re
+import sqlite3
 import shutil
 import time
 import uuid
@@ -705,13 +707,14 @@ class ResearchStore:
         project_id: str,
         title: str | None = None,
         model: str = "deepseek-v4-flash",
+        *, session_id: str | None = None,
     ) -> dict[str, Any]:
         project = self.get_project(project_id)
         if project is None:
             raise LookupError("project not found")
         if project.get("archived"):
             raise PermissionError("project archived")
-        session_id = f"s_{uuid.uuid4().hex[:12]}"
+        session_id = session_id or f"s_{uuid.uuid4().hex[:12]}"
         now = _now()
         with self._db() as conn:
             conn.execute(
@@ -736,6 +739,45 @@ class ResearchStore:
         row = self.get_session(session_id)
         assert row is not None
         return row
+
+    def register_native_session(self, session_id: str, cwd: str, source: str) -> dict[str, Any]:
+        """Map a native root Session to the exact, already-authorized project.
+        Resumes must never recreate deleted sessions or guess a duplicate root.
+        """
+        if not re.fullmatch(r"(?:[a-f0-9]{32}|s_[a-f0-9]{12}|(?:session-)?[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12})", session_id):
+            raise ValueError("invalid session id")
+        root = Path(cwd)
+        if not root.is_absolute() or not root.is_dir():
+            raise ValueError("invalid workspace")
+        root = root.resolve(strict=True)
+
+        def verify(row: dict[str, Any]) -> dict[str, Any]:
+            project = self.get_project(row["project_id"])
+            if not project or project.get("archived") or self.workspace_root(project["id"]).resolve() != root:
+                raise PermissionError("session workspace mismatch")
+            return row
+
+        existing = self.get_session(session_id)
+        if existing:
+            return verify(existing)
+        if source != "startup":
+            raise LookupError("session not found")
+        matches = []
+        for project in self.list_projects():
+            try:
+                if self.workspace_root(project["id"]).resolve() == root:
+                    matches.append(project["id"])
+            except (OSError, LookupError):
+                continue
+        if len(matches) != 1:
+            raise PermissionError("workspace must match exactly one active Paperead project")
+        try:
+            return self.create_session(matches[0], session_id=session_id)
+        except sqlite3.IntegrityError:
+            existing = self.get_session(session_id)
+            if existing:
+                return verify(existing)
+            raise
 
     def list_sessions(self, project_id: str) -> list[dict[str, Any]]:
         with self._db() as conn:

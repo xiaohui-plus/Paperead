@@ -14,7 +14,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { boot, loadOptionalPatches } from '@deepseek-ai/dsh-app-boot'
-import { nativeWebPatches, prepareNativeWeb } from './native-web.mjs'
+import { nativeProfile } from './native-web.mjs'
 
 const [major, minor, patch] = process.versions.node.split('.').map(Number)
 if (!((major === 24 && (minor > 22 || (minor === 22 && patch >= 3))) || (major === 26 && (minor > 13 || (minor === 13 && patch >= 1))) || major > 26)) {
@@ -49,11 +49,12 @@ if (full) {
   console.log('[paperead-agent] booting full composition')
   const native = process.env.PAPEREAD_AGENT_NATIVE_WEB === '1'
   if (native && !process.env.PAPEREAD_AGENT_TOKEN) throw new Error('Native web requires a private Agent token')
-  ctx = await boot('paperead-agent', join(agentDir, 'cordis.yml'), [
-    ...basePatch,
-    ...researchPatch,
-    ...(native ? nativeWebPatches(agentDir) : []),
-  ], native ? prepareNativeWeb : undefined)
+  if (native) {
+    const profile = nativeProfile(agentDir, researchPatch)
+    ctx = await boot('paperead-agent', join(agentDir, 'cordis.yml'), profile.patches, profile.prepare)
+  } else {
+    ctx = await boot('paperead-agent', join(agentDir, 'cordis.yml'), [...basePatch, ...researchPatch])
+  }
 } else {
   console.log('[paperead-agent] booting minimal composition')
   ctx = await boot('paperead-agent', join(agentDir, 'minimal.yml'), [])

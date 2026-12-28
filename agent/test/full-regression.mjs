@@ -171,7 +171,7 @@ const root = await mkdtemp(join(tmpdir(), 'paperead-regress-'))
 const recordPath = join(root, 'requests.json')
 const dataHome = join(root, 'dsh-home')
 const token = 'regress-token'
-const sessionId = randomUUID().replaceAll('-', '')
+const sessionId = 's_' + randomUUID().replaceAll('-', '').slice(0, 12)
 
 let mock
 let agent
@@ -192,8 +192,28 @@ try {
   }, 15_000)
 
   const bridgePort = await freePort()
-  zoteroBridge = createHttpServer((req, res) => {
+  const nativeCatalog = new Map([[sessionId, 'synthetic-project']])
+  const nativeEvents = new Map()
+  zoteroBridge = createHttpServer(async (req, res) => {
     const url = new URL(req.url, 'http://localhost')
+    if (url.pathname.startsWith('/internal/research/native/') && req.headers['x-internal-token'] === 'fake-internal') {
+      const chunks = []
+      for await (const chunk of req) chunks.push(chunk)
+      const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}')
+      if (url.pathname === '/internal/research/native/session') {
+        if (body.cwd.toLowerCase() !== agentDir.toLowerCase() ||
+            (!nativeCatalog.has(body.sessionId) && body.source !== 'startup'))
+          return res.writeHead(409).end()
+        nativeCatalog.set(body.sessionId, 'synthetic-project')
+        return res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ sessionId: body.sessionId, projectId: 'synthetic-project' }))
+      }
+      const id = url.pathname.split('/')[4]
+      if (!nativeCatalog.has(id)) return res.writeHead(404).end()
+      const events = nativeEvents.get(id) || []
+      events.push(...body.events)
+      nativeEvents.set(id, events)
+      return res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ accepted: body.events.length }))
+    }
     if (url.pathname === '/internal/research/zotero/search' && req.headers['x-internal-token'] === 'fake-internal') {
       zoteroRequests.push(Object.fromEntries(url.searchParams))
       return res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
@@ -297,6 +317,12 @@ try {
   })
   check(emptySearch.items.length === 0, 'session search is restricted to approved IDs')
   if (process.env.PAPEREAD_AGENT_NATIVE_WEB === '1') {
+    const settingsPath = base + '/v1/native/settings/permission'
+    const settings = await fetchJson(settingsPath, { headers: { 'x-agent-token': token } })
+    check(settings.writable === true, 'original Harness permission settings are writable')
+    const edited = await fetchJson(settingsPath, { method: 'POST', headers: { 'x-agent-token': token },
+      body: JSON.stringify({ defaultPreset: 'read-only' }) })
+    check(edited.value?.defaultPreset === 'read-only', 'official config editor persists read-only default')
     const request = { method: 'POST', headers: { 'x-agent-token': token },
       body: JSON.stringify({ sessionId, cwd: agentDir, title: 'Synthetic Paperead project' }) }
     const deniedNative = await fetch(base + '/v1/native/workspace', { ...request, headers: { 'content-type': 'application/json', connection: 'close' } })
@@ -306,6 +332,13 @@ try {
     check(linked.linked === true && linked.sessionId === sessionId, 'official workspace links existing Paperead session')
     const login = await fetch(linked.loginUrl, { redirect: 'manual' })
     check([302, 303, 307].includes(login.status) && !!login.headers.get('set-cookie'), 'official login issues authenticated browser cookie')
+    const created = await fetchJson(base + '/v1/native/session', { method:'POST',
+      headers:{ 'x-agent-token':token }, body:JSON.stringify({ cwd:agentDir, title:'Synthetic project' }) })
+    check(created.projectId === 'synthetic-project' && nativeCatalog.has(created.sessionId), 'native session registered before its first turn')
+    const bad = await fetch(base + '/v1/native/session', { method:'POST', headers:{ 'x-agent-token':token, 'content-type':'application/json' },
+      body:JSON.stringify({cwd:root}) })
+    check(bad.status === 409, 'unbound workspace fails closed')
+
   }
 
   // ---- tool inventory from the stub's request log ---------------------
@@ -394,6 +427,10 @@ try {
     headers: { 'x-agent-token': token },
     body: JSON.stringify({ sessionId }),
   })
+  if (process.env.PAPEREAD_AGENT_NATIVE_WEB === '1') {
+    const persisted = await fetchJson(base + '/v1/native/settings/permission', { headers: { 'x-agent-token': token } })
+    check(persisted.value?.defaultPreset === 'read-only', 'native default retained after restart')
+  }
   const second = await collectTurn(base, sessionId, token, '继续。')
   const secondEnd = second.findLast((event) => event.type === 'turn.end')
   check(secondEnd?.turn === 2, 'resume continues at turn 2', JSON.stringify(secondEnd))

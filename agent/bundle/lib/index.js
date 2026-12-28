@@ -7,6 +7,7 @@
  */
 import { randomUUID } from 'node:crypto'
 import { realpath } from 'node:fs/promises'
+import { NativeSessionBridge } from './native-bridge.js'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 
 export const name = 'research-host'
@@ -94,6 +95,33 @@ export function apply(ctx, config = {}) {
   const streams = new Map()
   const history = new Map()
   const callNames = new Map()
+  const nativeMode = process.env.PAPEREAD_AGENT_NATIVE_WEB === '1'
+  const nativeBridge = nativeMode ? new NativeSessionBridge({
+    home: process.env.DSH_HOME, apiBase: process.env.PAPEREAD_API_BASE,
+    token: process.env.PAPEREAD_INTERNAL_TOKEN,
+  }) : null
+  const legacyMessages = new Map()
+  const nativeTurn = new Set()
+  const pendingNativeStart = new Map()
+  function flushNativeStart(sid) {
+    const event = pendingNativeStart.get(sid)
+    if (!event) return
+    pendingNativeStart.delete(sid)
+    emit(sid, event)
+  }
+  if (nativeBridge) ctx.effect(() => () => nativeBridge.close())
+
+  // The real Agent factory waits for serial agent/created listeners prior to
+  // driving a root turn. Native UI roots cannot use our research tools until
+  // the Python catalog has proven their exact project mapping.
+  if (nativeBridge) ctx.on('agent/created', async ({ agent, source }) => {
+    const sid = agent.session.id
+    const header = agent.session.header
+    if (agents.has(sid) || header.parentSession || header.origin) return
+    await nativeBridge.register(sid, header.cwd, source)
+    agents.set(sid, agent)
+  })
+
 
   const authorized = (req) => {
     if (!token) return false
@@ -109,6 +137,7 @@ export function apply(ctx, config = {}) {
     if (events.length > MAX_HISTORY) events.splice(0, events.length - MAX_HISTORY)
     history.set(sessionId, events)
     for (const res of streams.get(sessionId) ?? []) sseWrite(res, framed)
+    try { nativeBridge?.enqueue(sessionId, framed) } catch (error) { console.warn("[native-bridge] durable queue write failed", error?.code || "unavailable") }
     return framed
   }
 
@@ -119,6 +148,7 @@ export function apply(ctx, config = {}) {
   ctx.on('approval/request', (req, next) => {
     const session = req?.agent?.session
     if (!session) return next()
+    if (nativeTurn.has(session.id)) return next()
     if (req.signal?.aborted) return Promise.resolve('cancelled')
 
     const requestId = randomUUID()
@@ -154,6 +184,7 @@ export function apply(ctx, config = {}) {
   const liveAttempts = new Map()
   ctx.on('agent/assistant-stream', ({ agent, frame }) => {
     const sid = agent?.session?.id
+    if (sid && pendingNativeStart.has(sid)) flushNativeStart(sid)
     if (!sid || !frame) return
     if (frame.type === 'start') {
       liveAttempts.set(frame.attemptId, { sid, turn: frame.turn, step: frame.step })
@@ -183,16 +214,42 @@ export function apply(ctx, config = {}) {
   // the canonical projection in A4.
   ctx.on('session/event', (session, event) => {
     const sid = session.id
+    if (['tool/call','assistant/message','turn/end'].includes(event.type) && pendingNativeStart.has(sid)) flushNativeStart(sid)
     switch (event.type) {
-      case 'turn/start':
-        emit(sid, { type: 'turn.start', turn: event.data.turn })
+      case 'user/message': {
+        // Producer reminders are user-role messages; mirror only the actual user.
+        if (event.data.source?.kind !== 'user') break
+        const text = blockText(event.data, MAX_BODY_BYTES)
+        const pending = legacyMessages.get(sid) || []
+        const match = pending.indexOf(text)
+        if (match >= 0) {
+          pending.splice(match, 1)
+          nativeTurn.delete(sid)
+          flushNativeStart(sid)
+        } else if (nativeBridge?.enrolled.has(sid)) {
+          nativeTurn.add(sid)
+          // Native attachments can start a turn without text; keep approval
+          // ownership in the official UI and a visible attachment marker.
+          emit(sid, { type: 'message.user', text: text || '[附件]' })
+          flushNativeStart(sid)
+        }
         break
+      }
+      case 'turn/start': {
+        const start = { type: 'turn.start', turn: event.data.turn }
+        // Native upstream commits turn/start just before the prompt. Paperead
+        // transcript sorts by time, so emit the visible prompt first.
+        if (nativeBridge?.enrolled.has(sid)) pendingNativeStart.set(sid, start)
+        else emit(sid, start)
+        break
+      }
       case 'turn/end':
         emit(sid, {
           type: 'turn.end',
           turn: event.data.turn,
           reason: event.data.reason,
         })
+        nativeTurn.delete(sid)
         break
       case 'tool/call': {
         const names = callNames.get(sid) ?? new Map()
@@ -388,6 +445,27 @@ export function apply(ctx, config = {}) {
         }
       }
 
+      // Native Settings uses the upstream live forms service and config editor.
+      if (pathname === '/v1/native/settings/permission' && ['GET', 'POST'].includes(req.method)) {
+        const settings = ctx.get('settings')
+        if (process.env.PAPEREAD_AGENT_NATIVE_WEB !== '1' || !settings)
+          return json(res, 404, { error: 'native settings unavailable' })
+        try {
+          let descriptor = settings.describe({ redactSecrets: true }).find(item => item.ns === 'permission')
+          if (!descriptor) throw new Error('native permission settings unavailable')
+          if (req.method === 'POST') {
+            const body = await readJson(req)
+            if (!['read-only', 'workspace-write'].includes(body.defaultPreset))
+              return json(res, 400, { error: 'unsupported default preset' })
+            await settings.update('permission', { defaultPreset: body.defaultPreset }, descriptor.revision)
+            descriptor = settings.describe({ redactSecrets: true }).find(item => item.ns === 'permission')
+          }
+          return json(res, 200, { writable: settings.writable, value: descriptor.value, revision: descriptor.revision })
+        } catch (error) {
+          return json(res, 409, { error: String(error?.message || error) })
+        }
+      }
+
       // Native preview only: callers must use the already authenticated
       // Paperead bridge. The workspace registry checks the persisted session.
       // No token is printed or surfaced from the public health endpoint.
@@ -398,12 +476,13 @@ export function apply(ctx, config = {}) {
         try {
           const body = await readJson(req)
           const { sessionId, cwd, title } = body
-          if (typeof sessionId !== 'string' || !/^[a-f0-9]{32}$/.test(sessionId) ||
+          if (typeof sessionId !== 'string' || !/^(?:[a-f0-9]{32}|s_[a-f0-9]{12}|(?:session-)?[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12})$/.test(sessionId) ||
               typeof cwd !== 'string' || !cwd || !agents.has(sessionId))
             return json(res, 400, { error: 'existing Paperead session required' })
           const active = await agents.get(sessionId)
           if (!active?.session?.header?.cwd || await realpath(active.session.header.cwd) !== await realpath(cwd))
             return json(res, 409, { error: 'session workspace mismatch' })
+          await nativeBridge.register(sessionId, cwd, 'resume')
           const workspace = await registry.resolveByPath(cwd) || await registry.create(cwd, typeof title === 'string' ? title : 'Paperead')
           await workspace.attachSession(sessionId)
           if (!workspace.sessionIds.includes(sessionId)) throw new Error('session is not indexed')
@@ -413,6 +492,28 @@ export function apply(ctx, config = {}) {
           if (!entry) throw new Error('native authentication is unavailable')
           res.setHeader('Cache-Control', 'no-store')
           return json(res, 200, { sessionId, linked: true, loginUrl: entry.url })
+        } catch (error) {
+          return json(res, 409, { error: String(error?.message || error) })
+        }
+      }
+
+      if (pathname === '/v1/native/session' && req.method === 'POST') {
+        const registry = ctx.get('workspaceRegistry')
+        if (!nativeBridge || !registry) return json(res, 404, { error: 'native workspace unavailable' })
+        try {
+          const body = await readJson(req)
+          const cwd = await realpath(String(body.cwd || ''))
+          const sessionId = randomUUID().replaceAll('-', '')
+          // The upstream agent/created hook registers this exact root before
+          // any model/tool request. Do not reserve a catalog row before boot.
+          const handle = await ctx.agents.create({ sessionId, meta: { cwd },
+            agentOptions: { provider: 'deepseek-official', model: defaultModel } })
+          agents.set(sessionId, handle.agent)
+          const projectId = nativeBridge.projects.get(sessionId)
+          if (!projectId) throw new Error('native project registration unavailable')
+          const workspace = await registry.resolveByPath(cwd) || await registry.create(cwd, String(body.title || 'Paperead'))
+          await workspace.attachSession(sessionId)
+          return json(res, 201, { sessionId, projectId })
         } catch (error) {
           return json(res, 409, { error: String(error?.message || error) })
         }
@@ -480,6 +581,11 @@ export function apply(ctx, config = {}) {
             return json(res, 400, { error: 'text is required' })
           }
           const agent = await ensureAgent(sessionId, body.cwd)
+          if (nativeBridge) {
+            const pending = legacyMessages.get(sessionId) || []
+            pending.push(body.text)
+            legacyMessages.set(sessionId, pending)
+          }
           agent.followup(
             createUserMessage({
               content: [{ type: 'text', text: body.text }],
