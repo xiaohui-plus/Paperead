@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import { researchApi, type ProjectKind, type ProjectSummary, type SessionSummary, type SendMeta } from '../lib/researchApi'
 import { IconChevron, IconFolder, IconPlus, IconSearch } from '../components/icons'
 import './research-workspace-shell.css'
+import { NativeWorkspaceEntry } from './NativeWorkspaceEntry'
 
 export interface ProjectOpenOptions {
   rename?: boolean
@@ -415,6 +416,7 @@ export function SidebarProjects({
                             ) : (
                               <>
                                 <button type="button" onClick={()=>{renameCancelled.current=false;setRename({project,session,draft:session.title});setMenu(null)}}>重命名</button>
+                                <NativeWorkspaceEntry sessionId={session.id} onClose={()=>setMenu(null)} onError={setActionError} />
                                 <button type="button" className="is-danger" onClick={()=>setConfirmDelete(session.id)}>删除会话</button>
                               </>
                             )}

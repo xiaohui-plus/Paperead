@@ -197,6 +197,17 @@ try:
  snap('paperead-native-reopen.png')
  assert js("document.body.innerText.indexOf('原版新会话映射验证')<document.body.innerText.indexOf('完成：计划已更新')")
  print('PASS legacy Paperead web UI reopens native session history',flush=True)
+ wait(lambda:js("document.querySelector('button.research-session-menu')"))
+ js("document.querySelector('button.research-session-menu').click()")
+ wait(lambda:js("document.body.innerText.includes('原版工作台（预览）')"))
+ snap('paperead-native-menu.png')
+ click_text('原版工作台（预览）')
+ def native_popup():
+  targets=json.load(urllib.request.urlopen(f'http://127.0.0.1:{ep}/json/list',timeout=1))
+  return any(x['type']=='page' and x['id']!=target['id'] and x['url'].startswith(agent+'/') for x in targets)
+ wait(native_popup,30)
+ print('PASS opt-in Paperead sidebar menu opens authenticated original UI',flush=True)
+
  print('RUN',run,flush=True)
 finally:
  for proc in reversed(procs):
