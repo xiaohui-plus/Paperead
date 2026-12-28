@@ -199,9 +199,6 @@ try:
  b.js("window.seedNutstore()")
  wait(lambda:b.js("!!document.querySelector('[data-nav-key=nutstore] img') && !!document.querySelector('[data-nav-key=zotero] img')"))
  assert b.js("document.querySelectorAll('.mobile-library-nav nav button[data-nav-key]').length===6 && document.documentElement.scrollWidth<=innerWidth+1")
- b.cdp('Emulation.setDeviceMetricsOverride',{'width':320,'height':844,'deviceScaleFactor':1,'mobile':True})
- assert b.js("document.documentElement.scrollWidth<=innerWidth+1 && document.querySelector('.mobile-library-nav').scrollWidth<=innerWidth+1")
- b.cdp('Emulation.setDeviceMetricsOverride',{'width':390,'height':844,'deviceScaleFactor':1,'mobile':True})
 
  b.click('[aria-label="网格"]');b.snap("phone-grid.png")
  b.fill('[aria-label="检索 Zotero"]','chosen');wait(lambda:b.js("document.querySelectorAll('.zotero-paper').length===1"))
@@ -216,6 +213,10 @@ try:
  b.click('[aria-label="选择上传 Chosen mobile"]');b.click('.zotero-upload-picker button.primary');b.expect("已上传 1 篇")
  assert b.js("window.__zoteroTrace.filter(x=>x.action==='upload').map(x=>x.filename).join(',')==='mobile-chosen.pdf'")
  b.snap("phone-library.png")
+ b.cdp('Emulation.setDeviceMetricsOverride',{'width':320,'height':844,'deviceScaleFactor':1,'mobile':True})
+ assert b.js("document.documentElement.scrollWidth<=innerWidth+1 && document.querySelector('.mobile-library-nav').scrollWidth<=innerWidth+1")
+ b.snap("phone-both-clouds-320.png")
+ b.cdp('Emulation.setDeviceMetricsOverride',{'width':390,'height':844,'deviceScaleFactor':1,'mobile':True})
  # Disconnect only local credential; imported files remain (desktop real store).
  if a:
   a.js("window.confirm=()=>true");a.click('[aria-label="断开 Zotero"]');a.expect("连接 Zotero");assert len(store.list())==3
