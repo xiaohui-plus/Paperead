@@ -2855,6 +2855,7 @@ export function ReaderView({ paperId, onBack, active = true, onTitle }: Props) {
           >
             <PdfPages
                   active={active}
+              allowSupplements
               paperId={paperId}
               pageCount={paper.page_count}
               pageSizes={paper.page_sizes}

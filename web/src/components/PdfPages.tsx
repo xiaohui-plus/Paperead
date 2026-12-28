@@ -1,5 +1,6 @@
 import {
   memo,
+  Fragment,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -18,6 +19,7 @@ import '../pdf-ink-input.css'
 import { mergeWaveLineRects, waveRoomRatio } from '../lib/pdfWaveUnderline'
 import { InkBounds, InkTrace, pointInRect, pointerSamples, rectangleOutline, type InkPoint } from '../lib/pdfInkInput'
 import { inkBox, inkRect, lassoHits, moveInk, scaleInk, transformInk, snapInkShape } from '../lib/pdfInkEdit'
+import { useTabletSupplementPages } from './TabletSupplementPages'
 import { savedInkPath, eraseInkStroke } from '../lib/pdfInkGeometry'
 import { snapPenMark } from '../lib/pdfPenMark'
 import { mediaUrl, isMobileShell } from '../lib/mobile'
@@ -76,6 +78,8 @@ const TRANSLATED_PDF_OPTIONS = {
 
 interface Props {
   active?: boolean
+  /** Supplemental paper belongs to the single original-PDF reader only. */
+  allowSupplements?: boolean
   paperId: string
   pageCount: number
   /** 每页 [宽, 高]（PDF 点）；用来给页图占位，跳页时不会因为图片没加载而错位 */
@@ -787,6 +791,7 @@ const REVIEW_GAP = 16
  */
 export const PdfPages = memo(function PdfPages({
   active = true,
+  allowSupplements = false,
   paperId,
   pageCount,
   pageSizes,
@@ -1700,7 +1705,7 @@ export const PdfPages = memo(function PdfPages({
       availableWidth = nextWidth
       if (!resized) return
       const top = el.getBoundingClientRect().top
-      const pages = list.querySelectorAll<HTMLElement>('.pdf-page-frame')
+      const pages = list.querySelectorAll<HTMLElement>('.pdf-page-frame, .tablet-supplement-canvas')
       let first = 0
       let end = pages.length
       while (first < end) {
@@ -2685,6 +2690,7 @@ export const PdfPages = memo(function PdfPages({
     }, rect, d.tool === 'marker' ? '荧光标记' : d.tool==='wavy'?'波浪线':d.tool==='underline'?'下划线':'手写笔迹')
   }
 
+  const supplement=useTabletSupplementPages({paperId,total,enabled:allowSupplements&&tabletInput&&pdfSide==='source',active,scrollRef,tool,displayWidth:fitComparison?undefined:pageWidth,viewportWidth:Math.max(160,available||fitWidth),onReturn:scrollToPage,onFocus:()=>{jumped.current=true}})
   const pages = Array.from({ length: total }, (_, index) => index + 1)
 
   return (
@@ -2716,6 +2722,7 @@ export const PdfPages = memo(function PdfPages({
         setAnnotCtx(null)
         setPalette({ x: event.clientX, y: event.clientY })
       }}
+      onPointerDownCapture={event=>{if(tabletInput&&event.pointerType==='pen'&&event.target instanceof Element&&event.target.closest('.tablet-supplement-canvas'))cancelFingers(event.currentTarget)}}
       onPointerDown={(event) => {
         if (isDrawTool) {
           if(tabletInput&&event.pointerType==='pen')cancelFingers(event.currentTarget)
@@ -2786,6 +2793,8 @@ export const PdfPages = memo(function PdfPages({
       }}
     >
 
+      {supplement.overlay}
+      {supplement.error&&<div className="tablet-supplement-message" role="alert">{supplement.error}</div>}
       {active && inkEditError && <div className="pdf-ink-save-error" role="alert"><span>{inkEditError}</span><button onClick={()=>setInkEditError('')}>关闭</button></div>}
       {active && failedInk.length > 0 && (
         <div className="pdf-ink-save-error" role="alert">
@@ -2832,8 +2841,9 @@ export const PdfPages = memo(function PdfPages({
               const ratio = size && size[0] > 0 ? `${size[0]} / ${size[1]}` : '0.707'
               const aspect = size && size[0] > 0 ? size[0] / size[1] : 0.707
               return (
+                <Fragment key={page}>
+                {supplement.render(page,'before')}
                 <div
-                  key={page}
                   className={`pdf-page-row${reviewMode ? ' is-review' : ''}${
                     reviewMode && stackedNotes ? ' is-stacked' : ''
                   }`}
@@ -2974,6 +2984,8 @@ export const PdfPages = memo(function PdfPages({
                     />
                   )}
                 </div>
+                {supplement.render(page,'after')}
+                </Fragment>
               )
             })}
           </div>
@@ -2989,8 +3001,9 @@ export const PdfPages = memo(function PdfPages({
               ? mobilePdfRasterUrl(baseImage, renderWidth, aspect, window.devicePixelRatio || 1, uiZoom(), tabletZoomBudget) : baseImage
             const image = rasterFailed.has(sharper) ? baseImage : sharper
             return (
+              <Fragment key={page}>
+              {supplement.render(page,'before')}
               <div
-                key={page}
                 className={`pdf-page-row${reviewMode ? ' is-review' : ''}${
                   reviewMode && stackedNotes ? ' is-stacked' : ''
                 }`}
@@ -3049,6 +3062,8 @@ export const PdfPages = memo(function PdfPages({
                   />
                 )}
               </div>
+              {supplement.render(page,'after')}
+              </Fragment>
             )
           })}
         </div>
