@@ -102,3 +102,5 @@
  .nutstore-preview-body .pdf-preview-toolbar button{padding:4px 6px}
 }
 @media(prefers-reduced-motion:reduce){.nutstore-tabs button,.nutstore-file-row{transition:none}}
+/* Keep the explicit save outcome visible above the shared mobile inspector sheet. */
+.workspace-nutstore .nutstore-toast{z-index:1490}

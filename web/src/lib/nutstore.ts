@@ -311,3 +311,21 @@ export async function uploadNutstoreOriginal(filename:string,blob:Blob,isActive:
  }
  expect(reply,[200,201,204]);return {name,already:false}
 }
+
+/** Device-local receipt of an explicit save. A cloud path without a strong ETag
+ * does not identify a durable version; only exact account/group/version refs survive reload. */
+async function savedOriginalRefKey(account:string,group:string,entry:NutstoreEntry){
+ if(!entry.etag||!/^"[^"\r\n]+"$/.test(entry.etag)||entry.folder||!entry.readable||!entry.segments.every(safeSegment))return null
+ return 'saved-original:'+await sha256(textBytes(JSON.stringify([account,group,entry.segments,entry.etag,entry.size])))
+}
+export async function readNutstoreSavedRef(account:string,group:string,entry:NutstoreEntry):Promise<string|null>{
+ await startNutstore();if(config?.account!==account||config?.group!==group)return null
+ const key=await savedOriginalRefKey(account,group,entry)
+ if(!key||config?.account!==account||config?.group!==group)return null
+ return await get<string>(key)??null
+}
+export async function rememberNutstoreSavedRef(account:string,group:string,entry:NutstoreEntry,id:string):Promise<void>{
+ await startNutstore();if(config?.account!==account||config?.group!==group)return
+ const key=await savedOriginalRefKey(account,group,entry)
+ if(key&&config?.account===account&&config?.group===group)await put(key,id)
+}

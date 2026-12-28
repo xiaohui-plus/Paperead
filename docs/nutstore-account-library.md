@@ -9,3 +9,9 @@
 - 坚果云正式图标：来自官网公开 favicon `https://www.jianguoyun.com/favicon.ico`，无损转换为 32×32 PNG (`web/src/assets/nutstore.png`) SHA-256 `42e5d42ed515fb9e7cce9a68fe68a5d6d5521edf395ec23a9e107dbf50c2f6c`。用于识别用户选择连接的第三方服务，不表示官方合作或背书。
 
 测试：`pytest tests/test_nutstore.py tests/test_nutstore_browser.py tests/test_nutstore_account.py`、`python scripts/test-nutstore-account.py`（本地 Mock DAV 与隔离 Edge，`PAPEREAD_TEST_WEB_DIST` 指向生产构建）；`python scripts/test-nutstore-cloud.py` 为旧配对加密 vault 的独立回归。
+
+## 文件详情与预览
+
+单击云文献，只使用目录列表返回的真实文件名、类型、大小、修改时间及路径显示详情，不读取原件。桌面为右侧详情栏，手机为底部面板；“预览 PDF”才读取云端原件并使用矢量预览。已明确加载的 PDF 若自带标题、作者、页数，显示解析出的实际字段；无对应字段时省略，不将文件名伪装为论文元数据。
+
+显式保存可复用当前预览的临时原件，切换文件/账号时清理。保存后的本机引用按账号、模式、路径、强 ETag 和字节数隔离；再次打开时只校验本机文献是否存在，不访问云端原件。无强 ETag 时不跨重启推断同名文件仍是同一原件。

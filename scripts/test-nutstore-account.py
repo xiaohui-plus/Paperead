@@ -21,7 +21,7 @@ def wait(fn,timeout=50,description="condition"):
 def port():
  with socket.socket() as s:s.bind(('127.0.0.1',0));return s.getsockname()[1]
 def pdf(title,large=False):
- d=pymupdf.open();p=d.new_page();p.insert_text((55,60),title);d.set_metadata({'title':title})
+ d=pymupdf.open();p=d.new_page();p.insert_text((55,60),title);d.set_metadata({'title':title,'author':'Fixture Author'})
  if large:d.embfile_add('synthetic-random.bin',os.urandom(5*1024*1024))
  b=d.tobytes();d.close();return b
 original=pdf('V2 Desktop Synthetic',not cloud or p2p or fallback)
@@ -75,6 +75,7 @@ def handler(req):
     else:
      ET.SubElement(prop,"{DAV:}getcontentlength").text=str(child.stat().st_size)
      ET.SubElement(prop,"{DAV:}getetag").text='"fixture"'
+     ET.SubElement(prop,"{DAV:}getlastmodified").text=__import__('email.utils',fromlist=['formatdate']).formatdate(child.stat().st_mtime,usegmt=True)
     ET.SubElement(prop,"{DAV:}displayname").text=child.name
     ET.SubElement(ps,"{DAV:}status").text="HTTP/1.1 200 OK"
    content=ET.tostring(tree,encoding="utf-8")
@@ -239,6 +240,33 @@ def disconnect(browser,mobile):
  wait(lambda:not browser.js("!!document.querySelector('[data-tour=nav-nutstore]')"),40,'disconnected nav')
 def cloud_files():return sorted(account_folder.glob('*.pdf')) if account_folder.exists() else []
 def put_count():return sum(json.loads(line)['method']=='PUT' for line in logfile.read_text('utf8').splitlines()) if logfile.exists() else 0
+def get_count():return sum(json.loads(line)['method']=='GET' for line in logfile.read_text('utf8').splitlines()) if logfile.exists() else 0
+def select_inspector(browser,title,mobile=False,expected_meta=False):
+ before=get_count();browser.textclick(title)
+ wait(lambda:browser.js("!!document.querySelector('.cloud-document-inspector')"),30,'details panel')
+ wait(lambda:browser.js("document.querySelector('.cloud-inspector-source img')?.naturalWidth===32"),20,'official favicon')
+ assert browser.js("!document.querySelector('.nutstore-preview')")
+ assert browser.js("document.querySelector('.cloud-inspector-fields').innerText.includes('文件名') && document.querySelector('.cloud-inspector-fields').innerText.includes('大小') && document.querySelector('.cloud-inspector-fields').innerText.includes('修改时间') && document.querySelector('.cloud-inspector-fields').innerText.includes('目录')")
+ if not expected_meta:assert not browser.js("document.querySelector('.cloud-inspector-fields').innerText.includes('PDF 标题')")
+ assert browser.js("document.documentElement.scrollWidth<=innerWidth && document.querySelector('.cloud-document-inspector').scrollWidth<=document.querySelector('.cloud-document-inspector').clientWidth+1")
+ if mobile:assert browser.js("document.querySelector('.cloud-document-inspector').getAttribute('role')==='dialog' && Math.abs(document.querySelector('.cloud-document-inspector').getBoundingClientRect().width-innerWidth)<2")
+ else:assert browser.js("document.querySelector('.cloud-document-inspector').getAttribute('role')==='complementary' && document.querySelector('.cloud-document-inspector').getBoundingClientRect().left>=document.querySelector('.cloud-library-main').getBoundingClientRect().right")
+ time.sleep(.5);assert get_count()==before,'file selection must not WebDAV READ'
+ return before
+
+def preview_selected(browser,before):
+ browser.click('.cloud-inspector-actions .btn.ghost')
+ wait(lambda:browser.js("!!document.querySelector('.nutstore-preview .react-pdf__Page canvas')"),90,'explicit PDF preview')
+ assert get_count()>before
+ time.sleep(.6)
+
+def back_to_details(browser,title):
+ browser.click('.nutstore-preview>header button:first-child')
+ wait(lambda:browser.js("!!document.querySelector('.cloud-document-inspector')"),30,'return to details')
+ wait(lambda:browser.js("document.querySelector('.cloud-inspector-fields').innerText.includes("+json.dumps(title)+") && document.querySelector('.cloud-inspector-fields').innerText.includes('Fixture Author') && document.querySelector('.cloud-inspector-fields').innerText.includes('PDF 标题')"),30,'real PDF Title/Author metadata')
+
+def close_inspector(browser):browser.click('.cloud-inspector-header button')
+
 a=b=None
 try:
  wait(lambda:client.get(base+'/api/health').status_code==200,description='backend health')
@@ -249,8 +277,8 @@ try:
  assert not (data/'device-sync-v2-state.json').exists(),'account-only desktop must not create pairing state'
  wait(lambda:a.js("!!document.querySelector('.nutstore-file-list')"),40,'root browser')
  a.textclick('\u8bba\u6587\u8d44\u6599');wait(lambda:a.js("document.querySelector('.nutstore-file-list')?.innerText.includes('\u4e91\u7aef\u539f\u6587.pdf')"),30,'folder list')
- before=len(store.list());a.textclick('\u4e91\u7aef\u539f\u6587.pdf');wait(lambda:a.js("!!document.querySelector('.nutstore-preview .react-pdf__Page canvas')"),60,'desktop raw preview');assert len(store.list())==before
- a.click('.nutstore-preview>header>.btn');wait(lambda:len(store.list())==before+1,45,'explicit desktop save');a.click('.nutstore-preview>header button:first-child')
+ before=len(store.list());gets=select_inspector(a,'\u4e91\u7aef\u539f\u6587.pdf');a.shot('desktop-details.png');preview_selected(a,gets);assert len(store.list())==before
+ back_to_details(a,'Cloud Browse Fixture');gets=get_count();a.click('.cloud-inspector-actions .btn.primary');wait(lambda:len(store.list())==before+1,45,'explicit desktop save');wait(lambda:a.js("document.querySelector('.cloud-inspector-actions .btn.primary').textContent.includes('打开本机')"),30);assert get_count()==gets,'reuse already previewed exact blob';close_inspector(a)
  assert not account_folder.exists(),'save must not auto upload'
  choose_upload(a,'V2 Desktop Synthetic');uploaded=wait(lambda:cloud_files() and cloud_files()[0],90,'raw uploaded original')
  assert uploaded.read_bytes()==original and len(cloud_files())==1
@@ -272,12 +300,12 @@ try:
  connect(b,'mobile-fixture-pass');assert no_pair(b)
  cloud_home(b,True);show_uploaded(b)
  wait(lambda:b.js("document.querySelector('.nutstore-file-list')?.innerText.includes('V2 Desktop Synthetic')"),55,'same-account catalogue without pairing/desktop')
- count=len(offline_rows(b));b.textclick('V2 Desktop Synthetic')
- wait(lambda:b.js("!!document.querySelector('.nutstore-preview .react-pdf__Page canvas')"),90,'mobile PDF preview');assert len(offline_rows(b))==count
- b.click('.nutstore-preview>header>.btn');digest=hashlib.sha256(original).hexdigest()
+ count=len(offline_rows(b));gets=select_inspector(b,'V2 Desktop Synthetic',True);b.shot('mobile-details.png');preview_selected(b,gets);assert len(offline_rows(b))==count
+ b.shot('mobile-account-preview.png');back_to_details(b,'V2 Desktop Synthetic');gets=get_count();b.click('.cloud-inspector-actions .btn.primary');digest=hashlib.sha256(original).hexdigest()
  wait(lambda:digest in received_hash(b,'V2 Desktop Synthetic'),75,'mobile exact local PDF')
- b.shot('mobile-account-preview.png')
- b.click('.nutstore-preview>header button:first-child')
+ wait(lambda:b.js("document.querySelector('.cloud-inspector-actions .btn.primary').textContent.includes('打开本机')"),30);assert get_count()==gets;close_inspector(b)
+ cloud_home(b,True);show_uploaded(b);wait(lambda:b.js("document.querySelector('.nutstore-file-list')?.innerText.includes('V2 Desktop Synthetic')"),45)
+ select_inspector(b,'V2 Desktop Synthetic',True);wait(lambda:b.js("document.querySelector('.cloud-inspector-actions .btn.primary').textContent.includes('打开本机')"),30,'durable saved status after reload');close_inspector(b)
  # New mobile original is independently uploaded and desktop can see it with phone offline.
  b.cdp('Page.navigate',{'url':base+'/?edition=mobile'});wait(lambda:b.js("!!document.querySelector('[data-library-file-import]')"),45)
  b.upload(mobile_file);wait(lambda:b.js("document.body.innerText.includes('V2 Mobile Synthetic')"),45,'local mobile import')
@@ -293,20 +321,18 @@ try:
  wait(lambda:b.js("!!document.querySelector('.nutstore-main') && !document.querySelector('.sync-modal')"),40,'same mounted account page');show_uploaded(b)
  wait(lambda:b.js("document.querySelector('.nutstore-file-list')?.innerText.includes('V2 Desktop Synthetic')"),55,'other account same path')
  assert not b.js("document.querySelector('.nutstore-file-list')?.innerText.includes('V2 Mobile Synthetic')")
- b.textclick('V2 Desktop Synthetic');wait(lambda:b.js("!!document.querySelector('.nutstore-preview .react-pdf__Page canvas')"),90,'other account actual preview')
- assert b.js("document.querySelector('.nutstore-preview>header>.btn')?.innerText.includes('\u4fdd\u5b58\u5230\u6587\u732e\u5e93')"),'must not reuse prior account saved ID'
- b.click('.nutstore-preview>header>.btn');wait(lambda:len(offline_rows(b))>=count+3,75,'separate other account local original')
+ gets=select_inspector(b,'V2 Desktop Synthetic',True);assert b.js("document.querySelector('.cloud-inspector-actions .btn.primary').innerText.includes('保存到文献库')"),'must not reuse prior account saved ID';preview_selected(b,gets);back_to_details(b,'Other Account Object')
+ b.click('.cloud-inspector-actions .btn.primary');wait(lambda:len(offline_rows(b))>=count+3,75,'separate other account local original')
  assert hashlib.sha256(alternate).hexdigest()!=digest
  assert hashlib.sha256(alternate).hexdigest() in received_hash(b,'Other Account Object'),'other account bytes must be separately saved'
- b.click('.nutstore-preview>header button:first-child');disconnect(b,True);assert (other_folder/uploaded.name).read_bytes()==alternate
+ close_inspector(b);disconnect(b,True);assert (other_folder/uploaded.name).read_bytes()==alternate
  b.close();b=None
  print('PASS different account same path/length/ETag never reuses earlier account display or saved ID; disconnect preserves both account folders',flush=True)
  a=Browser('desktop');wait(lambda:a.js("!!document.querySelector('[data-library-file-import]')"),45);cloud_home(a);show_uploaded(a)
  wait(lambda:a.js("document.querySelector('.nutstore-file-list')?.innerText.includes('V2 Mobile Synthetic')"),60,'desktop after phone offline')
- a.textclick('V2 Mobile Synthetic');wait(lambda:a.js("!!document.querySelector('.nutstore-preview .react-pdf__Page canvas')"),90)
- a.click('.nutstore-preview>header>.btn');dest=wait(lambda:next((r for r in store.list() if r.get('title')=='V2 Mobile Synthetic'),None),75,'desktop exact reverse cloud save')
+ gets=select_inspector(a,'V2 Mobile Synthetic');a.click('.cloud-inspector-actions .btn.primary');dest=wait(lambda:next((r for r in store.list() if r.get('title')=='V2 Mobile Synthetic'),None),75,'desktop exact reverse cloud save')
  assert store.pdf_path(dest['id']).read_bytes()==mobile_file.read_bytes()
- a.click('.nutstore-preview>header button:first-child');disconnect(a,False);assert len(cloud_files())==2
+ assert get_count()>gets;close_inspector(a);disconnect(a,False);assert len(cloud_files())==2
  records=[json.loads(l) for l in logfile.read_text('utf8').splitlines()]
  assert all(r['conditional']=='*' and r['path'].startswith('/dav/Paperead Library/') for r in records if r['method']=='PUT')
  assert any(r['method']=='PUT' and r['status']==412 for r in records)

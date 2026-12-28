@@ -12,9 +12,11 @@ function pdfPixelRatio(): number {
   const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1
   return Math.min(2.5, Math.max(1.5, dpr * 1.2))
 }
-interface Props { url:string;title:string }
+export type PdfPreviewMetadata={title?:string;authors?:string;pages:number}
+interface Props { url:string;title:string;onMetadata?:(metadata:PdfPreviewMetadata)=>void }
+const metadataText=(value:unknown)=>typeof value==='string'&&value.trim()?value.trim().slice(0,500):undefined
 /** Continuous PDF preview: one actual viewport and nearby-page rendering. */
-export function PdfViewer({url,title}:Props) {
+export function PdfViewer({url,title,onMetadata}:Props) {
   const [pages,setPages]=useState(0)
   const [zoom,setZoom]=useState(1)
   const [width,setWidth]=useState(720)
@@ -50,7 +52,13 @@ export function PdfViewer({url,title}:Props) {
     <div className="pdf-preview-scroll continuous-preview-scroll" ref={scrollRef} aria-label="PDF 连续预览" tabIndex={0} {...pan}>
       <Document file={url} options={PDF_OPTIONS} loading={<p className="project-preview-note">正在加载 PDF…</p>}
         error={<p className="project-preview-note">PDF 加载失败，可右上角下载后查看。</p>}
-        onLoadSuccess={({numPages})=>setPages(numPages)}>
+        onLoadSuccess={doc=>{
+          setPages(doc.numPages)
+          if(onMetadata)void doc.getMetadata().then(result=>{
+            const info=result.info as Record<string,unknown>|undefined
+            onMetadata({title:metadataText(info?.Title),authors:metadataText(info?.Author),pages:doc.numPages})
+          }).catch(()=>onMetadata({pages:doc.numPages}))
+        }}>
         {Array.from({length:pages},(_,index)=>{
           const ratio=ratios[index]||ratios[0]||1.414
           return <div className="pdf-preview-sheet continuous-preview-page" data-preview-page={index} key={index}

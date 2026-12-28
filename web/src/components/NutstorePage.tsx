@@ -1,4 +1,6 @@
 import {lazy,Suspense,useEffect,useMemo,useRef,useState} from 'react'
+import {CloudDocumentInspector} from './CloudDocumentInspector'
+import type {PdfPreviewMetadata} from '../research/preview/PdfViewer'
 import nutstoreLogo from '../assets/nutstore.png'
 import {ArrowLeft,Check,ChevronRight,CloudDownload,CloudUpload,FileText,Folder,RefreshCw,Search,CheckSquare,X} from 'lucide-react'
 import {Sidebar,type NavKey} from './Sidebar'
@@ -6,7 +8,7 @@ import {isMobileShell} from '../lib/mobile'
 import {importLocalMarkdown,importLocalPdf,listOffline,readSyncOriginal} from '../lib/offlineStore'
 import {uploadPapers,listPapers} from '../lib/library'
 import {sha256} from '../lib/syncV2Protocol'
-import {listNutstoreFiles,readNutstoreFile,nutstoreStatus,startNutstore,NUTSTORE_STATUS,NUTSTORE_ACCOUNT_FOLDER,NUTSTORE_UPLOAD_LIMIT,uploadNutstoreOriginal,type NutstoreEntry} from '../lib/nutstore'
+import {listNutstoreFiles,readNutstoreFile,nutstoreStatus,startNutstore,NUTSTORE_STATUS,NUTSTORE_ACCOUNT_FOLDER,NUTSTORE_UPLOAD_LIMIT,uploadNutstoreOriginal,readNutstoreSavedRef,rememberNutstoreSavedRef,type NutstoreEntry} from '../lib/nutstore'
 import {queueCloudLibraryUpload,previewCloudLibrary,saveCloudLibraryPreview,syncV2CloudRows,syncV2GroupId,startSyncV2,SYNC_V2_CHANGED,SYNC_V2_STATUS,tick,type CloudLibraryRow} from '../lib/syncV2'
 import './nutstore-page.css'
 const PdfViewer=lazy(()=>import('../research/preview/PdfViewer').then(m=>({default:m.PdfViewer})))
@@ -21,7 +23,9 @@ const isPdf=(item:Item)=>item.kind==='raw'?/\.pdf$/i.test(item.row.name):item.ro
 const isReadable=(item:Item)=>item.kind==='raw'?item.row.readable:item.row.uploaded||!!item.row.localId
 const sizeText=(n:number)=>n>=1048576?(n/1048576).toFixed(1)+' MB':n>0?Math.max(1,Math.round(n/1024))+' KB':'—'
 type AccountUploadRow={id:string;title:string;filename:string;size:number;local:boolean}
-type Preview={item:Item;blob?:Blob;progress:number;error?:string;saving?:boolean;saved?:string}
+type Preview={item:Item;token:number;blob?:Blob;progress:number;error?:string;saving?:boolean;saved?:string}
+const dateText=(value:string|number)=>{if(!value)return undefined;const date=new Date(value);return Number.isFinite(date.getTime())?new Intl.DateTimeFormat('zh-CN',{dateStyle:'medium',timeStyle:'short'}).format(date):typeof value==='string'?value:undefined}
+const typeText=(item:Item)=>isPdf(item)?'PDF':/\.(?:md|markdown)$/i.test(fileName(item))?'Markdown':fileName(item).split('.').length>1?fileName(item).split('.').pop()!.toUpperCase():'\u6587\u4ef6'
 function message(e:unknown){return e instanceof Error?e.message:'操作失败，请重试'}
 interface Props{onNav:(key:NavKey)=>void;onOpenPaper:(id:string)=>void}
 
@@ -33,9 +37,11 @@ export function NutstorePage({onNav,onOpenPaper}:Props){
  const [connectedReady,setConnectedReady]=useState(false),[settings,setSettings]=useState(false),[uploadOpen,setUploadOpen]=useState(false),[uploadQuery,setUploadQuery]=useState('')
  const [accountRows,setAccountRows]=useState<AccountUploadRow[]>([])
  const [uploadSelected,setUploadSelected]=useState<Set<string>>(new Set()),[selecting,setSelecting]=useState(false),[selected,setSelected]=useState<Set<string>>(new Set())
+ const [inspectorKey,setInspectorKey]=useState(''),[checkingKey,setCheckingKey]=useState(''),[inspectorError,setInspectorError]=useState<{key:string;message:string}|null>(null),[pdfMetadata,setPdfMetadata]=useState<Record<string,PdfPreviewMetadata>>({})
  const [preview,setPreview]=useState<Preview|null>(null),[previewUrl,setPreviewUrl]=useState(''),[markdown,setMarkdown]=useState('')
  const [batch,setBatch]=useState(''),[notice,setNotice]=useState(''),[saved,setSaved]=useState<Record<string,string>>({})
  const previewToken=useRef(0),alive=useRef(true),operation=useRef(false)
+ const previewCache=useRef<{key:string;blob:Blob}|null>(null)
  const accountMode=!status.group
  const connected=status.configured&&(accountMode||status.group===group)
  useEffect(()=>{
@@ -60,25 +66,46 @@ export function NutstorePage({onNav,onOpenPaper}:Props){
   return()=>{active=false;URL.revokeObjectURL(url);setPreviewUrl('')}
  },[preview?.blob])
  useEffect(()=>{if(!notice)return;const timer=window.setTimeout(()=>setNotice(''),3500);return()=>window.clearTimeout(timer)},[notice])
- useEffect(()=>{previewToken.current++;setPreview(null);setSaved({});setFiles([]);setFolder([]);setTab('files');setUploadOpen(false);setAccountRows([]);setUploadSelected(new Set());setSelected(new Set())},[status.account,status.group])
- useEffect(()=>{if(connectedReady&&!connected){previewToken.current++;setPreview(null);setFiles([]);setUploadOpen(false);setSelected(new Set())}},[connectedReady,connected])
+ useEffect(()=>{previewToken.current++;previewCache.current=null;setPreview(null);setSaved({});setInspectorKey('');setCheckingKey('');setInspectorError(null);setPdfMetadata({});setFiles([]);setFolder([]);setTab('files');setUploadOpen(false);setAccountRows([]);setUploadSelected(new Set());setSelected(new Set())},[status.account,status.group])
+ useEffect(()=>{if(connectedReady&&!connected){previewToken.current++;setPreview(null);setInspectorKey('');setCheckingKey('');setFiles([]);setUploadOpen(false);setSelected(new Set())}},[connectedReady,connected])
  const items:Item[]=useMemo(()=>tab==='files'||accountMode?files.filter(row=>tab==='files'||!row.folder).map(row=>({kind:'raw',row})):rows.filter(row=>row.uploaded||row.queued).map(row=>({kind:'vault',row})),[tab,accountMode,files,rows])
  const visible=items.filter(i=>titleOf(i).toLowerCase().includes(query.trim().toLowerCase()))
  const activeSelections=items.filter(i=>selected.has(itemKey(i))&&isReadable(i))
  const uploadRows=(accountMode?accountRows.filter(row=>row.size>0&&row.size<=NUTSTORE_UPLOAD_LIMIT):rows.filter(row=>row.localId&&!row.uploaded&&!row.queued)).filter(row=>!uploadQuery.trim()||row.title.toLowerCase().includes(uploadQuery.trim().toLowerCase()))
- const chooseTab=(next:'files'|'vault')=>{setFiles([]);setTab(next);setSelected(new Set());setSelecting(false);setQuery('');setError('')}
- const goto=(path:string[])=>{setFolder(path);setFiles([]);setQuery('');setSelected(new Set());setSelecting(false)}
+ const chooseTab=(next:'files'|'vault')=>{setInspectorKey('');setFiles([]);setTab(next);setSelected(new Set());setSelecting(false);setQuery('');setError('')}
+ const goto=(path:string[])=>{setInspectorKey('');setFolder(path);setFiles([]);setQuery('');setSelected(new Set());setSelecting(false)}
  const toggle=(set:Set<string>,key:string)=>{const next=new Set(set);if(next.has(key))next.delete(key);else next.add(key);return next}
  const savedKey=(item:Item)=>JSON.stringify([status.account,status.group,itemKey(item)])
  const localId=(item:Item)=>item.kind==='vault'?rows.find(row=>row.id===item.row.id)?.localId??saved[savedKey(item)]:saved[savedKey(item)]
+ const inspectorItem=visible.find(item=>itemKey(item)===inspectorKey)
+ const inspectedKey=inspectorItem?savedKey(inspectorItem):''
+ const inspectedSaved=inspectorItem?localId(inspectorItem):undefined
+ useEffect(()=>{if(previewCache.current?.key!==inspectedKey)previewCache.current=null},[inspectedKey])
+ useEffect(()=>{
+  if(!inspectorItem||inspectorItem.kind!=='raw'||inspectedSaved||!inspectorItem.row.etag||!connected)return
+  let active=true;setCheckingKey(inspectedKey)
+  const row=inspectorItem.row,account=status.account,currentGroup=status.group
+  void (async()=>{
+   const id=await readNutstoreSavedRef(account,currentGroup,row);if(!id||!active)return
+   const exists=(await listOffline().catch(()=>[])).some(p=>p.id===id)||(!mobile&&(await listPapers().catch(()=>[])).some(p=>p.id===id))
+   if(active&&exists)setSaved(old=>({...old,[inspectedKey]:id}))
+  })().catch(()=>undefined).finally(()=>{if(active)setCheckingKey(k=>k===inspectedKey?'':k)})
+  return()=>{active=false;setCheckingKey(k=>k===inspectedKey?'':k)}
+ },[inspectedKey,inspectedSaved,connected])
+ const remember=(item:Item,id:string)=>{
+  setSaved(old=>({...old,[savedKey(item)]:id}))
+  if(item.kind==='raw')void rememberNutstoreSavedRef(status.account,status.group,item.row,id).catch(()=>undefined)
+ }
  const loadBlob=(item:Item,progress:(done:number,total:number)=>void,active:()=>boolean)=>item.kind==='raw'?readNutstoreFile(item.row,progress,active):previewCloudLibrary(item.row.id,progress,active)
  const openPreview=async(item:Item)=>{
   if(!isReadable(item))return
-  const token=++previewToken.current
-  setPreview({item,progress:0,saved:localId(item)??undefined})
+  const token=++previewToken.current,key=savedKey(item)
+  const cached=previewCache.current?.key===key?previewCache.current.blob:undefined
+  setPreview({item,token,progress:cached?100:0,blob:cached,saved:localId(item)??undefined})
+  if(cached)return
   try{
    const blob=await loadBlob(item,(done,total)=>{if(previewToken.current===token)setPreview(p=>p?{...p,progress:Math.floor(done/Math.max(1,total)*100)}:p)},()=>alive.current&&previewToken.current===token)
-   if(alive.current&&previewToken.current===token)setPreview(p=>p?{...p,blob,progress:100}:p)
+   if(alive.current&&previewToken.current===token){previewCache.current={key,blob};setPreview(p=>p?{...p,blob,progress:100}:p)}
   }catch(e){if(alive.current&&previewToken.current===token)setPreview(p=>p?{...p,error:message(e)}:p)}
  }
  const closePreview=()=>{previewToken.current++;setPreview(null)}
@@ -98,23 +125,26 @@ export function NutstorePage({onNav,onOpenPaper}:Props){
  const savePreview=async()=>{
   if(!preview?.blob||operation.current)return
   const target=preview,token=previewToken.current;operation.current=true;setPreview(p=>p?{...p,saving:true}:p)
-  try{const id=await saveBlob(target.item,target.blob!);setSaved(old=>({...old,[savedKey(target.item)]:id}));if(previewToken.current===token)setPreview(p=>p?{...p,saved:id,saving:false}:p);setNotice('已保存到文献库');void tick()}
+  try{const id=await saveBlob(target.item,target.blob!);remember(target.item,id);if(previewToken.current===token)setPreview(p=>p?{...p,saved:id,saving:false}:p);setNotice('已保存到文献库');void tick()}
   catch(e){if(previewToken.current===token)setPreview(p=>p?{...p,saving:false,error:message(e)}:p)}
   finally{operation.current=false}
  }
  const saveItems=async(targets:Item[])=>{
   if(operation.current||!targets.length)return
-  operation.current=true;let done=0;const failed=new Set<string>()
+  operation.current=true;setInspectorError(null);let done=0;const failed=new Set<string>()
+  const active=()=>alive.current&&nutstoreStatus().configured&&nutstoreStatus().account===status.account&&nutstoreStatus().group===status.group
   for(const item of targets){
    try{
-    if(!alive.current)break
+    if(!active())break
     setBatch('正在下载 '+(done+failed.size+1)+'/'+targets.length+' · '+titleOf(item))
     const existing=localId(item)
-    const id=existing??await saveBlob(item,await loadBlob(item,(n,t)=>setBatch('正在下载 '+(done+failed.size+1)+'/'+targets.length+' · '+Math.floor(n/Math.max(1,t)*100)+'%'),()=>alive.current))
-    if(alive.current)setSaved(old=>({...old,[savedKey(item)]:id}));done++
+    const cached=previewCache.current?.key===savedKey(item)?previewCache.current.blob:undefined
+    const id=existing??await saveBlob(item,cached??await loadBlob(item,(n,t)=>setBatch('正在下载 '+(done+failed.size+1)+'/'+targets.length+' · '+Math.floor(n/Math.max(1,t)*100)+'%'),active))
+    if(active())remember(item,id);done++
    }catch{failed.add(itemKey(item))}
   }
-  if(alive.current){setNotice(failed.size?'已保存 '+done+' 篇，'+failed.size+' 篇未完成':'已保存 '+done+' 篇到文献库');setSelected(failed);if(!failed.size)setSelecting(false);setBatch('');void tick()}
+  if(active()){setNotice(failed.size?'已保存 '+done+' 篇，'+failed.size+' 篇未完成':'已保存 '+done+' 篇到文献库');setSelected(failed);if(!failed.size)setSelecting(false);setBatch('');void tick()}
+  if(alive.current)setBatch('')
   operation.current=false
  }
  const upload=async()=>{
@@ -164,6 +194,7 @@ export function NutstorePage({onNav,onOpenPaper}:Props){
  return <div className="library workspace-glass workspace-nutstore">
   <Sidebar active="nutstore" settingsOpen={settings} onNav={key=>{setSettings(false);if(key!=='nutstore')onNav(key)}} onSettings={()=>setSettings(true)}/>
   <main className="library-main nutstore-main">
+   <div className="cloud-library-with-inspector"><div className="cloud-library-main">
    <header className="library-head nutstore-page-head"><div><h1>坚果云</h1><p>{connected?'已连接 · 按需下载':'个人云文献库'}</p></div>{connected&&<button className="btn primary nutstore-upload-btn" disabled={!!batch} onClick={openUpload}><CloudUpload size={17}/><span>{mobile?'上传':'上传文献'}</span></button>}</header>
    {!connectedReady?<div className="nutstore-empty">正在读取连接…</div>:!connected?<div className="nutstore-empty"><img src={nutstoreLogo} alt="" width={32} height={32}/><h3>坚果云未连接</h3><button className="btn primary" onClick={()=>setSettings(true)}>前往设置</button></div>:<>
     <div className="nutstore-toolbar"><div className="nutstore-tabs" aria-label="云端目录"><button data-active={tab==='files'} onClick={()=>chooseTab('files')}>我的网盘</button><button data-active={tab==='vault'} onClick={()=>chooseTab('vault')}>已上传文献</button></div><button className="nutstore-icon-button" aria-label="刷新" title="刷新" onClick={()=>{setEpoch(x=>x+1);void tick()}}><RefreshCw size={17}/></button></div>
@@ -178,9 +209,9 @@ export function NutstorePage({onNav,onOpenPaper}:Props){
      <div className="nutstore-file-list">
       {visible.map(item=>{
        const row=item.row,key=itemKey(item),folderItem=item.kind==='raw'&&item.row.folder,downloaded=!!localId(item),queued=item.kind==='vault'&&item.row.queued&&!item.row.uploaded
-       return <div className="nutstore-file-row" key={key} data-selected={selected.has(key)} data-folder={folderItem}>
+       return <div className="nutstore-file-row" key={key} data-selected={selected.has(key)||inspectorKey===key} data-folder={folderItem}>
         {selecting&&!folderItem&&<input type="checkbox" aria-label={'选择 '+titleOf(item)} disabled={!isReadable(item)} checked={selected.has(key)} onChange={()=>setSelected(v=>toggle(v,key))}/>}
-        <button className="nutstore-file-open" disabled={!folderItem&&!isReadable(item)} onClick={()=>folderItem?goto((item as {kind:'raw';row:NutstoreEntry}).row.segments):selecting?setSelected(v=>toggle(v,key)):void openPreview(item)} title={titleOf(item)}><span className={'nutstore-file-icon'+(folderItem?' folder':'')}>{folderItem?<Folder size={22}/>:<FileText size={21}/>}</span><span className="nutstore-file-text"><b>{titleOf(item)}</b><small>{folderItem?'文件夹':item.kind==='vault'&&item.row.authors?item.row.authors:isPdf(item)?'PDF 文献':/\.(md|markdown)$/i.test(fileName(item))?'Markdown':'其他文件'}</small></span></button>
+        <button className="nutstore-file-open" disabled={selecting&&!folderItem&&!isReadable(item)} onClick={()=>folderItem?goto((item as {kind:'raw';row:NutstoreEntry}).row.segments):selecting?setSelected(v=>toggle(v,key)):setInspectorKey(key)} title={titleOf(item)}><span className={'nutstore-file-icon'+(folderItem?' folder':'')}>{folderItem?<Folder size={22}/>:<FileText size={21}/>}</span><span className="nutstore-file-text"><b>{titleOf(item)}</b><small>{folderItem?'文件夹':item.kind==='vault'&&item.row.authors?item.row.authors:isPdf(item)?'PDF 文献':/\.(md|markdown)$/i.test(fileName(item))?'Markdown':'其他文件'}</small></span></button>
         <span className="nutstore-file-size">{folderItem?'':queued?'等待上传':downloaded?'已保存':sizeText(row.size)}</span>
         {folderItem?<button className="nutstore-row-action" aria-label={'打开 '+titleOf(item)} onClick={()=>goto((item as {kind:'raw';row:NutstoreEntry}).row.segments)}><ChevronRight size={17}/></button>:<button className="nutstore-row-action" aria-label={downloaded?'打开文献 '+titleOf(item):'下载 '+titleOf(item)} title={downloaded?'打开文献':'保存到文献库'} disabled={!isReadable(item)||!!batch} onClick={()=>downloaded?onOpenPaper(localId(item)!):void saveItems([item])}>{downloaded?<Check size={17}/>:<CloudDownload size={17}/>}</button>}
        </div>
@@ -189,11 +220,33 @@ export function NutstorePage({onNav,onOpenPaper}:Props){
      {!visible.length&&<div className="nutstore-empty"><img src={nutstoreLogo} alt="" width={30} height={30}/><h3>{query?'没有匹配的文件':tab==='vault'?'还没有上传的文献':'这个文件夹为空'}</h3>{tab==='vault'&&!query&&<button className="btn ghost" onClick={openUpload}>从文献库选择上传</button>}</div>}
     </>:null}
    </>}
+   </div>
+   {inspectorItem&&!preview&&connected&&<CloudDocumentInspector
+     title={titleOf(inspectorItem)} sourceLabel="坚果云" sourceIcon={nutstoreLogo}
+     fields={[
+       {label:'文件名',value:inspectorItem.kind==='raw'?inspectorItem.row.name:inspectorItem.row.filename},
+       {label:'类型',value:typeText(inspectorItem)},
+       {label:'大小',value:inspectorItem.row.size>0?`${sizeText(inspectorItem.row.size)} (${inspectorItem.row.size.toLocaleString('zh-CN')} 字节)`:undefined},
+       {label:inspectorItem.kind==='raw'?'修改时间':'创建时间',value:dateText(inspectorItem.kind==='raw'?inspectorItem.row.modified:inspectorItem.row.createdAt)},
+       {label:'目录',value:inspectorItem.kind==='raw'?`坚果云 / ${inspectorItem.row.segments.slice(0,-1).join(' / ')}`:'旧版配对加密库'},
+       {label:'保存状态',value:checkingKey===inspectedKey?'正在检查本机':inspectedSaved?'已保存到本机':'未保存'},
+       {label:'PDF 标题',value:pdfMetadata[inspectedKey]?.title},
+       {label:'PDF 作者',value:pdfMetadata[inspectedKey]?.authors},
+       {label:'页数',value:pdfMetadata[inspectedKey]?.pages},
+     ]}
+     error={inspectorError?.key===inspectedKey?inspectorError.message:undefined}
+     status={batch|| (inspectedSaved?'已保存到本机文献库':isReadable(inspectorItem)?'云端原件 · 按需读取':inspectorItem.kind==='vault'&&inspectorItem.row.queued?'等待上传':'该文件暂不支持预览或导入')}
+     primaryLabel={inspectedSaved?'打开本机':'保存到文献库'}
+     onPrimary={()=>inspectedSaved?onOpenPaper(inspectedSaved):void saveItems([inspectorItem])}
+     primaryDisabled={(!inspectedSaved&&!isReadable(inspectorItem))||!!batch||checkingKey===inspectedKey}
+     previewLabel={isPdf(inspectorItem)?'预览 PDF':'预览文件'} onPreview={()=>void openPreview(inspectorItem)}
+     previewDisabled={!isReadable(inspectorItem)||!!batch} onClose={()=>setInspectorKey('')}/>}
+   </div>
   </main>
   {notice&&<div className="nutstore-toast" role="status">{notice}</div>}
   {uploadOpen&&<div className="nutstore-picker-mask" onMouseDown={()=>setUploadOpen(false)}><section className="nutstore-picker" role="dialog" aria-modal="true" aria-label="选择上传文献" onMouseDown={e=>e.stopPropagation()}><header><h3>从文献库上传</h3><button aria-label="关闭" onClick={()=>setUploadOpen(false)}><X size={20}/></button></header><label className="nutstore-search"><Search size={16}/><input placeholder="搜索本地文献" value={uploadQuery} onChange={e=>setUploadQuery(e.target.value)}/></label>{accountMode&&<small style={{padding:'0 16px',color:'var(--muted)'}}>PDF ≤ 32 MB · Markdown ≤ 10 MB · 原件直接保存至你的坚果云</small>}<div className="nutstore-picker-list">{uploadRows.map(row=><label key={row.id}><input type="checkbox" checked={uploadSelected.has(row.id)} onChange={()=>setUploadSelected(v=>toggle(v,row.id))}/><FileText size={18}/><span><b>{row.title}</b><small>{sizeText(row.size)}</small></span></label>)}{!uploadRows.length&&<div className="nutstore-empty">没有可上传的文献</div>}</div><footer><label><input type="checkbox" checked={uploadRows.length>0&&uploadRows.every(r=>uploadSelected.has(r.id))} onChange={e=>setUploadSelected(e.target.checked?new Set(uploadRows.map(r=>r.id)):new Set())}/> 全选</label><button className="btn primary" disabled={!uploadSelected.size||!!batch} onClick={()=>void upload()}><CloudUpload size={16}/> 上传 {uploadSelected.size} 篇</button></footer></section></div>}
   {preview&&<div className="nutstore-preview-mask" role="dialog" aria-modal="true" aria-label="云文献预览"><section className="nutstore-preview"><header><button className="nutstore-icon-button" aria-label="返回" onClick={closePreview}><ArrowLeft size={20}/></button><div><b>{titleOf(preview.item)}</b><small>{sizeText(preview.item.row.size)} · {preview.saved?'已保存到文献库':'云端预览'}</small></div><button className="btn primary" disabled={preview.saving||(!preview.blob&&!preview.saved)} onClick={()=>preview.saved?onOpenPaper(preview.saved):void savePreview()}>{preview.saved?<Check size={16}/>:<CloudDownload size={16}/>}<span>{preview.saving?'保存中…':preview.saved?'打开文献':'保存到文献库'}</span></button></header>
-   <div className="nutstore-preview-body">{preview.error&&!preview.blob?<div className="nutstore-empty"><p>{preview.error}</p><button className="btn ghost" onClick={()=>void openPreview(preview.item)}>重试</button></div>:preview.blob?isPdf(preview.item)?previewUrl&&<Suspense fallback={<div className="nutstore-empty">正在渲染 PDF…</div>}><PdfViewer key={previewUrl} url={previewUrl} title={titleOf(preview.item)}/></Suspense>:<div className="nutstore-markdown"><Suspense fallback={<p>正在渲染…</p>}><Markdown text={markdown} localDocument/></Suspense>{preview.blob.size>1024*1024&&<p>预览已截取前 1 MB，保存后可阅读全文。</p>}</div>:<div className="nutstore-empty"><CloudDownload size={32}/><h3>正在读取云端文献</h3><progress max={100} value={preview.progress}/><span>{preview.progress}%</span></div>}</div>
+   <div className="nutstore-preview-body">{preview.error&&!preview.blob?<div className="nutstore-empty"><p>{preview.error}</p><button className="btn ghost" onClick={()=>void openPreview(preview.item)}>重试</button></div>:preview.blob?isPdf(preview.item)?previewUrl&&<Suspense fallback={<div className="nutstore-empty">正在渲染 PDF…</div>}><PdfViewer key={previewUrl} url={previewUrl} title={titleOf(preview.item)} onMetadata={metadata=>{if(alive.current&&previewToken.current===preview.token)setPdfMetadata(old=>({...old,[savedKey(preview.item)]:metadata}))}}/></Suspense>:<div className="nutstore-markdown"><Suspense fallback={<p>正在渲染…</p>}><Markdown text={markdown} localDocument/></Suspense>{preview.blob.size>1024*1024&&<p>预览已截取前 1 MB，保存后可阅读全文。</p>}</div>:<div className="nutstore-empty"><CloudDownload size={32}/><h3>正在读取云端文献</h3><progress max={100} value={preview.progress}/><span>{preview.progress}%</span></div>}</div>
    {preview.error&&preview.blob&&<div className="nutstore-preview-error" role="alert">{preview.error}</div>}
   </section></div>}
   {settings&&<Suspense fallback={<div/>}><SettingsDialog open={settings} onClose={()=>setSettings(false)} initialConnection/></Suspense>}
