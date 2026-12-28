@@ -28,3 +28,24 @@
 @media(max-width:819px){.zotero-preview-body .pdf-preview-toolbar{font-size:11px;gap:5px}.zotero-preview-body .pdf-preview-scroll{padding:3px}}
 
 .zotero-paper[data-focused=true]{border-color:#a8c5e4;background:#eaf2fc}
+
+/* Mobile library list: compact, flat file rows. Grid and wide desktop keep their own presentation. */
+.zotero-mobile-file-type,.zotero-paper-mobile-meta{display:none}
+@media(max-width:819px){
+ .zotero-paper-list.list{gap:0}
+ .zotero-paper-list.list .zotero-paper{min-height:64px;align-items:center;gap:7px;padding:9px 5px;border:0;border-bottom:1px solid #d9e3ef;background:transparent;border-radius:0}
+ .zotero-paper-list.list .zotero-paper[data-focused=true],.zotero-paper-list.list .zotero-paper[data-selected=true]{background:#e8f0fc}
+ .zotero-paper-list.list .zotero-paper-open{gap:10px;align-items:center}
+ .zotero-paper-list.list .zotero-paper-icon{width:36px;height:42px;background:none;border:0;border-radius:0}
+ .zotero-paper-list.list .zotero-paper-icon svg,.zotero-paper-list.list .zotero-paper-icon small{display:none}
+ .zotero-paper-list.list .zotero-mobile-file-type{display:block;width:34px;height:39px;object-fit:contain}
+ .zotero-paper-list.list .zotero-paper-info{gap:4px}
+ .zotero-paper-list.list .zotero-paper-info b{font-size:14px;font-weight:550;line-height:1.3;min-height:0;color:#263b50}
+ .zotero-paper-list.list .zotero-paper-wide-meta{display:none}
+ .zotero-paper-list.list .zotero-paper-mobile-meta{display:flex;align-items:center;gap:5px;min-width:0;font-size:11px}
+ .zotero-paper-list.list .zotero-paper-mobile-meta>span:first-child{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+ .zotero-paper-list.list .zotero-mobile-status{flex:none;color:#62809b}
+ .zotero-paper-list.list .zotero-mobile-status::before{content:"·";margin-right:4px;color:#91a2b3}
+ .zotero-paper-list.list .zotero-download{width:36px;min-height:40px;padding:5px}
+ .zotero-paper-list.list .zotero-paper>input{width:17px;height:17px;margin-left:2px}
+}

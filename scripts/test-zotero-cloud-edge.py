@@ -22,6 +22,9 @@ calls=[]
 def item(key,title):
  return {"key":key,"version":1,"data":{"itemType":"journalArticle","title":title,"creators":[{"name":"Synthetic author"}],"publicationTitle":"Synthetic journal","date":"2026-03-12","volume":"12","issue":"4","pages":"20-29","DOI":"10.0000/synthetic","collections":["COLL0001"]}}
 items=[item("PAPER001","Remote chosen"),item("PAPER002","Remote unselected")]
+for key,title in [("PAPER003","A Comparative Study of Literature Retrieval and Large Language Models"),("PAPER004","Practical Evaluation of Scientific Document Translation"),("PAPER005","Cross-device Research Notes and Academic Reading")]:
+ row=item(key,title);row["data"].update(itemType="attachment",filename=key+".pdf",contentType="application/pdf",linkMode="imported_file",md5="synthetic-"+key)
+ items.append(row)
 class Fake:
  prefix="/users/42"
  def __init__(self,config):pass
@@ -36,6 +39,8 @@ class Fake:
    return httpx.Response(200,json=selected,headers={"Total-Results":str(len(selected))})
   if path.endswith("/PAPER001"):return httpx.Response(200,json=items[0])
   if path.endswith("/PAPER002"):return httpx.Response(200,json=items[1])
+  for row in items[2:]:
+   if path.endswith("/"+row["key"]):return httpx.Response(200,json=row)
   raise AssertionError(path)
  async def list_all(self,path,params=None):
   calls.append(["list",path])
@@ -118,7 +123,7 @@ window.__TAURI_INTERNALS__={invoke:async(cmd,args)=>{
  switch(r.action){
  case 'verify':return {userID:42,username:'mobile-fixture',access:{user:{library:true,write:true}}};
  case 'collections':return {data:[{key:'COLL0001',data:{name:'Reading folder',parentCollection:false},meta:{numItems:2}}],total:1};
- case 'items':{const list=[item('PAPER001','Remote chosen'),item('PAPER002','Remote unselected')].filter(i=>!r.q||i.data.title.toLowerCase().includes(r.q.toLowerCase()));return {data:list,total:list.length}};
+ case 'items':{const files=[['PAPER003','A Comparative Study of Literature Retrieval and Large Language Models'],['PAPER004','Practical Evaluation of Scientific Document Translation'],['PAPER005','Cross-device Research Notes and Academic Reading']].map(([key,title])=>{const v=item(key,title);Object.assign(v.data,{itemType:'attachment',filename:key+'.pdf',contentType:'application/pdf',linkMode:'imported_file',md5:'synthetic-'+key});return v});const list=[item('PAPER001','Remote chosen'),item('PAPER002','Remote unselected'),...files].filter(i=>!r.q||i.data.title.toLowerCase().includes(r.q.toLowerCase()));return {data:list,total:list.length}};
  case 'item':return {data:item(r.item_key,r.item_key==='PAPER001'?'Remote chosen':'Remote unselected')};
  case 'children':return {data:[{key:r.item_key==='PAPER001'?'ATTACH01':'ATTACH02',data:{parentItem:r.item_key,itemType:'attachment',linkMode:'imported_file',filename:'remote.pdf',contentType:'application/pdf',md5:'abc'}}],total:1};
  case 'file':return {file:REMOTE};
@@ -194,6 +199,16 @@ try:
  b.fill('[aria-label="Zotero API Key"]','mobile-synthetic-key');b.click('.zotero-connect-actions button.primary');b.expect("mobile-fixture");b.expect("Remote chosen")
  assert b.js("!window.__zoteroTrace.some(x=>x.action==='file')")
  assert b.js("innerWidth===390 && !!document.querySelector('.mobile-library-nav')")
+ assert b.js("!!document.querySelector('.zotero-paper-list.list') && getComputedStyle(document.querySelector('.zotero-mobile-file-type')).display!=='none'")
+ wait(lambda:b.js("document.querySelectorAll('.zotero-paper').length===5"))
+ assert b.js("document.documentElement.scrollWidth===innerWidth && document.querySelector('.zotero-paper-list').scrollWidth<=document.querySelector('.zotero-paper-list').clientWidth")
+ b.snap("phone-list-390.png")
+ b.cdp("Emulation.setDeviceMetricsOverride",{"width":320,"height":720,"deviceScaleFactor":1,"mobile":True})
+ wait(lambda:b.js("innerWidth===320"))
+ assert b.js("document.documentElement.scrollWidth===innerWidth && document.querySelector('.zotero-paper-list').scrollWidth<=document.querySelector('.zotero-paper-list').clientWidth")
+ b.snap("phone-list-320.png")
+ b.cdp("Emulation.setDeviceMetricsOverride",{"width":390,"height":844,"deviceScaleFactor":1,"mobile":True})
+ wait(lambda:b.js("innerWidth===390"))
  b.click('[aria-label="网格"]');b.snap("phone-grid.png")
  b.fill('[aria-label="检索 Zotero"]','chosen');wait(lambda:b.js("document.querySelectorAll('.zotero-paper').length===1"))
  b.click('.zotero-paper-open');b.expect('2026-03-12');b.expect('10.0000/synthetic')
