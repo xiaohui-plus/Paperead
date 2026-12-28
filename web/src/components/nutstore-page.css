@@ -1,0 +1,104 @@
+/* The cloud library is a file browser rather than a settings page. */
+.workspace-nutstore .nutstore-main{min-width:0;max-width:none}
+.nutstore-page-head{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:18px}
+.nutstore-page-head h1{margin:0}.nutstore-page-head p{margin:4px 0 0;color:#708398;font-size:12px}
+.nutstore-upload-btn{display:flex;align-items:center;gap:7px;white-space:nowrap;flex:none;border-radius:99px!important}
+.nutstore-toolbar{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:12px}
+.nutstore-tabs{display:inline-flex;align-items:center;gap:3px;border-radius:14px;padding:3px;background:rgb(99 134 171/.09);box-shadow:inset 0 1px 0 #ffffff8c}
+.nutstore-tabs button{border:0;background:transparent;color:#6c8197;padding:7px 14px;min-height:34px;border-radius:11px;font-size:13px;white-space:nowrap;transition:background-color .18s,color .18s,box-shadow .18s}
+.nutstore-tabs button[data-active=true]{color:#245f97;font-weight:600;background:linear-gradient(145deg,#fff9,#f3f7ffb8);box-shadow:0 3px 8px #446b9b16,inset 0 1px 0 #fff}
+.nutstore-icon-button,.nutstore-select-button,.nutstore-row-action{display:inline-flex;align-items:center;justify-content:center;gap:5px;flex:none;min-height:36px;border:0;border-radius:10px;color:#55738f;background:transparent;padding:7px 9px;cursor:pointer}
+.nutstore-icon-button:hover,.nutstore-select-button:hover,.nutstore-row-action:hover:not(:disabled){background:#fff8;color:#285e99}
+.nutstore-select-button[data-active=true]{color:#245f97;background:#e1ebf8}
+.nutstore-crumb{display:flex;align-items:center;flex-wrap:wrap;gap:4px;margin:0 0 10px;min-width:0;color:#8193a8}
+.nutstore-crumb span{display:flex;align-items:center;gap:4px;min-width:0}
+.nutstore-crumb button{border:0;background:none;padding:3px 2px;color:#56748f;font-size:12px;max-width:50vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.nutstore-crumb button:hover{color:#1b5f9b}
+.nutstore-search-row{display:flex;gap:8px;align-items:center;margin-bottom:12px}
+.nutstore-search{display:flex;align-items:center;gap:8px;flex:1;min-width:0;padding:9px 11px;border-radius:15px;background:#ffffff85;box-shadow:inset 0 1px 0 #fff9,0 2px 6px #5278990b;color:#7288a0;border:1px solid #dbe5f180}
+.nutstore-search input{border:0;background:none;outline:none;flex:1;min-width:0;width:100%;font:inherit;font-size:14px;color:#263c53;padding:0}
+.nutstore-search:focus-within{box-shadow:0 0 0 2px #75a0cd30,inset 0 1px #fff}
+.nutstore-list-heading{display:flex;justify-content:space-between;align-items:center;padding:8px 45px 7px 13px;color:#7c8da1;font-size:11px}
+.nutstore-file-list{display:flex;flex-direction:column;gap:3px;min-width:0}
+.nutstore-file-row{display:flex;align-items:center;gap:10px;min-width:0;padding:5px 8px;border-radius:13px;background:rgb(255 255 255/.43);border:1px solid rgb(255 255 255/.55);transition:background-color .16s,box-shadow .16s}
+.nutstore-file-row:hover,.nutstore-file-row[data-selected=true]{background:rgb(255 255 255/.78);box-shadow:inset 0 1px 0 #fff}
+.nutstore-file-row[data-selected=true]{border-color:#a8c4e2}
+.nutstore-file-row>input,.nutstore-picker input[type=checkbox],.nutstore-selection-toolbar input{accent-color:#387db8;flex:none;width:16px;height:16px;margin:0}
+.nutstore-file-open{display:flex;align-items:center;gap:10px;flex:1;text-align:left;min-width:0;border:0;background:none;color:#273b51;padding:4px;cursor:pointer}
+.nutstore-file-open:disabled{opacity:.68;cursor:default}
+.nutstore-file-icon{width:36px;height:38px;display:grid;place-items:center;flex:none;border-radius:10px;color:#527da8;background:linear-gradient(145deg,#f7faff,#e4edf8);border:1px solid #dce8f1}
+.nutstore-file-icon.folder{background:linear-gradient(145deg,#e3effd,#cbdff4);color:#5685ad;border-color:#c7daee}
+.nutstore-file-icon svg{stroke-width:1.75}
+.nutstore-file-text{min-width:0;flex:1;display:flex;flex-direction:column;gap:3px}
+.nutstore-file-text b{font-size:13px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;line-height:1.35}
+.nutstore-file-text small{color:#8392a3;font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.nutstore-file-size{color:#73879c;font-size:11px;white-space:nowrap;flex:none}
+.nutstore-row-action{width:34px;height:34px;padding:4px;color:#3f76ae}
+.nutstore-row-action:disabled{opacity:.35;cursor:default}
+.nutstore-empty{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;min-height:150px;padding:20px;text-align:center;color:#74899f}
+.nutstore-empty h3{margin:0;font-size:15px;color:#476279}.nutstore-empty p{margin:0;font-size:13px}
+.nutstore-empty progress{width:min(180px,90%);accent-color:#387db8}
+.nutstore-limit{padding:8px 10px;background:#fff4df;border-radius:10px;font-size:12px;color:#9b733c}
+.nutstore-transfer,.nutstore-selection-toolbar{display:flex;align-items:center;justify-content:space-between;gap:9px;padding:9px 11px;border-radius:11px;background:#e7effa9e;color:#496d91;margin:0 0 10px;min-width:0;font-size:12px}
+.nutstore-transfer span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.nutstore-transfer progress{width:80px;height:6px;accent-color:#387db8}.nutstore-transfer b{font-size:11px;flex:none}
+.nutstore-selection-toolbar label,.nutstore-picker footer label{display:flex;align-items:center;gap:8px;white-space:nowrap;color:#59728c;font-size:13px}
+.nutstore-selection-toolbar .btn{display:flex;align-items:center;gap:6px;border-radius:11px}
+.nutstore-toast{position:fixed;z-index:180;bottom:calc(25px + env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);padding:11px 17px;border-radius:15px;background:#253b53e8;color:#fff;box-shadow:0 5px 20px #263b5360;font-size:13px;max-width:90vw;text-align:center;pointer-events:none}
+.nutstore-picker-mask,.nutstore-preview-mask{position:fixed;inset:0;z-index:150;background:#1e2d4664;backdrop-filter:blur(3px);display:grid;place-items:center;padding:16px}
+.nutstore-picker{display:flex;flex-direction:column;gap:10px;width:min(470px,100%);max-height:min(76dvh,620px);background:linear-gradient(145deg,#fafcff,#f2f6fc);border:1px solid #fff;border-radius:22px;padding:16px;box-shadow:0 16px 45px #243b5d35;min-height:0}
+.nutstore-picker header,.nutstore-picker footer{display:flex;align-items:center;justify-content:space-between;gap:8px;flex:none}
+.nutstore-picker h3{font-size:17px;margin:0;color:#263c53}
+.nutstore-picker header button{border:0;background:none;color:#667f98;padding:4px;border-radius:8px}
+.nutstore-picker-list{flex:1;min-height:0;overflow:auto;border:1px solid #e1e9f3;border-radius:13px;background:#fff8}
+.nutstore-picker-list label{display:flex;align-items:center;gap:8px;padding:10px;border-bottom:1px solid #e4ebf4;min-width:0;cursor:pointer}
+.nutstore-picker-list label:last-child{border-bottom:0}
+.nutstore-picker-list label>svg{flex:none;color:#6288af}.nutstore-picker-list label>span{min-width:0;flex:1}
+.nutstore-picker-list b,.nutstore-picker-list small{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.nutstore-picker-list b{font-size:13px;color:#2d435b}.nutstore-picker-list small{font-size:11px;color:#8292a5;margin-top:3px}
+.nutstore-picker footer .btn{display:flex;align-items:center;gap:6px;border-radius:12px}
+.nutstore-preview-mask{padding:12px;z-index:170}
+.nutstore-preview{display:flex;flex-direction:column;width:min(1120px,100%);height:calc(100dvh - 24px);max-height:100%;min-height:0;background:#f5f8fd;border-radius:18px;box-shadow:0 16px 45px #243b5d3a;overflow:hidden}
+.nutstore-preview>header{display:flex;align-items:center;gap:8px;flex:none;padding:9px 13px;background:#f8faff;border-bottom:1px solid #dbe5ee}
+.nutstore-preview>header>div{flex:1;min-width:0;color:#233c55}
+.nutstore-preview>header b,.nutstore-preview>header small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.nutstore-preview>header b{font-size:14px;line-height:1.3}.nutstore-preview>header small{font-size:11px;color:#72879c;margin-top:3px}
+.nutstore-preview>header>.btn{display:flex;align-items:center;gap:5px;white-space:nowrap;flex:none;border-radius:11px}
+.nutstore-preview-body{flex:1;min-height:0;overflow:hidden;display:flex;flex-direction:column}
+.nutstore-preview-body>.nutstore-empty{flex:1}
+.nutstore-preview-body .pdf-preview{height:100%;min-height:0;flex:1}
+.nutstore-preview-body .pdf-preview-scroll{flex:1;min-height:0;display:block;overflow:auto;padding:8px;background:#eaf0f8}
+.nutstore-preview-body .pdf-preview-scroll .react-pdf__Document{display:block;width:max-content;min-width:100%;margin:auto}
+.nutstore-preview-body .pdf-preview-sheet{margin:0 auto 10px}
+.nutstore-preview-body .pdf-preview-toolbar{background:#fff8;padding:6px 8px;justify-content:center;gap:4px}
+.nutstore-preview-error{padding:8px 14px;color:#a55535;background:#fff1e5;font-size:12px}
+.nutstore-markdown{overflow:auto;flex:1;padding:20px clamp(16px,5vw,60px);background:#fff}
+.nutstore-markdown .md{max-width:900px;margin:auto;font-size:15px;line-height:1.65}
+@media(max-width:819px){
+ .workspace-nutstore .nutstore-main{padding:14px 12px calc(93px + env(safe-area-inset-bottom))}
+ .nutstore-page-head{margin:0 0 13px}.nutstore-page-head h1{font-size:23px}
+ .nutstore-page-head p{font-size:11px;margin-top:3px}
+ .nutstore-upload-btn{min-height:34px;padding:7px 11px!important}
+ .nutstore-toolbar{margin-bottom:9px}.nutstore-tabs{flex:1}.nutstore-tabs button{flex:1;padding:7px 9px}
+ .nutstore-crumb{margin-bottom:7px}.nutstore-search-row{margin-bottom:7px}
+ .nutstore-search{padding:10px 11px}.nutstore-search input{font-size:14px}
+ .nutstore-list-heading{padding:6px 41px 5px 8px}
+ .nutstore-file-row{gap:6px;padding:4px 5px;border-radius:11px;min-height:52px}
+ .nutstore-file-open{gap:7px;padding:2px}
+ .nutstore-file-icon{width:31px;height:34px;border-radius:8px}
+ .nutstore-file-icon svg{width:19px;height:19px}
+ .nutstore-file-size{font-size:10px}.nutstore-file-text b{font-size:13px}
+ .nutstore-file-text small{font-size:10px}
+ .nutstore-row-action{width:36px;min-height:36px}
+ .nutstore-toast{bottom:calc(75px + env(safe-area-inset-bottom))}
+ .nutstore-picker-mask{align-items:end;padding:0 8px max(8px,env(safe-area-inset-bottom))}
+ .nutstore-picker{max-height:80dvh;width:100%;padding:14px;border-radius:23px}
+ .nutstore-preview-mask{padding:0}
+ .nutstore-preview{height:100dvh;width:100%;max-height:none;border-radius:0}
+ .nutstore-preview>header{padding:8px 9px;gap:6px}
+ .nutstore-preview>header>.btn{padding:7px 9px;font-size:12px}
+ .nutstore-preview>header b{font-size:13px}
+ .nutstore-preview-body .pdf-preview-toolbar{padding:6px 4px}
+ .nutstore-preview-body .pdf-preview-toolbar button{padding:4px 6px}
+}
+@media(prefers-reduced-motion:reduce){.nutstore-tabs button,.nutstore-file-row{transition:none}}

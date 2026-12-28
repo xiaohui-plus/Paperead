@@ -10,7 +10,7 @@ import { CLOUD_SYNC, CHUNK_SIZE, MAX_FILE, RelayClient, SyncHttpError, newId, ne
 
 import {DirectSession, directIce, validDescription, RTC_GRACE_MS, RTC_SIGNAL_TTL_MS, type DirectDescription, type DirectAnswer} from './syncV2P2P'
 import {publishNativeSyncBackground,drainNativeSyncBackground,confirmNativeSyncBackground} from './syncV2Background'
-import {startNutstore,nutstoreAvailable,connectNutstore,disconnectNutstore,pumpNutstore,downloadNutstore,nutstoreStatus,type VaultDoc} from './nutstore'
+import {startNutstore,nutstoreAvailable,connectNutstore,disconnectNutstore,pumpNutstore,downloadNutstore,nutstoreStatus,nutstoreHashReady,nutstoreHashQueued,queueNutstoreHashes,type VaultDoc} from './nutstore'
 
 export const SYNC_V2_CHANGED='paperead:sync-v2-changed'
 export const SYNC_V2_STATUS='paperead:sync-v2-status'
@@ -74,7 +74,7 @@ export function syncV2GroupId(){return state?.credentials.group??''}
 let catalogRevision=''
 const changed=()=>window.dispatchEvent(new Event(SYNC_V2_CHANGED))
 function publishCatalog(s:State){
- const next=JSON.stringify(Object.values(s.records).filter(op=>['doc','folder','membership','progress','mark'].includes(op.kind)).map(op=>op.id))+JSON.stringify(s.docs)+JSON.stringify(s.folders)
+ const next=JSON.stringify(Object.values(s.records).filter(op=>['doc','folder','membership','progress','mark'].includes(op.kind)||(op.kind==='address'&&op.key.startsWith('presence:'))).map(op=>op.id))+JSON.stringify(s.docs)+JSON.stringify(s.folders)
  if(next!==catalogRevision){catalogRevision=next;changed()}
 }
 function docForLocal(s:State,id:string){return Object.keys(s.docs).find(key=>s.docs[key]===id)??id}
@@ -83,6 +83,75 @@ function entityValue<T>(s:State,key:string):T|null{const op=s.records[key];retur
 function baseline(s:State,key:string,value:unknown){s.baseline[key]=JSON.stringify(value)}
 function isDeleted(s:State,id:string){return s.records[docKey(id)]?.deleted===true}
 export function syncV2Hidden(localId:string){return !!state&&isDeleted(state,docForLocal(state,localId))}
+export type CloudLibraryRow={id:string;title:string;authors:string;filename:string;kind:'pdf'|'md';size:number;hash:string;createdAt:number;localId:string|null;uploaded:boolean;queued:boolean}
+export function syncV2CloudRows():CloudLibraryRow[]{
+ if(!state)return []
+ const s=state,backed=new Map<string,Set<string>>(),rows:CloudLibraryRow[]=[]
+ for(const op of Object.values(s.records)){
+  if(op.kind!=='address'||op.deleted||!op.key.startsWith('presence:'))continue
+  const value=op.value as {document?:string;vaultHash?:string}
+  if(value?.document===op.key.split(':')[1]&&typeof value?.vaultHash==='string'&&/^[a-f0-9]{64}$/.test(value.vaultHash)){
+   const set=backed.get(value.document)??new Set<string>();set.add(value.vaultHash);backed.set(value.document,set)
+  }
+ }
+ for(const [key,op] of Object.entries(s.records)){
+  if(op.kind!=='doc'||op.deleted||!key.startsWith('doc:'))continue
+  const id=key.slice(4),meta=op.value as Doc
+  if(!validMeta(meta))continue
+  rows.push({id,title:meta.title,authors:meta.authors,filename:meta.filename,kind:meta.kind,size:meta.size,hash:meta.hash,createdAt:meta.createdAt,localId:s.docs[id]??null,uploaded:nutstoreHashReady(s.credentials.group,meta.hash)||!!backed.get(id)?.has(meta.hash),queued:nutstoreHashQueued(s.credentials.group,meta.hash)})
+ }
+ return rows.sort((a,b)=>b.createdAt-a.createdAt)
+}
+export async function queueCloudLibraryUpload(ids:string[]){
+ await hydrate();const s=state;if(!s)throw new Error('请先连接坚果云')
+ if(s.paused)throw new Error('设备同步已暂停，请恢复后上传')
+ const hashes=Array.from(new Set(ids.filter(id=>s.docs[id]).map(id=>entityValue<Doc>(s,docKey(id))).filter((meta):meta is Doc=>!!meta&&validMeta(meta)).map(meta=>meta.hash)))
+ if(!hashes.length)throw new Error('请选择本机文献')
+ await queueNutstoreHashes(s.credentials.group,hashes);changed();void tick()
+}
+export async function previewCloudLibrary(id:string,onProgress:(done:number,total:number)=>void=()=>undefined,active:()=>boolean=()=>true):Promise<Blob>{
+ await hydrate()
+ const s=state,meta=s&&entityValue<Doc>(s,docKey(id))
+ if(!s||!meta||!validMeta(meta))throw new Error('云端文献不存在')
+ if(s.docs[id]){
+  const localBlob=await original(s,id)
+  if(localBlob&&localBlob.size===meta.size&&await sha256(await localBlob.arrayBuffer())===meta.hash)return localBlob
+ }
+ const parts:Blob[]=[]
+ const ok=await downloadNutstore(s.credentials,{id,title:meta.title,hash:meta.hash,size:meta.size},0,async(i,plain)=>{
+  if(state!==s||!active())throw new Error('预览已取消')
+  parts.push(new Blob([plain]));onProgress(Math.min(meta.size,(i+1)*CHUNK_SIZE),meta.size)
+ },()=>state===s&&active())
+ if(!ok)throw new Error('云端原件暂不可用，请刷新或等待上传完成')
+ const blob=new Blob(parts,{type:meta.kind==='pdf'?'application/pdf':'text/markdown'})
+ if(blob.size!==meta.size||await sha256(await blob.arrayBuffer())!==meta.hash)throw new Error('云端原件校验失败')
+ return blob
+}
+const manualCloudImports=new Set<string>()
+export async function saveCloudLibraryPreview(id:string,blob:Blob):Promise<string>{
+ await hydrate()
+ const s=state,meta=s&&entityValue<Doc>(s,docKey(id))
+ if(!s||!meta||!validMeta(meta))throw new Error('云端文献不存在')
+ if(s.docs[id])return s.docs[id]
+ if(manualCloudImports.has(id))throw new Error('文献正在保存')
+ manualCloudImports.add(id)
+ try{
+  if(running)await running
+  if(state!==s)throw new Error('文献库已切换，请重试')
+  if(s.docs[id])return s.docs[id]
+  const previous=s.downloads[id]
+  if(previous&&vaultDownloads.has(previous))throw new Error('文献正在后台下载，请稍后')
+  if(blob.size!==meta.size||await sha256(await blob.arrayBuffer())!==meta.hash)throw new Error('云端原件校验失败')
+  if(previous)closeDirect(previous.transfer)
+  const job:Job={doc:id,transfer:newId(),source:meta.owner,route:'cloud',next:0,total:Math.ceil(meta.size/CHUNK_SIZE),requestedAt:Date.now()}
+  for(let i=0;i<job.total;i++){
+   if(state!==s)throw new Error('文献库已切换')
+   await dbPut('chunks',chunkKey(s,job,i),blob.slice(i*CHUNK_SIZE,Math.min(blob.size,(i+1)*CHUNK_SIZE)));job.next++
+  }
+  s.downloads[id]=job;await persist();await importReceived(s,job,meta);publishCatalog(s);publish()
+  return s.docs[id]
+ }finally{manualCloudImports.delete(id)}
+}
 export function syncV2Catalog():PaperRow[]{
  if(!state)return []
  const s=state,rows:PaperRow[]=[]
@@ -151,7 +220,10 @@ async function scan(s:State){
   if(existing&&existing.hash===d.meta.hash)d.meta.createdAt=existing.createdAt
   await observe(s,docKey(g),'doc',d.meta)
   // Presence uses an opaque address-kind record; only a real local original advertises it.
-  await observe(s,presenceKey(g,s.credentials.device),'address',{document:g,device:s.credentials.device})
+  const presence=presenceKey(g,s.credentials.device)
+  const oldPresence=entityValue<{vaultHash?:string}>(s,presence)
+  const backed=nutstoreHashReady(s.credentials.group,d.meta.hash)||oldPresence?.vaultHash===d.meta.hash
+  await observe(s,presence,'address',{document:g,device:s.credentials.device,...(backed?{vaultHash:d.meta.hash}:{})})
   await observe(s,membershipKey(g),'membership',d.folderId?folderForLocal(s,d.folderId):null)
   if(d.progress.pct||d.progress.page)await observe(s,progressKey(g),'progress',d.progress)
   for(const a of d.annotations)await observe(s,markKey(g,a.id),'mark',a)
@@ -481,7 +553,7 @@ async function requestFile(s:State,job:Job,route:Route){
 async function receiveFiles(s:State,clients:Partial<Record<Route,RelayClient>>,route:Route){
  for(const job of Object.values(s.downloads)){
   if(s.paused)return
-  if(job.vault||job.source===s.credentials.device)continue // Cloud vault owns this job, or no peer source is available.
+  if(manualCloudImports.has(job.doc)||job.vault||job.source===s.credentials.device)continue // Cloud vault owns this job, or no peer source is available.
   const meta=entityValue<Doc>(s,docKey(job.doc));if(!meta)continue
   if(job.next>=job.total){try{closeDirect(job.transfer);await importReceived(s,job,meta)}catch(e){job.error=String(e);await persist()}continue}
   // A changed route starts a new transfer at exactly the first missing verified chunk.
@@ -527,7 +599,7 @@ async function receiveFiles(s:State,clients:Partial<Record<Route,RelayClient>>,r
 }
 const vaultDownloads=new Set<Job>()
 async function vaultReceive(s:State,job:Job,meta:Doc){
- if(vaultDownloads.has(job)||vaultDownloads.size>=2||state!==s||s.paused)return
+ if(manualCloudImports.has(job.doc)||vaultDownloads.has(job)||vaultDownloads.size>=2||state!==s||s.paused)return
  vaultDownloads.add(job)
  try{
   const ok=await downloadNutstore(s.credentials,{id:job.doc,title:meta.title,hash:meta.hash,size:meta.size},job.next,async(index,plain)=>{

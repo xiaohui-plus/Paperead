@@ -6,6 +6,7 @@ import 'react-pdf/dist/Page/TextLayer.css'
 import { IconHand } from '../../components/icons'
 import { useContinuousPages, usePreviewPan } from './continuousPreview'
 pdfjs.GlobalWorkerOptions.workerSrc = workerUrl
+const PDF_OPTIONS={cMapUrl:'/pdfjs-support/cmaps/',cMapPacked:true,standardFontDataUrl:'/pdfjs-support/standard_fonts/',wasmUrl:'/pdfjs-support/wasm/',iccUrl:'/pdfjs-support/iccs/'}
 
 function pdfPixelRatio(): number {
   const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1
@@ -47,7 +48,7 @@ export function PdfViewer({url,title}:Props) {
       <button type="button" className="preview-hand-toggle" aria-pressed={hand} aria-label="手形拖动预览" title={hand?'退出手形工具':'按住鼠标左键拖动预览'} onClick={()=>setHand(v=>!v)}><IconHand/></button>
     </div>
     <div className="pdf-preview-scroll continuous-preview-scroll" ref={scrollRef} aria-label="PDF 连续预览" tabIndex={0} {...pan}>
-      <Document file={url} loading={<p className="project-preview-note">正在加载 PDF…</p>}
+      <Document file={url} options={PDF_OPTIONS} loading={<p className="project-preview-note">正在加载 PDF…</p>}
         error={<p className="project-preview-note">PDF 加载失败，可右上角下载后查看。</p>}
         onLoadSuccess={({numPages})=>setPages(numPages)}>
         {Array.from({length:pages},(_,index)=>{

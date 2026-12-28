@@ -10,11 +10,12 @@ type Config={account:string;password:string;group:string;upload:boolean}
 export type NutstoreStatus={configured:boolean;account:string;group:string;upload:boolean;busy:boolean;total:number;ready:number;current:string;percent:number;message:string;error?:string}
 export type VaultDoc={id:string;title:string;hash:string;size:number}
 type Checkpoint={next:number;ready:boolean;checkedAt:number}
-type Reply={status:number;body:string}
-type Method='PROPFIND'|'MKCOL'|'GET'|'PUT'
+type Reply={status:number;body:string;range?:string|null}
+type Method='PROPFIND'|'MKCOL'|'GET'|'PUT'|'LIST'|'READ'
+type BrowseArgs={segments:string[];offset?:number;length?:number;ifMatch?:string}
 let config:Config|null=null,initializing:Promise<void>|null=null,uploading=false,downloads=0,generation=0
 let status:NutstoreStatus={configured:false,account:'',group:'',upload:false,busy:false,total:0,ready:0,current:'',percent:0,message:'未连接'}
-let checkpoints:Record<string,Checkpoint>={},checkpointsGroup=''
+let checkpoints:Record<string,Checkpoint>={},checkpointsGroup='',selectedHashes=new Set<string>()
 let retryAt=0,lastRequest=0,requestTimes:number[]=[]
 let requestTail:Promise<unknown>=Promise.resolve()
 const ROOT='Paperead-v1/'
@@ -44,7 +45,7 @@ export async function startNutstore(){
     const parsed=JSON.parse(new TextDecoder().decode(decoded)) as Config
     if(validGroup(parsed.group)&&parsed.account&&parsed.password)config=parsed
    }
-   if(config){checkpointsGroup=config.group;checkpoints=await get<Record<string,Checkpoint>>('progress:'+config.group)??{};publish({message:'已连接',ready:Object.values(checkpoints).filter(v=>v.ready).length})}
+   if(config){checkpointsGroup=config.group;checkpoints=await get<Record<string,Checkpoint>>('progress:'+config.group)??{};selectedHashes=new Set(await get<string[]>('selected:'+config.group)??[]);publish({message:'已连接',ready:Object.values(checkpoints).filter(v=>v.ready).length})}
   }catch{config=null;publish({message:'请重新连接坚果云',error:'本机连接信息不可读取'})}
  })()
  return initializing
@@ -55,12 +56,13 @@ function statusError(code:number){
  if(code===401||code===403)return '坚果云授权失败，请检查账号与第三方应用密码'
  if(code===429)return '坚果云请求较多，稍后自动重试'
  if(code===507||code===413)return '坚果云空间或上传额度不足'
+ if(code===412)return '网盘文件已更新，请刷新目录后重试'
  if(code===423)return '云端文件正在使用，稍后重试'
  return '坚果云暂时不可用，稍后重试'
 }
 function safeError(e:unknown){return e instanceof DavError?e.message:'坚果云连接或文件校验失败'}
 function pause(ms:number){return new Promise<void>(r=>window.setTimeout(r,ms))}
-async function request(c:Config,method:Method,path:string,data?:Uint8Array,active?:()=>boolean):Promise<Reply>{
+async function request(c:Config,method:Method,path:string,data?:Uint8Array,active?:()=>boolean,browse?:BrowseArgs):Promise<Reply>{
  const execute=async()=>{
   if(active&&!active())throw new Error('cancelled')
   const now=Date.now()
@@ -69,7 +71,7 @@ async function request(c:Config,method:Method,path:string,data?:Uint8Array,activ
   // Keep a conservative per-device budget below the free account's published limit.
   if(requestTimes.length>=240){retryAt=requestTimes[0]+1800000;throw new DavError(429,statusError(429))}
   await pause(Math.max(0,lastRequest+300-Date.now()));if(active&&!active())throw new Error('cancelled');lastRequest=Date.now();requestTimes.push(lastRequest)
-  const payload={method,path,account:c.account,password:c.password,body:data?base64(data):''}
+  const payload={method,path,account:c.account,password:c.password,body:data?base64(data):'',...browse}
   let result:Reply
   try{
    if(isNativeMobileShell()){
@@ -99,7 +101,7 @@ export async function connectNutstore(input:{account:string;password:string;uplo
  await saveConfig(next)
  const changed=config?.group!==group||config?.account!==account
  config=next;generation++
- if(changed){checkpointsGroup=group;checkpoints={};await put('progress:'+group,{})}
+ if(changed){checkpointsGroup=group;checkpoints={};selectedHashes=new Set();await put('progress:'+group,{});await put('selected:'+group,[])}
  publish({message:'已连接',error:undefined,total:0,ready:Object.values(checkpoints).filter(v=>v.ready).length,current:'',percent:0})
 }
 export async function setNutstoreUpload(upload:boolean){
@@ -107,7 +109,16 @@ export async function setNutstoreUpload(upload:boolean){
  const next={...config,upload};await saveConfig(next);config=next;generation++;publish({message:upload?'等待同步':'仅下载',error:undefined})
 }
 export async function disconnectNutstore(){
- await startNutstore();await put('config',null);config=null;generation++;retryAt=0;publish({message:'未连接',error:undefined,total:0,ready:0,current:'',percent:0,busy:false})
+ await startNutstore();const previous=config;await put('config',null);if(previous)await put('selected:'+previous.group,[]);selectedHashes=new Set();config=null;generation++;retryAt=0;publish({message:'未连接',error:undefined,total:0,ready:0,current:'',percent:0,busy:false})
+}
+export function nutstoreHashReady(group:string,hash:string){return checkpointsGroup===group&&!!checkpoints[hash]?.ready}
+export function nutstoreHashQueued(group:string,hash:string){return config?.group===group&&selectedHashes.has(hash)&&!checkpoints[hash]?.ready}
+export async function queueNutstoreHashes(group:string,hashes:string[]){
+ await startNutstore()
+ if(!config||config.group!==group)throw new Error('请先连接当前文献库的坚果云')
+ for(const hash of hashes)if(validHash(hash))selectedHashes.add(hash)
+ await put('selected:'+group,Array.from(selectedHashes))
+ publish({message:'已加入云端上传队列',error:undefined})
 }
 export async function checkNutstoreAgain(){
  await startNutstore();if(!config)return
@@ -136,9 +147,9 @@ async function saveProgress(group:string){await put('progress:'+group,checkpoint
 export async function pumpNutstore(credentials:Credentials,docs:VaultDoc[],getChunk:(d:VaultDoc,index:number)=>Promise<ArrayBuffer|null>,isActive:()=>boolean=()=>true){
  await startNutstore()
  const c=config
- if(!c||c.group!==credentials.group||!c.upload||uploading||downloads||Date.now()<retryAt||!isActive())return
+ if(!c||c.group!==credentials.group||(!c.upload&&!selectedHashes.size)||uploading||downloads||Date.now()<retryAt||!isActive())return
  const gen=generation,active=()=>gen===generation&&isActive()
- const candidates=docs.filter(sizeOK)
+ const candidates=docs.filter(d=>sizeOK(d)&&(c.upload||selectedHashes.has(d.hash)))
  if(checkpointsGroup!==c.group){checkpointsGroup=c.group;checkpoints=await get<Record<string,Checkpoint>>('progress:'+c.group)??{}}
  const count=()=>candidates.filter(d=>checkpoints[d.hash]?.ready).length
  const d=candidates.find(d=>!checkpoints[d.hash]?.ready)||candidates.find(d=>(checkpoints[d.hash]?.checkedAt??0)<Date.now()-DAY)
@@ -203,4 +214,72 @@ export async function downloadNutstore(credentials:Credentials,d:VaultDoc,start:
   publish({message:'云端原件已下载',percent:100});return true
  }catch(e){if(active())publish({error:safeError(e),message:'云端下载待重试'});return false}
  finally{downloads--;publish({busy:uploading||downloads>0})}
+}
+
+export interface NutstoreEntry{segments:string[];name:string;folder:boolean;size:number;modified:string;readable:boolean;etag?:string}
+const DAV_URL='https://dav.jianguoyun.com/dav/'
+function safeSegment(value:string){return !!value&&value!=='..'&&value!=='.'&&!/[\/\\\u0000-\u001f\u007f]/.test(value)&&!/%[0-9a-f]{2}/i.test(value)&&textBytes(value).length<=255}
+function parseDavHref(href:string,parent:string[]):string[]|null{
+ try{
+  const url=new URL(href,DAV_URL)
+  if(url.origin!=='https://dav.jianguoyun.com'||url.username||url.password||url.search||url.hash||!url.pathname.startsWith('/dav/'))return null
+  const parts=url.pathname.slice(5).replace(/\/$/,'').split('/').filter(Boolean).map(decodeURIComponent)
+  if(parts.length!==parent.length+1||!parts.every(safeSegment)||parts[0]?.toLowerCase()==='paperead-v1'||parent.some((segment,i)=>segment!==parts[i]))return null
+  return parts
+ }catch{return null}
+}
+export function decodeNutstoreListing(xml:string,parent:string[]):{entries:NutstoreEntry[];limited:boolean}{
+ if(/<!DOCTYPE|<!ENTITY/i.test(xml))throw new Error('网盘列表格式不受支持')
+ const doc=new DOMParser().parseFromString(xml,'application/xml')
+ if(doc.querySelector('parsererror'))throw new Error('网盘列表读取失败')
+ const responses=Array.from(doc.getElementsByTagNameNS('DAV:','response'))
+ const entries:NutstoreEntry[]=[]
+ const text=(node:Element,key:string)=>node.getElementsByTagNameNS('DAV:',key)[0]?.textContent??''
+ for(const item of responses){
+  const seg=parseDavHref(text(item,'href'),parent);if(!seg)continue
+  const propstats=Array.from(item.getElementsByTagNameNS('DAV:','propstat'))
+  const prop=propstats.find(p=>/\s200(?:\s|$)/.test(text(p,'status')));if(!prop)continue
+  const folder=prop.getElementsByTagNameNS('DAV:','collection').length>0
+  const name=seg[seg.length-1],size=Number(text(prop,'getcontentlength'))||0
+  const readable=!folder&&/\.(pdf|md|markdown)$/i.test(name)&&Number.isSafeInteger(size)&&size>0&&size<=MAX_FILE
+  const etag=text(prop,'getetag').trim()
+  entries.push({segments:seg,name,folder,size,modified:text(prop,'getlastmodified'),readable,...(etag.length<=256&&/^"[^"\r\n]+"$/.test(etag)?{etag}:{})})
+ }
+ entries.sort((a,b)=>Number(b.folder)-Number(a.folder)||a.name.localeCompare(b.name,'zh-CN',{numeric:true}))
+ return {entries,limited:responses.length>=750}
+}
+export async function listNutstoreFiles(segments:string[]){
+ await startNutstore();const c=config;if(!c)throw new Error('请先连接坚果云')
+ if(!segments.every(safeSegment)||segments[0]?.toLowerCase()==='paperead-v1')throw new Error('无效的网盘目录')
+ const gen=generation,active=()=>gen===generation
+ const result=expect(await request(c,'LIST','',undefined,active,{segments}),[207])
+ if(!active())throw new Error('坚果云已断开连接')
+ return decodeNutstoreListing(new TextDecoder().decode(fromBase64(result.body)),segments)
+}
+export async function readNutstoreFile(entry:NutstoreEntry,onProgress:(done:number,total:number)=>void=()=>undefined,isActive:()=>boolean=()=>true):Promise<Blob>{
+ await startNutstore();const c=config;if(!c)throw new Error('请先连接坚果云')
+ if(!entry.readable||entry.folder||!entry.segments.every(safeSegment)||entry.segments[0]?.toLowerCase()==='paperead-v1'||!entry.name.match(/\.(pdf|md|markdown)$/i)||!Number.isSafeInteger(entry.size)||entry.size<=0||entry.size>MAX_FILE)throw new Error('该文件暂不支持预览')
+ const gen=generation,active=()=>gen===generation&&isActive()
+ const pieces:Blob[]=[];let offset=0
+ downloads++
+ try{
+  while(offset<entry.size){
+   if(!active())throw new Error('读取已取消')
+   const length=Math.min(CHUNK_SIZE,entry.size-offset)
+   const reply=expect(await request(c,'READ','',undefined,active,{segments:entry.segments,offset,length,ifMatch:entry.etag}),[200,206])
+   if(!active())throw new Error('读取已取消')
+   const data=fromBase64(reply.body)
+   if(reply.status===200){
+    if(offset!==0||data.byteLength!==entry.size)throw new Error('坚果云未返回完整文件或不支持分段读取')
+   }else{
+    const range=/^bytes (\d+)-(\d+)\/(\d+)$/.exec(reply.range??'')
+    if(!range||Number(range[1])!==offset||Number(range[2])!==offset+data.byteLength-1||Number(range[3])!==entry.size||data.byteLength!==length)throw new Error('网盘文件在读取期间发生变化，请刷新后重试')
+   }
+   if(!data.byteLength)throw new Error('网盘文件读取不完整')
+   pieces.push(new Blob([new Uint8Array(data)]));offset+=data.byteLength;onProgress(offset,entry.size)
+  }
+  const pdf=/\.pdf$/i.test(entry.name),blob=new Blob(pieces,{type:pdf?'application/pdf':'text/markdown'})
+  if(pdf&&!new TextDecoder().decode(await blob.slice(0,1024).arrayBuffer()).includes('%PDF-'))throw new Error('该文件不是有效 PDF')
+  return blob
+ }finally{downloads--}
 }

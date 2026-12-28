@@ -11,6 +11,9 @@ import {
   IconUpdate,
 } from './icons'
 import { isMobileShell } from '../lib/mobile'
+import {Cloud} from 'lucide-react'
+import {nutstoreStatus,NUTSTORE_STATUS} from '../lib/nutstore'
+import {syncV2GroupId,SYNC_V2_STATUS} from '../lib/syncV2'
 import '../workspace-glass.css'
 import { installUpdateInApp } from '../lib/update'
 import {
@@ -20,7 +23,7 @@ import {
   subscribeUpdateCenter,
 } from '../lib/updateCenter'
 
-export type NavKey = 'library' | 'notes' | 'search' | 'research' | 'review'
+export type NavKey = 'library' | 'notes' | 'search' | 'research' | 'review' | 'nutstore'
 
 interface Props {
   active: NavKey
@@ -40,12 +43,13 @@ const NAV: { key: NavKey; label: string; icon: () => ReactElement }[] = [
   { key: 'research', label: '研究', icon: IconCompass },
   { key: 'review', label: '写综述报告', icon: IconList },
   { key: 'library', label: '文献库', icon: IconBook },
+  { key: 'nutstore', label: '坚果云', icon: ()=> <Cloud size={16} strokeWidth={1.8}/> },
   { key: 'notes', label: '笔记广场', icon: IconEdit },
   { key: 'search', label: '文献检索', icon: IconSearch },
 ]
 
 const COMPACT_NAV_QUERY = '(max-width: 819px)'
-const READING_TABS = ['library', 'notes', 'search'] as const
+const cloudAvailable=()=>nutstoreStatus().configured&&nutstoreStatus().group===syncV2GroupId()
 // Reading pages own their shell instance. Preserve the visual pill's actual
 // position across route remounts so a fast second tap continues its motion.
 let lastDockPosition: number | undefined
@@ -71,6 +75,9 @@ export function Sidebar({
   folderSection,
 }: Props) {
   const mobile = isMobileShell()
+  const [cloud,setCloud]=useState(cloudAvailable)
+  useEffect(()=>{const update=()=>setCloud(cloudAvailable());window.addEventListener(NUTSTORE_STATUS,update);window.addEventListener(SYNC_V2_STATUS,update);update();return()=>{window.removeEventListener(NUTSTORE_STATUS,update);window.removeEventListener(SYNC_V2_STATUS,update)}},[])
+  const READING_TABS:NavKey[]=cloud?['library','nutstore','notes','search']:['library','notes','search']
   const [compact, setCompact] = useState(() => window.matchMedia(COMPACT_NAV_QUERY).matches)
   useEffect(() => {
     const query = window.matchMedia(COMPACT_NAV_QUERY)
@@ -97,7 +104,7 @@ export function Sidebar({
   const [dockPosition, setDockPosition] = useState(() => lastDockPosition ?? activeDockIndex)
   const readingNavRef = useRef<HTMLElement>(null)
   const pillRef = useRef<HTMLSpanElement>(null)
-  const dockCount = updateVisible ? 5 : 4
+  const dockCount = READING_TABS.length + 1 + (updateVisible ? 1 : 0)
   const dockStyle = {
     '--dock-position': dockPosition,
     '--dock-slot-width': `calc((100% - ${(dockCount - 1) * 4}px) / ${dockCount})`,
@@ -172,10 +179,10 @@ export function Sidebar({
         <div className="mobile-nav-brand"><BrandMark /><b>Paperead</b></div>
         <nav ref={readingNavRef} style={dockStyle}>
           <span className="mobile-dock-selection" ref={pillRef} aria-hidden="true" />
-          {NAV.filter(item => item.key !== 'research' && item.key !== 'review').map(item => {
+          {NAV.filter(item => READING_TABS.includes(item.key)).map(item => {
             const Icon = item.icon
             return <button key={item.key} type="button" data-nav-key={item.key} data-tour={`nav-${item.key}`} aria-current={!settingsOpen && active === item.key ? 'page' : undefined}
-              data-active={!settingsOpen && active === item.key} onClick={() => navigateReading(item.key)}><Icon /><span>{item.key === 'library' ? '文献' : item.key === 'notes' ? '笔记' : '检索'}</span></button>
+              data-active={!settingsOpen && active === item.key} onClick={() => navigateReading(item.key)}><Icon /><span>{item.key === 'library' ? '文献' : item.key === 'nutstore' ? '坚果云' : item.key === 'notes' ? '笔记' : '检索'}</span></button>
           })}
           {updateVisible && !compact && <button type="button" disabled={updateBusy} onClick={installPrepared}><IconUpdate /><span>更新</span></button>}
           <button type="button" data-nav-key="settings" data-tour="settings-entry" aria-current={settingsOpen ? 'page' : undefined} data-active={settingsOpen} onClick={onSettings}><IconSettings /><span>设置</span></button>
@@ -208,7 +215,7 @@ export function Sidebar({
         <nav className="library-nav">
         {NAV.filter(
           // 安卓端不提供研究与综述
-          (item) => !mobile || (item.key !== 'research' && item.key !== 'review'),
+          (item) => (item.key!=='nutstore'||cloud)&&(!mobile || (item.key !== 'research' && item.key !== 'review')),
         ).map((item) => {
           const Icon = item.icon
           return (

@@ -14,11 +14,19 @@ pub struct NutstoreRequest {
     password: String,
     #[serde(default)]
     body: String,
+    #[serde(default)]
+    segments: Vec<String>,
+    offset: Option<u64>,
+    length: Option<u64>,
+    #[serde(rename = "ifMatch")]
+    if_match: Option<String>,
 }
 #[derive(Serialize)]
 pub struct NutstoreResponse {
     status: u16,
     body: String,
+    #[serde(rename = "range", skip_serializing_if = "Option::is_none")]
+    byte_range: Option<String>,
 }
 fn hex_len(s: &str, n: usize) -> bool { s.len()==n && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) }
 fn allowed(method: &str, path: &str) -> bool {
@@ -40,31 +48,70 @@ fn allowed(method: &str, path: &str) -> bool {
         _ => false,
     }
 }
+fn browse_url(segments:&[String],folder:bool)->Result<reqwest::Url,String>{
+    if segments.len()>32 || segments.first().is_some_and(|v|v.eq_ignore_ascii_case("Paperead-v1")) ||
+        segments.iter().any(|v|v.is_empty()||v=="."||v==".."||v.len()>255||v.chars().any(|c|c.is_control()||c=='/'||c=='\\')||v.as_bytes().windows(3).any(|w|w[0]==b'%'&&w[1].is_ascii_hexdigit()&&w[2].is_ascii_hexdigit())) {
+        return Err("无效的网盘路径".into());
+    }
+    let mut url=reqwest::Url::parse(BASE).map_err(|_|"无效的坚果云地址".to_string())?;
+    if !segments.is_empty() {
+        let mut parts=url.path_segments_mut().map_err(|_|"无效的网盘路径".to_string())?;
+        parts.pop_if_empty();
+        for segment in segments {parts.push(segment);}
+        if folder {parts.push("");}
+    }
+    if url.as_str().len()>4096 {return Err("网盘路径过长".into());}
+    Ok(url)
+}
 #[tauri::command]
 pub async fn nutstore_request(request: NutstoreRequest) -> Result<NutstoreResponse,String> {
     let r=request;
-    if !allowed(&r.method,&r.path) || r.account.is_empty() || r.account.len()>254 || r.password.is_empty() || r.password.len()>256 || r.account.contains(':') || r.account.chars().chain(r.password.chars()).any(|c|c.is_control()) || r.body.len()>MAX_BASE64 || (r.method!="PUT" && !r.body.is_empty()) {
+    let listing=r.method=="LIST";
+    let reading=r.method=="READ";
+    let browse=listing||reading;
+    if (!browse&&!allowed(&r.method,&r.path)) || r.account.is_empty() || r.account.len()>254 || r.password.is_empty() || r.password.len()>256 || r.account.contains(':') || r.account.chars().chain(r.password.chars()).any(|c|c.is_control()) || r.body.len()>MAX_BASE64 || (r.method!="PUT" && !r.body.is_empty()) {
         return Err("无效的坚果云请求".into());
+    }
+    let url=if browse {browse_url(&r.segments,listing)?}else{reqwest::Url::parse(&format!("{BASE}{}",r.path)).map_err(|_|"无效的网盘路径".to_string())?};
+    let mut range_header=None;
+    if reading {
+        let file=r.segments.last().ok_or("无效的文献路径".to_string())?.to_lowercase();
+        if ![".pdf",".md",".markdown"].iter().any(|ext|file.ends_with(*ext)){return Err("该文件不支持预览".into());}
+        let offset=r.offset.ok_or("无效的读取范围".to_string())?;
+        let length=r.length.ok_or("无效的读取范围".to_string())?;
+        if length==0||length>4*1024*1024||offset.checked_add(length).map_or(true,|v|v>200*1024*1024){return Err("无效的读取范围".into());}
+        range_header=Some(format!("bytes={offset}-{}",offset+length-1));
     }
     let mut body=STANDARD.decode(r.body).map_err(|_|"无效的加密文件".to_string())?;
     if body.len()>MAX_BINARY || (r.method=="PUT" && body.len()<29) {return Err("文件分块大小无效".into());}
     let client=reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).connect_timeout(std::time::Duration::from_secs(10)).timeout(std::time::Duration::from_secs(45)).build().map_err(|_|"无法连接坚果云".to_string())?;
-    let method=reqwest::Method::from_bytes(r.method.as_bytes()).map_err(|_|"无效的请求".to_string())?;
-    let mut builder=client.request(method,format!("{BASE}{}",r.path)).basic_auth(r.account,Some(r.password));
-    if r.method=="PROPFIND" {
+    let actual=if listing{"PROPFIND"}else if reading{"GET"}else{r.method.as_str()};
+    let method=reqwest::Method::from_bytes(actual.as_bytes()).map_err(|_|"无效的请求".to_string())?;
+    let mut builder=client.request(method,url).basic_auth(r.account,Some(r.password)).header("Accept-Encoding","identity");
+    if listing {
+        body=b"<?xml version=\"1.0\"?><propfind xmlns=\"DAV:\"><prop><resourcetype/><displayname/><getcontentlength/><getlastmodified/><getetag/></prop></propfind>".to_vec();
+        builder=builder.header("Depth","1").header("Content-Type","application/xml");
+    }else if reading {
+        if let Some(range)=range_header {builder=builder.header("Range",range);}
+        if let Some(tag)=r.if_match {
+            if tag.len()>256||tag.len()<3||!tag.starts_with('"')||!tag.ends_with('"')||tag.chars().any(|c|c.is_control()) {return Err("无效的文件版本".into());}
+            builder=builder.header("If-Match",tag);
+        }
+    }else if r.method=="PROPFIND" {
         body=b"<?xml version=\"1.0\"?><propfind xmlns=\"DAV:\"><prop><resourcetype/></prop></propfind>".to_vec();
         builder=builder.header("Depth","0").header("Content-Type","application/xml");
     }else if r.method=="PUT" {builder=builder.header("Content-Type","application/octet-stream");}
     let response=builder.body(body).send().await.map_err(|_|"坚果云暂时无法连接".to_string())?;
     let status=response.status().as_u16();
+    let byte_range=if reading {Some(response.headers().get("content-range").and_then(|v|v.to_str().ok()).unwrap_or("").to_string())}else{None};
     let mut data=Vec::new();
-    if r.method=="GET" && status==200 {
+    if (listing&&status==207)||(reading&&(status==200||status==206))||(r.method=="GET"&&status==200) {
         let mut stream=response.bytes_stream();
         while let Some(chunk)=stream.next().await {
             let chunk=chunk.map_err(|_|"坚果云下载中断".to_string())?;
-            if data.len().saturating_add(chunk.len())>MAX_BINARY {return Err("云端文件分块过大".into());}
+            if data.len().saturating_add(chunk.len())>MAX_BINARY {return Err("云端文件分块过大或不支持分段读取".into());}
             data.extend_from_slice(&chunk);
         }
     }
-    Ok(NutstoreResponse{ status, body: STANDARD.encode(data) })
+    Ok(NutstoreResponse{ status, body: STANDARD.encode(data), byte_range })
 }

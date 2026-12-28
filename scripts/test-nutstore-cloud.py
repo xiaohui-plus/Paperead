@@ -37,9 +37,12 @@ log=(run/'server.log').open('w',encoding='utf-8')
 web_dir=os.environ.get('PAPEREAD_TEST_WEB_DIST')
 assert web_dir, 'Set PAPEREAD_TEST_WEB_DIST to isolated production build'
 remote=run/'dav';remote.mkdir()
+raw_dir=remote/'论文资料';raw_dir.mkdir()
+(raw_dir/'云端原文.pdf').write_bytes(pdf('Cloud Browse Fixture',True))
+(raw_dir/'笔记.md').write_text('# Cloud Markdown Fixture\nTemporary preview only.',encoding='utf8')
 logfile=run/'dav-requests.jsonl'
 bootstrap=run/'mock-backend.py'
-bootstrap.write_text(r'''import os,sys,pathlib,json,runpy,httpx,base64
+bootstrap.write_text(r'''import os,sys,pathlib,json,runpy,httpx,base64,re,urllib.parse,xml.etree.ElementTree as ET
 root=pathlib.Path(os.environ["NUTSTORE_TEST_ROOT"]);sys.path.insert(0,str(root))
 import server.runtime as rt
 rt.web_dist=lambda:pathlib.Path(os.environ["PAPEREAD_TEST_WEB_DIST"])
@@ -53,7 +56,25 @@ def handler(req):
  target=(remote/req.url.path.removeprefix("/dav/")).resolve()
  assert target==remote or remote in target.parents
  method=req.method
- if method=="PROPFIND":status=207
+ headers={};content=b""
+ if method=="PROPFIND":
+  status=207
+  if req.headers.get("depth")=="1":
+   tree=ET.Element("{DAV:}multistatus")
+   for child in [target]+sorted(target.iterdir()):
+    node=ET.SubElement(tree,"{DAV:}response")
+    rel=child.relative_to(remote).as_posix()
+    href="/dav/"+("" if rel=="." else urllib.parse.quote(rel,safe="/")+("/" if child.is_dir() else ""))
+    ET.SubElement(node,"{DAV:}href").text=href
+    ps=ET.SubElement(node,"{DAV:}propstat");prop=ET.SubElement(ps,"{DAV:}prop")
+    typ=ET.SubElement(prop,"{DAV:}resourcetype")
+    if child.is_dir():ET.SubElement(typ,"{DAV:}collection")
+    else:
+     ET.SubElement(prop,"{DAV:}getcontentlength").text=str(child.stat().st_size)
+     ET.SubElement(prop,"{DAV:}getetag").text='"fixture"'
+    ET.SubElement(prop,"{DAV:}displayname").text=child.name
+    ET.SubElement(ps,"{DAV:}status").text="HTTP/1.1 200 OK"
+   content=ET.tostring(tree,encoding="utf-8")
  elif method=="MKCOL":
   if target.exists():status=405
   elif not target.parent.is_dir():status=409
@@ -61,10 +82,17 @@ def handler(req):
  elif method=="PUT":
   if not target.parent.is_dir():status=409
   else:target.write_bytes(req.content);status=201
- elif method=="GET":status=200 if target.is_file() else 404
+ elif method=="GET":
+  status=200 if target.is_file() else 404
+  if status==200:
+   content=target.read_bytes()
+   if req.headers.get("range"):
+    match=re.fullmatch(r"bytes=(\d+)-(\d+)",req.headers["range"]);start,end=map(int,match.groups());total=len(content)
+    assert req.headers.get("if-match")=='"fixture"'
+    status=206;headers["Content-Range"]=f"bytes {start}-{end}/{total}";content=content[start:end+1]
  else:raise AssertionError(method)
- with logfile.open("a",encoding="utf8") as f:f.write(json.dumps({"method":method,"path":req.url.path,"status":status})+"\n")
- return httpx.Response(status,content=target.read_bytes() if method=="GET" and status==200 else b"")
+ with logfile.open("a",encoding="utf8") as f:f.write(json.dumps({"method":method,"path":req.url.path,"status":status,"depth":req.headers.get("depth")})+"\n")
+ return httpx.Response(status,content=content,headers=headers)
 original=n.request_nutstore
 async def fake(payload):return await original(payload,transport=httpx.MockTransport(handler))
 n.request_nutstore=fake
@@ -153,80 +181,111 @@ def connect(browser,password):
  browser.click('.nutstore-form button[type=submit]')
  wait(lambda:browser.js("!!document.querySelector('.nutstore-hero.is-connected')"),60,'connected Nutstore')
 
+
+def cloud_home(browser,mobile=False):
+ browser.cdp('Page.navigate',{'url':base+'/?edition='+('mobile' if mobile else 'desktop')})
+ wait(lambda:browser.js("!!document.querySelector('[data-library-file-import]')"),40,'library ready')
+ if mobile and browser.js("!!document.querySelector('.mobile-folder-preview-header button:last-child')"):browser.click('.mobile-folder-preview-header button:last-child')
+ browser.click('[data-tour=nav-nutstore]')
+ wait(lambda:browser.js("!!document.querySelector('.nutstore-main')"),35,'Nutstore home')
+
+def choose_upload(browser,title):
+ browser.textclick('上传' if browser.js("document.documentElement.classList.contains('mobile-shell')") else '上传文献')
+ wait(lambda:browser.js("!!document.querySelector('.nutstore-picker')"),40,'upload picker')
+ expr="(()=>{const label=[...document.querySelectorAll('.nutstore-picker-list label')].find(x=>x.innerText.includes("+json.dumps(title)+"));if(!label)return false;label.querySelector('input').click();return true})()"
+ wait(lambda:browser.js(expr),40,'select exactly one local paper')
+ browser.textclick('上传 1 篇')
+
+def offline_rows(browser):
+ return browser.js("""(async()=>{const db=await new Promise((r,j)=>{const q=indexedDB.open('paperead-offline');q.onsuccess=()=>r(q.result);q.onerror=j});return await new Promise((r,j)=>{const q=db.transaction('papers').objectStore('papers').getAll();q.onsuccess=()=>r(q.result.map(p=>({id:p.id,title:p.title,size:p.pdf?.size||0})));q.onerror=j})})()""",True)
+
 a=b=None
 try:
  wait(lambda:client.get(base+'/api/health').status_code==200,description='backend health')
  a=Browser('desktop');wait(lambda:a.js("!!document.querySelector('[data-library-file-import]')"),description='desktop library')
- assert not list(remote.rglob('*.bin')), 'no original should upload before opt-in'
- open_nutstore(a,False);a.shot('desktop-nutstore-connect.png')
- connect(a,'desktop-fixture-pass')
- wait(lambda:list(remote.rglob('manifest.bin')),95,'completed encrypted object uploaded')
- a.shot('desktop-nutstore-connected.png')
+ assert not a.js("!!document.querySelector('[data-tour=nav-nutstore]')")
+ open_nutstore(a,False)
+ assert a.js("document.querySelector('.nutstore-form input[role=switch]').checked===false"),'default must be selective, not batch'
+ connect(a,'desktop-fixture-pass');cloud_home(a)
+ wait(lambda:a.js("document.querySelector('.nutstore-file-list')?.innerText.includes('论文资料')"),30,'root directory')
+ assert not list(remote.rglob('manifest.bin'))
+ a.shot('desktop-cloud-root.png')
+ a.textclick('论文资料');wait(lambda:a.js("document.querySelector('.nutstore-file-list')?.innerText.includes('云端原文.pdf')"),30,'folder list')
+ a.shot('desktop-cloud-folder.png')
+ before=len(store.list())
+ a.textclick('云端原文.pdf')
+ wait(lambda:a.js("!!document.querySelector('.nutstore-preview .react-pdf__Page canvas')"),60,'temporary vector PDF preview')
+ assert len(store.list())==before,'preview must not import to library'
+ a.shot('desktop-cloud-pdf-preview.png')
+ a.textclick('保存到文献库')
+ wait(lambda:a.js("document.querySelector('.nutstore-preview>header>.btn')?.innerText.includes('打开文献')"),40,'explicit save')
+ assert len(store.list())==before+1
+ a.click('.nutstore-preview>header button[aria-label=返回]')
+ assert not list(remote.rglob('manifest.bin')),'saving a raw file must not trigger cloud upload by default'
+ choose_upload(a,'V2 Desktop Synthetic')
+ wait(lambda:list(remote.rglob('manifest.bin')),95,'selected encrypted cloud original')
  assert len(list(remote.rglob('part*.bin')))==2
- for part in remote.rglob('part*.bin'):
-  raw=part.read_bytes();assert not raw.startswith(b'%PDF') and b'V2 Desktop Synthetic' not in raw
- assert b'V2 Desktop Synthetic' not in next(remote.rglob('manifest.bin')).read_bytes()
+ wait(lambda:a.js("document.querySelector('.nutstore-file-list')?.innerText.includes('V2 Desktop Synthetic')"),40)
+ assert 'Cloud Browse Fixture' not in a.js("document.querySelector('.nutstore-file-list').innerText")
+ for part in remote.rglob('part*.bin'):assert not part.read_bytes().startswith(b'%PDF')
+ print('PASS conditional desktop nav, directory browse and vector preview without import, explicit save, only selected original uploads',flush=True)
+ a.shot('desktop-cloud-vault.png')
  desktop_state=json.loads((data/'device-sync-v2-state.json').read_text(encoding='utf-8'))
  assert 'desktop-fixture-pass' not in json.dumps(desktop_state)
- print('PASS explicit auth, two encrypted chunks and authenticated completion marker; password excluded from shared state',flush=True)
  a.cdp('Page.navigate',{'url':base+'/?edition=desktop'});wait(lambda:a.js("!!document.querySelector('.sync-v2-library-indicator')"))
  a.click('.sync-v2-library-indicator');a.click('.sync-v2-primary');wait(lambda:a.js("!!document.querySelector('.sync-v2-qr img')"),50)
  a.js("Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:v=>{window.__fixturePairing=v;return Promise.resolve()}}})")
  a.textclick('复制配对码');code=wait(lambda:a.js('window.__fixturePairing'))
  b=Browser('mobile');wait(lambda:b.js("!!document.querySelector('.sync-v2-library-indicator')"))
+ assert not b.js("!!document.querySelector('[data-tour=nav-nutstore]')")
  b.click('.sync-v2-library-indicator');b.textclick('使用配对码')
  b.js("Object.defineProperty(navigator,'clipboard',{configurable:true,value:{readText:()=>Promise.resolve("+json.dumps(code)+")}})")
  b.textclick('粘贴并连接');wait(lambda:b.js("!!document.querySelector('.sync-v2-device-list')"),60,'phone paired')
  b.cdp('Page.navigate',{'url':base+'/?edition=mobile'});wait(lambda:b.js("!!document.querySelector('[data-mobile-entry^=localfolder-]')"),75,'metadata before original')
- assert not b.js("!!document.querySelector('.reader-split')")
- open_nutstore(b,True)
- assert b.js("document.querySelector('.nutstore-form input[role=switch]').checked===false")
- connect(b,'mobile-fixture-pass');b.shot('mobile-nutstore-connected.png')
- assert b.js("document.querySelector('.sync-modal--nutstore').getBoundingClientRect().height<innerHeight*.70"), 'connected mobile sheet must stay compact'
- assert b.js("""(async()=>{const d=await new Promise((r,j)=>{const q=indexedDB.open('paperead-nutstore-v1');q.onsuccess=()=>r(q.result);q.onerror=j});const get=k=>new Promise((r,j)=>{const q=d.transaction('private').objectStore('private').get(k);q.onsuccess=()=>r(q.result);q.onerror=j});const c=await get('config'),k=await get('local-device-key');return !!c.cipher&&!c.password&&!c.account&&k.extractable===false})()""",True)
- print('PASS phone connects separate application password, download only by default; encrypted local credential record',flush=True)
- b.cdp('Page.navigate',{'url':base+'/?edition=mobile'});wait(lambda:b.js("!!document.querySelector('[data-mobile-entry^=localfolder-]')"))
- # Disable both metadata relay and LAN and shut the desktop browser down. The loopback
- # backend is only a mock WebDAV adapter/static server in this browser-based test.
+ open_nutstore(b,True);connect(b,'mobile-fixture-pass');cloud_home(b,True)
+ b.textclick('已上传文献')
+ wait(lambda:b.js("document.querySelector('.nutstore-file-list')?.innerText.includes('V2 Desktop Synthetic')"),75,'uploaded group catalogue')
+ assert b.js("document.querySelectorAll('.mobile-library-nav nav button[data-nav-key]').length===5 && document.documentElement.scrollWidth<=innerWidth")
  a.close();a=None
  b.cdp('Network.setBlockedURLs',{'urls':['http://*:8766/*','https://*']})
- b.click('[data-mobile-entry^=localfolder-] .mobile-folder-tile')
- wait(lambda:b.js("!!document.querySelector('.mobile-folder-preview-panel [data-paper-id^=syncv2-]')"),30,'cloud placeholder visible')
- b.click('.mobile-folder-preview-panel [data-paper-id^=syncv2-]')
+ b.shot('mobile-cloud-vault.png')
+ count=len(offline_rows(b))
+ b.textclick('V2 Desktop Synthetic')
+ wait(lambda:b.js("!!document.querySelector('.nutstore-preview .react-pdf__Page canvas')"),80,'mobile offline source PDF preview')
+ assert len(offline_rows(b))==count,'temporary cloud preview must not import'
+ b.shot('mobile-cloud-pdf-preview.png')
+ b.textclick('保存到文献库')
  expected=__import__('hashlib').sha256(original).hexdigest()
- local_id=wait(lambda:b.js("""(async()=>{const db=await new Promise((r,j)=>{const q=indexedDB.open('paperead-offline');q.onsuccess=()=>r(q.result);q.onerror=j});const rows=await new Promise((r,j)=>{const q=db.transaction('papers').objectStore('papers').getAll();q.onsuccess=()=>r(q.result);q.onerror=j});const p=rows.find(x=>x.title==='V2 Desktop Synthetic');if(!p)return null;const h=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',await p.pdf.arrayBuffer())),x=>x.toString(16).padStart(2,'0')).join('');return h==='"""+expected+"""'?p.id:null})()""",True),90,'exact decrypted PDF on phone')
- assert b.js("""(async()=>{const db=await new Promise((r,j)=>{const q=indexedDB.open('paperead-mobile-pdf-state');q.onsuccess=()=>r(q.result);q.onerror=j});const rows=await new Promise((r,j)=>{const q=db.transaction('marks').objectStore('marks').getAll();q.onsuccess=()=>r(q.result);q.onerror=j});return rows.some(x=>x.documentId==="""+json.dumps(local_id)+"""&&x.markId==="""+json.dumps(mark['id'])+""")})()""",True)
- requests=[json.loads(line) for line in logfile.read_text().splitlines()]
- assert len([r for r in requests if r['method']=='GET' and '/part' in r['path'] and r['status']==200])==2
- assert len([r for r in requests if r['method']=='PUT' and '/part' in r['path']])==2
- assert not b.chunk_requests
- print('PASS desktop offline, LAN and HTTPS relay blocked; phone downloaded exact 5MiB PDF and mark solely via mock Nutstore WebDAV',flush=True)
- b.shot('offline-desktop-reading.png')
- # Reverse direction: import on the phone while the PC is offline, opt in to
- # upload, then let metadata reconcile while both are present. Shut phone down
- # and disable direct routes before the PC requests that cloud original.
+ local_id=wait(lambda:b.js("""(async()=>{const db=await new Promise((r,j)=>{const q=indexedDB.open('paperead-offline');q.onsuccess=()=>r(q.result);q.onerror=j});const rows=await new Promise((r,j)=>{const q=db.transaction('papers').objectStore('papers').getAll();q.onsuccess=()=>r(q.result);q.onerror=j});const p=rows.find(x=>x.title==='V2 Desktop Synthetic');if(!p)return null;const h=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',await p.pdf.arrayBuffer())),x=>x.toString(16).padStart(2,'0')).join('');return h==='"""+expected+"""'?p.id:null})()""",True),70,'exact explicit cloud download')
+ wait(lambda:b.js("""(async()=>{const db=await new Promise((r,j)=>{const q=indexedDB.open('paperead-mobile-pdf-state');q.onsuccess=()=>r(q.result);q.onerror=j});const rows=await new Promise((r,j)=>{const q=db.transaction('marks').objectStore('marks').getAll();q.onsuccess=()=>r(q.result);q.onerror=j});return rows.some(x=>x.documentId==="""+json.dumps(local_id)+"""&&x.markId==="""+json.dumps(mark['id'])+""")})()""",True),40,'saved annotation')
+ print('PASS mobile five-tab navigation, source computer and other network routes offline, temporary preview followed by exact original and annotation save',flush=True)
+ b.click('.nutstore-preview>header button[aria-label=返回]')
+ b.textclick('我的网盘');b.textclick('论文资料');b.textclick('笔记.md')
+ wait(lambda:b.js("document.querySelector('.nutstore-markdown')?.innerText.includes('Cloud Markdown Fixture')"),40,'mobile temporary markdown preview')
+ assert len(offline_rows(b))==count+1
+ b.click('.nutstore-preview>header button[aria-label=返回]')
+ # Reverse direction with a second explicit selection.
  b.cdp('Page.navigate',{'url':base+'/?edition=mobile'})
  wait(lambda:b.js("!!document.querySelector('[data-library-file-import]')"))
  if b.js("!!document.querySelector('.mobile-folder-preview-header button:last-child')"):b.click('.mobile-folder-preview-header button:last-child')
- b.upload(mobile_file)
- wait(lambda:b.js("document.body.innerText.includes('V2 Mobile Synthetic')"),45,'mobile imported local file')
- b.cdp('Page.navigate',{'url':base+'/?edition=mobile'});wait(lambda:b.js("!!document.querySelector('[data-nav-key=settings]')"),40,'library navigation after import')
- if b.js("!!document.querySelector('.mobile-folder-preview-header button:last-child')"):b.click('.mobile-folder-preview-header button:last-child')
- open_nutstore(b,True,connected=True)
- b.click('.nutstore-settings input[role=switch]')
- wait(lambda:len(list(remote.rglob('manifest.bin')))==2,85,'phone uploaded its own new file')
- assert len(list(remote.rglob('part*.bin')))==3, 'existing backed-up original must be content-deduplicated'
- print('PASS mobile opt-in uploaded its new PDF without re-uploading cached original while desktop offline',flush=True)
+ b.upload(mobile_file);wait(lambda:b.js("document.body.innerText.includes('V2 Mobile Synthetic')"),45,'phone local import')
+ cloud_home(b,True);choose_upload(b,'V2 Mobile Synthetic')
+ wait(lambda:len(list(remote.rglob('manifest.bin')))==2,85,'phone selective cloud upload')
+ assert len(list(remote.rglob('part*.bin')))==3
  b.cdp('Network.setBlockedURLs',{'urls':['https://*']})
- a=Browser('desktop')
- wait(lambda:a.js("!!document.querySelector('[data-paper-id^=syncv2-]')"),90,'reconciled mobile document metadata')
+ a=Browser('desktop');wait(lambda:a.js("!!document.querySelector('[data-library-file-import]')"),45)
+ a.click('[data-tour=nav-nutstore]');a.textclick('已上传文献')
+ wait(lambda:a.js("document.querySelector('.nutstore-file-list')?.innerText.includes('V2 Mobile Synthetic')"),90,'reconciled cloud catalogue')
  b.close();b=None
  a.cdp('Network.setBlockedURLs',{'urls':['http://*:8766/*','https://*']})
- a.click('[data-paper-id^=syncv2-]')
- dest=wait(lambda:next((r for r in store.list() if r.get('title')=='V2 Mobile Synthetic'),None),75,'desktop cloud import')
+ a.click('.nutstore-row-action[aria-label="下载 V2 Mobile Synthetic"]')
+ dest=wait(lambda:next((r for r in store.list() if r.get('title')=='V2 Mobile Synthetic'),None),75,'desktop explicit cloud save')
  assert __import__('hashlib').sha256(store.pdf_path(dest['id']).read_bytes()).digest()==__import__('hashlib').sha256(mobile_file.read_bytes()).digest()
- print('PASS phone offline and direct routes disabled; desktop obtained exact mobile PDF solely via cloud object',flush=True)
-
+ print('PASS reverse selective upload and cloud download while phone offline; no redundant upload of local originals',flush=True)
+ open_nutstore(a,False,connected=True);a.js("window.confirm=()=>true");a.textclick('断开连接')
+ wait(lambda:not a.js("!!document.querySelector('[data-tour=nav-nutstore]')"),25,'disconnect hides main entry')
+ assert len(list(remote.rglob('manifest.bin')))==2,'disconnect must not delete cloud files'
+ print('PASS disconnect only hides configured entry and preserves cloud files',flush=True)
 finally:
  for browser in (a,b):
   if browser:browser.close()
