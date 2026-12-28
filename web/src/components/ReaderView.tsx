@@ -2133,6 +2133,7 @@ export function ReaderView({ paperId, onBack, active = true, onTitle }: Props) {
 
   /** 双击/单击正文里的荧光笔/批注：拉起右侧固定批注栏或左侧批注列表，并高亮对应卡片。 */
   const openAnnotation = useCallback((annotation: Annotation) => {
+    if (tabletWorkspace) { setFocusAnnotation({ id: annotation.id, at: Date.now() }); return }
     if (dualMode && dualShowSource && !narrowLayout) {
       // 对照模式：展开右侧固定批注栏并定位（点哪一侧批注，侧栏会自动切到该侧）
       setNotesDockOpen(true)
@@ -2145,7 +2146,7 @@ export function ReaderView({ paperId, onBack, active = true, onTitle }: Props) {
       setPanelTab('comments')
     }
     setFocusAnnotation({ id: annotation.id, at: Date.now() })
-  }, [dualMode, dualShowSource, narrowLayout])
+  }, [dualMode, dualShowSource, narrowLayout, tabletWorkspace])
 
   const closeNotesDock = useCallback(() => setNotesDockOpen(false), [])
   const focusPdfAnnotation = useCallback((item: Annotation) => {
@@ -2932,7 +2933,7 @@ export function ReaderView({ paperId, onBack, active = true, onTitle }: Props) {
             setSettingsOpen(true)
           }}
           settingsVersion={settingsVersion}
-          annotations={listedAnnotations}
+          annotations={tabletWorkspace ? annotations : listedAnnotations}
           onUpdateAnnotation={annotationActions?.update ?? (async () => {})}
           onDeleteAnnotation={annotationActions?.remove ?? (async () => {})}
           highlights={highlights}

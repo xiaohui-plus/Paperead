@@ -37,6 +37,7 @@ import { matchMarkers, markerMatches } from '../lib/citationMark'
 import { OriginalMedia } from './OriginalMedia'
 import { ReflowTable } from './ReflowTable'
 import { mediaUrl } from '../lib/mobile'
+import { isTabletWorkspace } from '../lib/tabletWorkspace'
 import './reflow-media.css'
 import { IconCheck, IconClose, IconCopy, IconPlus } from './icons'
 import { configBody, visionModel } from '../lib/settings'
@@ -286,6 +287,7 @@ function BlockViewImpl({
   const handleAnnotationClick = (annotation: Annotation, rect: DOMRect) => {
     if (tool === 'eraser') { eraseAnnotation(annotation); return }
     setEditing(null)
+    if (isTabletWorkspace() && onOpenAnnotation) { setAnnToolbar(null); onOpenAnnotation(annotation); return }
     setAnnToolbar({ annotation, rect })
   }
   const handleAnnotationOpen = (annotation: Annotation) => {

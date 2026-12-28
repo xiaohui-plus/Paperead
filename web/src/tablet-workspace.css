@@ -47,7 +47,7 @@
 .tablet-reader-actions > button svg { width:19px;height:19px;stroke-width:1.7; }
 .tablet-reader-actions > button[aria-pressed=true] { color:#1b619e;background:#e0ecf9;border-color:#cedff2; }
 .tablet-reader-actions > button[data-tablet-action=chat] { color:#1e619b; }
-.tablet-reader-actions > button[data-tablet-action=notebook] { color:#245f7c; }
+.tablet-reader-actions > button[data-tablet-action=comments] { color:#245f7c; }
 @media(max-width:900px) {
   .tablet-reader-actions > button {padding-inline:7px;}
   .tablet-reader-actions > button:is([data-tablet-action=outline],[data-tablet-action=figures]) span {display:none}
@@ -91,22 +91,6 @@
 .app.mobile-reader-app .tablet-reader-side-panel .tab-body {padding:8px 10px;}
 .app.mobile-reader-app .tablet-reader-side-panel .notes-intro,
 .app.mobile-reader-app .tablet-reader-side-panel .notes-empty p:not(:first-child) {display:none;}
-.tablet-notebook { display:flex;flex:1;flex-direction:column;min-height:0;padding:10px;gap:9px; }
-.tablet-notebook-meta {display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:12px;color:#3b526d;}
-.tablet-notebook-meta > span {display:flex;align-items:center;gap:5px;font-weight:600;}
-.tablet-notebook-meta svg {width:16px;height:16px;}
-.tablet-notebook-meta small {font-size:10px;color:#708597;}
-.tablet-notebook > textarea {
-  flex:1;min-height:150px;resize:none;width:100%;padding:10px;box-sizing:border-box;outline:none;
-  font:inherit;font-size:14px;line-height:1.7;color:#243c56;border:1px solid #dae5ef;
-  border-radius:9px;background:#fff;
-}
-.tablet-notebook > textarea:focus {border-color:#86aed8;}
-.tablet-notebook-records {display:flex;align-items:center;gap:6px;min-height:40px;flex:none;
-  text-align:left;padding:6px 10px;border:1px solid #dce6f0;border-radius:8px;background:#f1f6fb;
-  color:#365b7e;font:inherit;font-size:12px;}
-.tablet-notebook-records span {flex:1}.tablet-notebook-records small {color:#69829a;}
-.tablet-notebook-records svg {width:16px;height:16px;}
 .mobile-shell .app.mobile-reader-app:has(.tablet-reader-actions-slot) .pdf-pages {
   padding-bottom:calc(16px + env(safe-area-inset-bottom,0px));
 }

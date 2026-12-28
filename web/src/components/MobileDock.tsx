@@ -1,8 +1,8 @@
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type RefObject } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
 import { useTabletWorkspace } from '../lib/tabletWorkspace'
-import { TabletNotebook } from './TabletNotebook'
-import { CommentsPanel } from './CommentsPanel'
+import { TabletAnnotationPopup } from './TabletAnnotationPopup'
+import type { Annotation } from '../lib/library'
 import {
   PANEL_TABS,
   PanelBody,
@@ -11,7 +11,7 @@ import {
 } from './LeftPanel'
 import { IconClose } from './icons'
 import { isMobileShell } from '../lib/mobile'
-import { BookOpen, Sparkles } from 'lucide-react'
+import { MessageSquareText, Sparkles } from 'lucide-react'
 import type { PDFDocumentProxy } from 'pdfjs-dist'
 import { outlineFromBlocks, readPdfOutline, type PdfOutlineEntry } from '../lib/pdfOutline'
 import { tourBus } from '../tour/tourBus'
@@ -176,7 +176,19 @@ function readNarrow(): boolean {
  * 叠一个抽屉出来（那会和左侧栏重复）。
  */
 export function MobileDock(props: Props) {
-  const [open, setOpen] = useState<TabKey | 'notebook' | null>(null)
+  const [open, setOpen] = useState<TabKey | null>(null)
+  const [tabletCommentId, setTabletCommentId] = useState<string | null>(null)
+  const [tabletCommentsOpen, setTabletCommentsOpen] = useState(false)
+  const [tabletCommentEditing, setTabletCommentEditing] = useState(false)
+  const selectedComment = props.annotations.find(row => row.id === tabletCommentId) ?? null
+  const pageOf = useCallback((row: Annotation) => row.page ?? props.paper.blocks.find(block => block.id === row.block_id)?.page, [props.paper.blocks])
+  const closeTabletComment = useCallback(() => { if (!tabletCommentEditing) { setTabletCommentId(null); setTabletCommentsOpen(false) } }, [tabletCommentEditing])
+  const jumpTabletComment = (row: Annotation) => props.onJump(row.block_id, row.page ?? undefined)
+  const selectTabletComment = (row: Annotation) => {
+    if (tabletCommentEditing) return
+    jumpTabletComment(row)
+    setTabletCommentId(row.id); setTabletCommentsOpen(false)
+  }
   const tablet = useTabletWorkspace()
   const tabletAnchor = useRef<HTMLSpanElement>(null)
   const [targets, setTargets] = useState<{toolbar: HTMLElement; workspace: HTMLElement} | null>(null)
@@ -187,7 +199,10 @@ export function MobileDock(props: Props) {
     const workspace = app?.querySelector<HTMLElement>(':scope > .workspace')
     if (toolbar && workspace) setTargets({toolbar, workspace})
   }, [tablet])
-  useEffect(() => { if (!tablet) setOpen(prev => prev === 'notebook' ? null : prev) }, [tablet])
+  useEffect(() => {
+    if (!tablet) { setTabletCommentId(null);setTabletCommentsOpen(false);return }
+    if (open === 'comments') { setOpen(null);setTabletCommentsOpen(true) }
+  }, [tablet])
   const [narrow, setNarrow] = useState(readNarrow)
   // Closing the drawer or switching to guide must not cancel an in-flight
   // reading answer, erase the draft, or refetch the whole chat on every tap.
@@ -196,7 +211,7 @@ export function MobileDock(props: Props) {
   const dockRef = useRef<HTMLElement>(null)
   const lastQuoteFocus = useRef<number | undefined>(undefined)
   const viewport = useReaderSheetViewport(open !== null, narrow)
-  const assistantOpen = open !== null && open !== 'notebook' && ASSISTANT_TABS.includes(open)
+  const assistantOpen = open !== null && ASSISTANT_TABS.includes(open)
   const { immersive, reveal } = useImmersiveDock(!tablet && narrow && isMobileShell() && props.active !== false, open !== null, dockRef, props.paperId)
   const dockHidden = assistantOpen || (open !== null && viewport.keyboard) || immersive
   const dockTab = assistantOpen ? 'chat' : open
@@ -258,6 +273,13 @@ export function MobileDock(props: Props) {
     }
     if (!props.focusAnnotation || props.focusAnnotation === lastFocus.current) return
     lastFocus.current = props.focusAnnotation
+    if (tablet) {
+      if (!tabletCommentEditing) {
+        setTabletCommentId(props.focusAnnotation.id)
+        setTabletCommentsOpen(false)
+      }
+      return
+    }
     setOpen('comments')
     // 抽屉有入场动画，等它落定后再滚一次，确保目标卡片真的进入可视区
     const id = props.focusAnnotation.id
@@ -267,7 +289,7 @@ export function MobileDock(props: Props) {
         ?.scrollIntoView({ behavior: 'smooth', block: 'center' })
     }, 260)
     return () => window.clearTimeout(timer)
-  }, [props.focusAnnotation, narrow])
+  }, [props.focusAnnotation, narrow, tablet, tabletCommentEditing])
 
   // 双击自动阅读重点：同上，桌面端只切左侧「阅读重点」
   useEffect(() => {
@@ -284,21 +306,21 @@ export function MobileDock(props: Props) {
   useEffect(() => {
     if (!open || props.active === false) return
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !event.defaultPrevented
+      if (event.key === 'Escape' && !event.defaultPrevented && !(tablet && (selectedComment || tabletCommentsOpen))
         && !document.querySelector('.settings-page[role=dialog], .settings-modal[role=dialog], .settings-overlay[role=dialog], .settings-dialog[role=dialog]')) {
         setOpen(null)
       }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [open, props.active])
+  }, [open, props.active, tablet, selectedComment, tabletCommentsOpen])
 
   const hideKeyboard = () => {
     const el = document.activeElement as HTMLElement | null
     if (el && sheetRef.current?.contains(el) && el.matches('textarea,input,[contenteditable=true]')) el.blur()
   }
   const close = () => { hideKeyboard(); setOpen(null) }
-  const selectTab = (key: TabKey | 'notebook') => { if (key !== 'chat') hideKeyboard(); setOpen(key); if (key !== 'notebook') tourBus.emit('reader:tab-visited', { tab: key }) }
+  const selectTab = (key: TabKey) => { if (key !== 'chat') hideKeyboard(); setOpen(key); tourBus.emit('reader:tab-visited', { tab: key }) }
   const openSettings: PanelProps['onOpenSettings'] = (kind) => { hideKeyboard(); props.onOpenSettings(kind) }
 
 
@@ -312,28 +334,33 @@ export function MobileDock(props: Props) {
   if (tablet) {
     const actions = [
       { key: 'chat' as const, label: 'AI 助手', icon: <Sparkles /> },
-      { key: 'notebook' as const, label: '笔记', icon: <BookOpen /> },
+      { key: 'comments' as const, label: '批注', icon: <MessageSquareText /> },
       { key: 'outline' as const, label: '目录', icon: PANEL_TABS.find(t => t.key === 'outline')!.icon },
       { key: 'figures' as const, label: '图表', icon: PANEL_TABS.find(t => t.key === 'figures')!.icon },
     ]
-    const selected = assistantOpen ? 'chat' : open === 'comments' ? 'notebook' : open
+    const selected = assistantOpen ? 'chat' : open
+    const hasCommentPopup = !!selectedComment || tabletCommentsOpen
+    const sideOpen = open !== null && open !== 'comments'
+    const toggleCommentList = () => {
+      if (tabletCommentEditing) return
+      setTabletCommentId(null); setTabletCommentsOpen(prev => !prev)
+    }
     return <>
       <span className="tablet-reader-anchor" ref={tabletAnchor} hidden />
       {targets && createPortal(
         <nav className="tablet-reader-actions" aria-label="平板阅读工具">
           {actions.map(item => <button type="button" key={item.key} aria-label={item.label} title={item.label}
-            data-tablet-action={item.key} aria-pressed={selected === item.key}
-            onClick={() => selected === item.key ? close() : selectTab(item.key)}>
+            data-tablet-action={item.key} aria-pressed={item.key === 'comments' ? hasCommentPopup : selected === item.key}
+            onClick={() => item.key === 'comments' ? toggleCommentList() : selected === item.key ? close() : selectTab(item.key)}>
             {item.icon}<span>{item.label}</span>
           </button>)}
         </nav>, targets.toolbar)}
-      {targets && (open !== null || chatMounted) && createPortal(
-        <aside ref={sheetRef} className="mobile-sheet tablet-reader-side-panel" aria-label={assistantOpen ? 'AI 助手' : open === 'notebook' ? '笔记' : activeLabel ?? '阅读工具'}
-          data-tablet-panel={open ?? undefined} data-sheet-hidden={open === null || undefined}
-          data-reader-assistant={assistantOpen || undefined} aria-hidden={open === null || undefined} inert={open === null}>
+      {targets && (sideOpen || chatMounted) && createPortal(
+        <aside ref={sheetRef} className="mobile-sheet tablet-reader-side-panel" aria-label={assistantOpen ? 'AI 助手' : activeLabel ?? '阅读工具'}
+          data-tablet-panel={sideOpen ? open ?? undefined : undefined} data-sheet-hidden={!sideOpen || undefined}
+          data-reader-assistant={assistantOpen || undefined} aria-hidden={!sideOpen || undefined} inert={!sideOpen}>
           <header className="tablet-side-panel-head">
-            <strong>{assistantOpen ? 'AI 助手' : open === 'notebook' ? '论文笔记' : open === 'comments' ? '手写与摘录' : activeLabel}</strong>
-            {open === 'comments' && <button type="button" className="tablet-note-back" onClick={() => selectTab('notebook')}>笔记</button>}
+            <strong>{assistantOpen ? 'AI 助手' : activeLabel}</strong>
             <button className="tablet-panel-close" type="button" aria-label="关闭面板" onClick={close}><IconClose /></button>
           </header>
           {assistantOpen && <nav className="tablet-assistant-tabs" aria-label="AI 助手功能" role="tablist">
@@ -346,10 +373,7 @@ export function MobileDock(props: Props) {
             {(chatMounted || open === 'chat') && <div className="mobile-chat-slot" hidden={open !== 'chat'} inert={open !== 'chat'}>
               <PanelBody {...props} active={props.active !== false && open === 'chat'} onOpenSettings={openSettings} onJump={jump} tab="chat" />
             </div>}
-            {open === 'notebook' && <TabletNotebook paperId={props.paperId} annotationCount={props.annotations.length} onAnnotations={() => selectTab('comments')} />}
-            {open === 'comments' && <CommentsPanel paper={props.paper} annotations={props.annotations} onJump={jump}
-              onUpdate={props.onUpdateAnnotation} onDelete={props.onDeleteAnnotation} focusAnnotation={props.focusAnnotation} collapsible />}
-            {open !== null && open !== 'notebook' && open !== 'comments' && open !== 'chat' &&
+            {open !== null && open !== 'comments' && open !== 'chat' &&
               (open === 'outline' && needsPdfOutline ? <div className="mobile-document-outline" data-outline-kind="pdf">
                 {outlineLoading && !detectedOutline.length ? <div className="empty">正在读取目录…</div>
                   : !detectedOutline.length ? <div className="empty">此文档未识别到章节目录</div>
@@ -358,6 +382,10 @@ export function MobileDock(props: Props) {
               </div> : <PanelBody {...props} onOpenSettings={openSettings} onJump={jump} tab={open} />)}
           </div>
         </aside>, targets.workspace)}
+      {targets && createPortal(<TabletAnnotationPopup workspace={targets.workspace} active={props.active !== false}
+        annotations={props.annotations} item={selectedComment} listOpen={tabletCommentsOpen} pageOf={pageOf}
+        onSelect={selectTabletComment} onJump={jumpTabletComment} onClose={closeTabletComment}
+        onUpdate={props.onUpdateAnnotation} onEditingChange={setTabletCommentEditing} />, targets.workspace)}
     </>
   }
 
@@ -413,7 +441,7 @@ export function MobileDock(props: Props) {
                 <IconClose />
               </button>
             </header>
-            {assistantOpen && <nav className="mobile-assistant-tabs" style={{ '--assistant-position': ASSISTANT_TABS.indexOf(open as TabKey) } as CSSProperties} aria-label="智能阅读功能" role="tablist">
+            {assistantOpen && <nav className="mobile-assistant-tabs" style={{ '--assistant-position': ASSISTANT_TABS.indexOf(open!) } as CSSProperties} aria-label="智能阅读功能" role="tablist">
               <span className="reader-assistant-selection" aria-hidden="true" />
               {ASSISTANT_TABS.map(key => {
                 const t = PANEL_TABS.find(tab => tab.key === key)!
@@ -427,7 +455,7 @@ export function MobileDock(props: Props) {
                 <div className="mobile-chat-slot" hidden={open !== 'chat'} inert={open !== 'chat'}>
                   <PanelBody {...props} active={props.active !== false && open === 'chat'} onOpenSettings={openSettings} onJump={jump} tab="chat" />
                 </div>}
-              {open !== null && open !== 'notebook' && open !== 'chat' && (open === 'outline' && needsPdfOutline ? <div className="mobile-document-outline" data-outline-kind="pdf">
+              {open !== null && open !== 'chat' && (open === 'outline' && needsPdfOutline ? <div className="mobile-document-outline" data-outline-kind="pdf">
                 {outlineLoading && !detectedOutline.length ? <div className="empty">正在读取目录…</div>
                   : !detectedOutline.length ? <div className="empty">此文档未识别到章节目录</div>
                   : detectedOutline.map(item => <button key={item.id} type="button" className="outline-item mobile-document-outline-item" data-level={item.level} data-outline-page={item.page}

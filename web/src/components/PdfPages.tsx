@@ -37,6 +37,7 @@ import type {
 import { ANNOTATION_COLOR_HEX } from '../lib/library'
 import { penPrefs, eraserPrefs, activeTabletInkBrush, TABLET_INK_PROFILES } from '../lib/annotationPrefs'
 import { PdfMarginNotes } from './WordCommentMargin'
+import { TabletPdfAnnotationPins } from './TabletAnnotationPopup'
 import type { AnnotationActions } from './Annotations'
 import { PDF_VIEWPORT_RESIZED, PDF_PANE_PANNED } from '../lib/pdfViewport'
 import {
@@ -2102,7 +2103,7 @@ export const PdfPages = memo(function PdfPages({
       peekTimer.current = null
       setSelection(null)
       // 对照模式：单击批注直接拉起右侧固定批注栏并定位，不再浮出小组件
-      if ((clickOpensSidebar || reviewMode) && onOpenAnnotation) {
+      if ((tabletInput || clickOpensSidebar || reviewMode) && onOpenAnnotation) {
         onOpenAnnotation(hit.annotation)
         return
       }
@@ -2671,8 +2672,12 @@ export const PdfPages = memo(function PdfPages({
       if (i && points.length < 2) break
       strokes.push(strokeOf(points))
     }
+    // Tablet line marks keep their exact erasable strokes and use the existing
+    // kind/line_style fields so that they also have a tappable comment card.
+    const textLine=d.textMark === 'underline' || d.textMark === 'wavy' ? d.textMark : null
     saveInk(d, {
-      ...base, block_id: DRAW_STROKE_BLOCK_ID, kind: d.tool === 'marker' ? 'highlight' : 'ink', strokes,
+      ...base, block_id: DRAW_STROKE_BLOCK_ID, kind: textLine ? 'comment' : d.tool === 'marker' ? 'highlight' : 'ink',
+      line_style: textLine, strokes,
     }, rect, d.tool === 'marker' ? '荧光标记' : d.tool==='wavy'?'波浪线':d.tool==='underline'?'下划线':'手写笔迹')
   }
 
@@ -2927,6 +2932,7 @@ export const PdfPages = memo(function PdfPages({
                         pdfSide={pdfSide}
                         erasePreview={erasePreview}
                       />
+                      {tabletInput && active && <TabletPdfAnnotationPins page={page} side={pdfSide} annotations={annotations} onOpen={onOpenAnnotation} erasing={activeTool === 'eraser'} writing={drawingMode} />}
                       {selectionOverlay(page)}
                       {(() => {
                         if (!focusAnnotation) return null
@@ -3021,6 +3027,7 @@ export const PdfPages = memo(function PdfPages({
                       pdfSide={pdfSide}
                       erasePreview={erasePreview}
                     />
+                    {tabletInput && active && <TabletPdfAnnotationPins page={page} side={pdfSide} annotations={annotations} onOpen={onOpenAnnotation} erasing={activeTool === 'eraser'} writing={drawingMode} />}
                     {selectionOverlay(page)}
                   </div>
                   <figcaption>第 {page} 页</figcaption>

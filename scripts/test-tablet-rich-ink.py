@@ -127,7 +127,8 @@ try:
  wait(lambda:js("document.querySelectorAll('.tablet-pen-button[data-brush]').length===6"))
  snap('tablet-six-pens.png')
  js("(()=>{window.qaInkTiming=[];let latest=null;document.addEventListener('pointermove',e=>{if(e.pointerType==='pen'&&e.buttons)latest=performance.now()},true);new MutationObserver(rows=>{if(latest===null)return;for(const r of rows)if(r.target.matches?.('.pdf-draw-layer[data-pdf-live-ink=pen] path')&&r.attributeName==='d'){window.qaInkTiming.push(performance.now()-latest);latest=null;break}}).observe(document.body,{subtree:true,attributes:true,attributeFilter:['d']});return true})()" )
- classic=brush('tablet-pen');tap(classic)
+ classic=brush('tablet-pen')
+ if not js("!!document.querySelector('.tablet-pen-settings')"):tap(classic)
  wait(lambda:js("!!document.querySelector('.tablet-pen-settings')"))
  tap('.tablet-pen-settings [aria-label=粉色]')
  tap('.tablet-pen-settings [aria-label=增大粗细]')
@@ -169,7 +170,7 @@ try:
  assert len(rows())==6
  js("document.querySelector('.pdf-view').scrollTop=0");time.sleep(.6)
  # Actual pen inputs with underscore/wave tools on PDF text. No native
- # selection or floating note editor is needed; marks are saved as ink.
+ # selection or floating note editor is needed; marks retain editable ink geometry.
  span=js("(()=>{let e=[...document.querySelectorAll('.pdf-page-frame .textLayer span')].find(n=>{let r=n.getBoundingClientRect();return n.textContent.includes('original test paragraph')&&r.top>100&&r.bottom<620});if(!e)return null;let r=e.getBoundingClientRect();return{x:r.left+8,y:r.bottom+3,w:r.width};})()")
  assert span, 'visible text fixture not found'
  def mark(which,count,dy=0):
@@ -181,7 +182,8 @@ try:
   wait(lambda:len(rows())==count)
  mark('underline',7);mark('wavy',8,7)
  marks=[a for a in rows() if not a['strokes'][0].get('ink')]
- assert len(marks)==2 and all(a['block_id']=='__draw_stroke__' for a in marks),marks
+ assert len(marks)==2 and all(a['block_id']=='__draw_stroke__' and a['kind']=='comment' for a in marks),marks
+ assert {a['line_style'] for a in marks}=={'underline','wavy'},marks
  lines=sorted([a['strokes'][0]['points'] for a in marks],key=len)
  assert len(lines[0])==2 and abs(lines[0][0][1]-lines[0][1][1])<1e-7 and len(lines[1])>8 and max(p[1] for p in lines[1])-min(p[1] for p in lines[1])>.001,lines
  assert not js("!!document.querySelector('.selection-toolbar')")
@@ -200,6 +202,7 @@ try:
  assert len(scanmarks)==3 and all(a['block_id']=='__draw_stroke__' for a in scanmarks),scanmarks
  assert sorted(len(a['strokes'][0]['points']) for a in scanmarks)[:2]==[2,2]
  assert any(a['kind']=='highlight' and a['strokes'][0]['opacity']<.5 for a in scanmarks)
+ assert {a['line_style'] for a in scanmarks if a['kind']=='comment'}=={'underline','wavy'},scanmarks
  snap('tablet-scan-marks.png')
 
  # Undo and redo via real app controls, then confirm hardware pressure storage survives reload.
