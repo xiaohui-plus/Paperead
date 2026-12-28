@@ -1188,6 +1188,7 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
   }
 
   const syncLabel=autoSyncStatus.issue==='authorization'?'需要重新连接':autoSyncStatus.paused?'同步暂停':autoSyncStatus.downloads.length?'同步中':autoSyncStatus.route&&autoSyncStatus.onlineDevices?'设备已连接':autoSyncStatus.enabled?'等待设备上线':'设备同步'
+  const emptyMobileLibrary=mobile&&!loading&&allPapers.length===0&&folderRows.length===0
   const libraryToolbar=(
         <div className="library-toolbar">
           <label className="tool">
@@ -1294,7 +1295,7 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
           <div className="library-title">
             <div className="workspace-library-heading">
               <h1>{mobile ? '文献库' : selectedFolder?.name ?? '文献库'}</h1>
-              {mobile ? <span className="mobile-library-count">{loading?'…':allPapers.length+' 篇'}</span> : (
+              {mobile ? (!emptyMobileLibrary&&<span className="mobile-library-count">{loading?'…':allPapers.length+' 篇'}</span>) : (
               <p>{!mobile && mainDropFolderId ? '预览 · 松手移入此文件夹' : !mobile && folderLanding?.folderId===activeFolderId ? (folderLanding.pending?'正在移入…':'✓ 已移入 '+folderLanding.paperIds.length+' 篇文献') : !mobile && selectedFolder ? '文件夹中的文献' : '把每一次阅读，沉淀为知识'} · {loading ? '加载中' : (mobile ? allPapers.length : folderPapers.length) + ' 篇'}</p>
               )}
               {(!mobile || autoSyncStatus.enabled || autoSyncStatus.issue === 'authorization') && <button type="button" className="sync-v2-library-indicator" data-warning={autoSyncStatus.issue==='authorization'} title={syncLabel} aria-label={syncLabel} onClick={()=>setDeviceSyncOpen(true)}>{mobile&&<IconRefresh/>}<i data-active={Boolean(autoSyncStatus.route&&autoSyncStatus.onlineDevices&&!autoSyncStatus.paused)}/>{!mobile&&<span>{syncLabel}</span>}</button>}
@@ -1405,7 +1406,7 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
           </div>
         )}
 
-        <div className="workspace-library-controls">
+        {!emptyMobileLibrary&&<div className="workspace-library-controls">
         <div className="library-search">
           <IconSearch />
           <input
@@ -1419,7 +1420,7 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
 
         {!mobile && libraryToolbar}
 
-        </div>
+        </div>}
 
         {loading ? (
           <div className="library-empty" role="status">正在加载…</div>
