@@ -202,16 +202,16 @@ def open_nutstore(browser,mobile,connected=False):
  if not browser.js("!!document.querySelector('[data-settings-tab=sync]')"):browser.click('[data-category=sync]')
  if not browser.js("!!document.querySelector('.file-sync-target-grid')"):browser.click('.settings-subnav button:first-child')
  browser.click('[data-sync-target=nutstore] button')
- wait(lambda:browser.js("!!document.querySelector('.nutstore-hero.is-connected')" if connected else "!!document.querySelector('.nutstore-form')"),35,'Nutstore settings panel')
+ wait(lambda:browser.js("!!document.querySelector('.sync-modal .nutstore-hero.is-connected')" if connected else "!!document.querySelector('.sync-modal .nutstore-form')"),35,'Nutstore settings panel')
 
 def connect(browser,password,account="synthetic@example.invalid"):
- expr="(()=>{const set=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set;for(const [sel,v] of [['.nutstore-form input[type=text]',"+json.dumps(account)+"],['.nutstore-form input[type=password]',"+json.dumps(password)+"]]){const i=document.querySelector(sel);set.call(i,v);i.dispatchEvent(new Event('input',{bubbles:true}))}return true})()"
+ expr="(()=>{const set=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set;for(const [sel,v] of [['.sync-modal .nutstore-form input[type=text]',"+json.dumps(account)+"],['.sync-modal .nutstore-form input[type=password]',"+json.dumps(password)+"]]){const i=document.querySelector(sel);set.call(i,v);i.dispatchEvent(new Event('input',{bubbles:true}))}return true})()"
  browser.js(expr)
- wait(lambda:browser.js("!document.querySelector('.nutstore-form button[type=submit]').disabled"),10,'connect button enabled')
- browser.click('.nutstore-form button[type=submit]')
+ wait(lambda:browser.js("!document.querySelector('.sync-modal .nutstore-form button[type=submit]').disabled"),10,'connect button enabled')
+ browser.click('.sync-modal .nutstore-form button[type=submit]')
  try:wait(lambda:browser.js("!!document.querySelector('.nutstore-main')&&!document.querySelector('.sync-modal')&&!document.querySelector('.settings-page')"),60,'connected Nutstore cloud library')
  except AssertionError:
-  print('CONNECT ERROR:',browser.js("document.querySelector('.nutstore-panel [role=alert]')?.innerText"),flush=True);raise
+  print('CONNECT ERROR:',browser.js("document.querySelector('.sync-modal .nutstore-panel [role=alert]')?.innerText"),flush=True);raise
 
 
 def cloud_home(browser,mobile=False):
@@ -364,7 +364,7 @@ try:
  print('PASS account-only desktop, raw folder browse, temporary preview, explicit save/upload, duplicate and changed-same-name file not overwritten',flush=True)
  a.shot('desktop-account-library.png');a.close();a=None
  b=Browser('mobile');wait(lambda:b.js("!!document.querySelector('[data-library-file-import]')"))
- open_nutstore(b,True);assert b.js("!!document.querySelector('.nutstore-form') && !document.querySelector('.sync-v2-panel')")
+ open_nutstore(b,True);assert b.js("!!document.querySelector('.sync-modal .nutstore-form') && !document.querySelector('.sync-v2-panel')")
  connect(b,'mobile-fixture-pass');assert no_pair(b)
  cloud_home(b,True);show_uploaded(b)
  wait(lambda:b.js("document.querySelector('.nutstore-file-list')?.innerText.includes('V2 Desktop Synthetic')"),55,'same-account catalogue without pairing/desktop')

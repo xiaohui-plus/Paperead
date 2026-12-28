@@ -176,13 +176,13 @@ def open_nutstore(browser,mobile,connected=False):
  if not browser.js("!!document.querySelector('[data-settings-tab=sync]')"):browser.click('[data-category=sync]')
  if not browser.js("!!document.querySelector('.file-sync-target-grid')"):browser.click('.settings-subnav button:first-child')
  browser.click('[data-sync-target=nutstore] button')
- wait(lambda:browser.js("!!document.querySelector('.nutstore-hero.is-connected')" if connected else "!!document.querySelector('.nutstore-form')"),35,'Nutstore settings panel')
+ wait(lambda:browser.js("!!document.querySelector('.sync-modal .nutstore-hero.is-connected')" if connected else "!!document.querySelector('.sync-modal .nutstore-form')"),35,'Nutstore settings panel')
 
 def connect(browser,password):
- expr="(()=>{const set=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set;for(const [sel,v] of [['.nutstore-form input[type=text]','synthetic@example.invalid'],['.nutstore-form input[type=password]',"+json.dumps(password)+"]]){const i=document.querySelector(sel);set.call(i,v);i.dispatchEvent(new Event('input',{bubbles:true}))}return true})()"
+ expr="(()=>{const set=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set;for(const [sel,v] of [['.sync-modal .nutstore-form input[type=text]','synthetic@example.invalid'],['.sync-modal .nutstore-form input[type=password]',"+json.dumps(password)+"]]){const i=document.querySelector(sel);set.call(i,v);i.dispatchEvent(new Event('input',{bubbles:true}))}return true})()"
  browser.js(expr)
- browser.js("(()=>{const d=document.querySelector('.nutstore-form details');d.open=true;d.querySelector('input[type=checkbox]').click();return true})()")
- browser.click('.nutstore-form button[type=submit]')
+ browser.js("(()=>{const d=document.querySelector('.sync-modal .nutstore-form details');d.open=true;d.querySelector('input[type=checkbox]').click();return true})()")
+ browser.click('.sync-modal .nutstore-form button[type=submit]')
  wait(lambda:browser.js("!!document.querySelector('.nutstore-main')&&!document.querySelector('.sync-modal')&&!document.querySelector('.settings-page')"),60,'connected Nutstore cloud library')
 
 
@@ -219,7 +219,7 @@ try:
  a=Browser('desktop');wait(lambda:a.js("!!document.querySelector('[data-library-file-import]')"),description='desktop library')
  assert not a.js("!!document.querySelector('[data-tour=nav-nutstore]')")
  open_nutstore(a,False)
- assert a.js("document.querySelector('.nutstore-form details input[type=checkbox]').checked===false"),'default must be account direct, legacy optional'
+ assert a.js("document.querySelector('.sync-modal .nutstore-form details input[type=checkbox]').checked===false"),'default must be account direct, legacy optional'
  connect(a,'desktop-fixture-pass');cloud_home(a)
  wait(lambda:a.js("document.querySelector('.nutstore-file-list')?.innerText.includes('论文资料')"),30,'root directory')
  assert not list(remote.rglob('manifest.bin'))
