@@ -65,7 +65,7 @@ def validate(width,height,edition,ua):
         cdp('Page.navigate',{'url':base})
         wait(lambda:js("!!document.querySelector('[data-library-file-import]')"))
         assert not js("!!document.querySelector('.mobile-setup, .sync-v2-panel, .sync-v2-library-indicator')")
-        assert js("!!document.querySelector('.mobile-library-start-import') && !!document.querySelector('.mobile-library-start-folder') && !document.querySelector('.library-search')")
+        wait(lambda:js("!!document.querySelector('.mobile-library-start-import') && !!document.querySelector('.mobile-library-start-folder') && !document.querySelector('.library-search')"))
         assert js("localStorage.getItem('paperead.mobile.server')===null && localStorage.getItem('paperead.mobile.offline')===null")
         assert js("document.documentElement.scrollWidth<=innerWidth+1")
         assert not any(r in ('/api/papers','/api/library/papers','/api/folders') for r in requests), requests

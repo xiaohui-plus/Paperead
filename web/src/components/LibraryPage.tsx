@@ -1188,7 +1188,7 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
   }
 
   const syncLabel=autoSyncStatus.issue==='authorization'?'需要重新连接':autoSyncStatus.paused?'同步暂停':autoSyncStatus.downloads.length?'同步中':autoSyncStatus.route&&autoSyncStatus.onlineDevices?'设备已连接':autoSyncStatus.enabled?'等待设备上线':'设备同步'
-  const emptyMobileLibrary=mobile&&!loading&&allPapers.length===0&&folderRows.length===0
+  const emptyMobileLibrary=mobile&&allPapers.length===0&&folderRows.length===0
   const libraryToolbar=(
         <div className="library-toolbar">
           <label className="tool">
