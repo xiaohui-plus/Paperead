@@ -232,7 +232,7 @@ def _items_from_entries(entries: Any) -> list[dict[str, Any]]:
 
 
 class NotesCatalog:
-    def __init__(self, data_dir: Path, readonly_roots: tuple[Path, ...] = ()):
+    def __init__(self, data_dir: Path, readonly_roots: tuple[Path, ...] = (), *, warm_on_load: bool = True):
         self.root = Path(data_dir) / "notes"
         self._readonly_desc_paths = tuple(Path(root) / "notes" / "descriptions.json" for root in readonly_roots)
         self._readonly_desc: dict[str, str] = {}
@@ -259,11 +259,11 @@ class NotesCatalog:
         self._index_generation = 0
         self._search_cache: dict[tuple[Any, ...], list[tuple[dict[str, Any], list[str], float]]] = {}
         self._warming = False
-        self.load()
+        self.load(warm=warm_on_load)
 
     # ── 缓存 ────────────────────────────────────────────
 
-    def load(self) -> None:
+    def load(self, *, warm: bool = True) -> None:
         self._readonly_desc.clear()
         for path in self._readonly_desc_paths:
             try:
@@ -297,9 +297,15 @@ class NotesCatalog:
                 self._desc = {str(key): str(value) for key, value in desc.items()}
         except (OSError, ValueError):
             self._desc = {}
-        if self._items:
+        if warm and self._items:
             # 首次搜索要扫 2 万条目录，启动后先预热规范化文本，避免第一次搜索卡 1-2 秒。
             self._warm_async()
+
+    def warm_and_refresh(self) -> dict[str, Any]:
+        """Prime the cached index away from the initial library request."""
+        if self._items:
+            self._warm_async()
+        return self.ensure()
 
     def _save(self, items: list[dict[str, Any]]) -> None:
         self.root.mkdir(parents=True, exist_ok=True)

@@ -58,31 +58,34 @@ applyReadingFonts()
 applyReaderFonts()
 
 async function boot() {
-  if (!mobile) {
-    // 端口变化会让 localStorage 换命名空间；先补回数据目录里的整份设置
-    await restoreAppSettings()
-    startAppSettingsBackup()
+  await Promise.all([
+    !mobile ? restoreAppSettings() : Promise.resolve(),
+    !isNativeMobileShell() ? restoreModelSettings() : Promise.resolve(),
+  ])
+  if (!mobile) startAppSettingsBackup()
+  applyReadingFonts()
+  applyReaderFonts()
+  const startBackground = () => {
+    if (!isNativeMobileShell() || hasMobileServer()) {
+      // 解析阶段识别公式需要识图模型配置；启动时先同步一次，避免要先打开设置页
+      void syncVisionConfig()
+      // 文献检索（Semantic Scholar / CORE）的 API Key 存在浏览器里，启动时同步给服务
+      void syncScholarConfig()
+    }
+    if (!mobile) {
+      // 研究 agent 通过本地代理调用模型，启动时把当前选择同步过去
+      void syncResearchModel()
+    }
+    if (!mobile || isAndroidApp()) {
+      // 每天自动检查一次新版本；桌面走 latest.json，安卓走原生 android.json
+      void autoCheckUpdate()
+    }
+    // 桌面壳在后台下载新版本，这里接住它的状态，供侧栏更新入口使用
+    startUpdateCenter()
+    void startSyncV2()
   }
-  // A phone/tablet browser is still backed by same-origin Paperead, not the
-  // native Rust socket. Restore its server model references just like desktop.
-  if (!isNativeMobileShell()) await restoreModelSettings()
-  if (!isNativeMobileShell() || hasMobileServer()) {
-    // 解析阶段识别公式需要识图模型配置；启动时先同步一次，避免要先打开设置页
-    void syncVisionConfig()
-    // 文献检索（Semantic Scholar / CORE）的 API Key 存在浏览器里，启动时同步给服务
-    void syncScholarConfig()
-  }
-  if (!mobile) {
-    // 研究 agent 通过本地代理调用模型，启动时把当前选择同步过去
-    void syncResearchModel()
-  }
-  if (!mobile || isAndroidApp()) {
-    // 每天自动检查一次新版本；桌面走 latest.json，安卓走原生 android.json
-    void autoCheckUpdate()
-  }
-  // 桌面壳在后台下载新版本，这里接住它的状态，供侧栏更新入口使用
-  startUpdateCenter()
-  void startSyncV2()
+  // On desktop, allow React's initial paint before starting optional network work.
+  if (mobile) startBackground()
 
   createRoot(document.getElementById('root')!).render(
     <React.StrictMode>
@@ -105,6 +108,9 @@ async function boot() {
       </ErrorBoundary>
     </React.StrictMode>,
   )
+  if (!mobile) {
+    window.setTimeout(startBackground, 800)
+  }
 }
 
 void boot()

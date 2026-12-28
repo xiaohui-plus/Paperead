@@ -59,6 +59,17 @@ import {
 
 pdfjs.GlobalWorkerOptions.workerSrc = workerUrl
 
+// The dependency carries these resources locally. Stable options avoid
+// PDF.js reloading the document whenever page or annotation state changes.
+const TRANSLATED_PDF_OPTIONS = {
+  cMapUrl: '/pdfjs-support/cmaps/',
+  cMapPacked: true,
+  standardFontDataUrl: '/pdfjs-support/standard_fonts/',
+  wasmUrl: '/pdfjs-support/wasm/',
+  iccUrl: '/pdfjs-support/iccs/',
+}
+
+
 interface Props {
   active?: boolean
   paperId: string
@@ -805,6 +816,20 @@ export const PdfPages = memo(function PdfPages({
   const fitComparison = compact && !reviewMode
   const mobileResolution = isMobileShell()
   const [pdfFailed, setPdfFailed] = useState(false)
+  // Desktop translated PDFs already contain their final typeset geometry.
+  // Avoid downloading and decoding a second whole-page PNG for every page.
+  const desktopTranslated = pdfSide === 'zh' && !mobileResolution
+  const desktopVector = desktopTranslated && Boolean(pdfUrl) && !pdfFailed
+  const [vectorFailed, setVectorFailed] = useState<Set<number>>(() => new Set())
+  const vectorErrorCallbacks = useRef(new Map<number, () => void>())
+  const getVectorErrorCallback = useCallback((page: number) => {
+    let callback = vectorErrorCallbacks.current.get(page)
+    if (!callback) {
+      callback = () => setVectorFailed(prev => prev.has(page) ? prev : new Set([...prev, page]))
+      vectorErrorCallbacks.current.set(page, callback)
+    }
+    return callback
+  }, [])
   // 原文本机副本 / blob URL 失效（离线缓存被回收、本机副本损坏）时，退回到后端 API
   // 直链再试一次：原文栏必须由 pdf.js 正常渲染，不能只剩一个空白页框。
   // 译文侧不做这个兜底——译文 PDF 失败时退回原文 PDF 是错的。
@@ -844,6 +869,57 @@ export const PdfPages = memo(function PdfPages({
     () => new Set([initialPage - 1, initialPage, initialPage + 1]),
   )
   // 页图请求失败（后端 404 / 生成失败）时回退到 pdf.js 画布，避免整页空白。
+  // A single low-cost opening-page preview gives the user readable content
+  // while PDF.js starts. Keep a blob reference across Document's loading
+  // replacement so the opening page is not fetched again. Never prefetch
+  // neighboring PNGs on the vector-success path.
+  const openingPage = useRef(initialPage)
+  const [openingVectorReady, setOpeningVectorReady] = useState(false)
+  const [openingTextReady, setOpeningTextReady] = useState(false)
+  const [openingPreview, setOpeningPreview] = useState('')
+  const openingReadyRef = useRef(false)
+  const openingPreviewSrc = desktopVector ? pageUrls?.[openingPage.current] : undefined
+  useEffect(() => {
+    openingReadyRef.current = false
+    setOpeningVectorReady(false)
+    setOpeningTextReady(false)
+    setOpeningPreview('')
+    if (!openingPreviewSrc) return
+    let url = ''
+    const controller = new AbortController()
+    const src = openingPreviewSrc.replace(/([?&]width=)\d+(?=&|$)/, '$1' + '1200')
+    // The normal vector path wins automatically if it completes quickly.
+    const timer = window.setTimeout(async () => {
+      if (openingReadyRef.current) return
+      try {
+        const response = await fetch(src, {signal: controller.signal})
+        if (!response.ok || !response.headers.get('content-type')?.includes('image/png')) return
+        const body = await response.blob()
+        if (controller.signal.aborted || openingReadyRef.current || body.size > 12 * 1024 * 1024) return
+        url = URL.createObjectURL(body)
+        setOpeningPreview(url)
+      } catch { /* vector rendering is still the primary path */ }
+    }, 80)
+    return () => {
+      window.clearTimeout(timer)
+      controller.abort()
+      if (url) URL.revokeObjectURL(url)
+    }
+  }, [openingPreviewSrc])
+  // The opening preview is readable immediately. Give the selectable text
+  // layer the first turn; vector upgrade happens without competing for the
+  // initial CJK text/layout pass. A deadline handles malformed text layers.
+  const onOpeningTextRendered = useCallback(() => setOpeningTextReady(true), [])
+  useEffect(() => {
+    if (!desktopVector || !pdfReady || openingTextReady || !openingPreviewSrc) return
+    const timer = window.setTimeout(onOpeningTextRendered, openingPreview ? 1800 : 500)
+    return () => window.clearTimeout(timer)
+  }, [desktopVector, pdfReady, openingTextReady, openingPreviewSrc, openingPreview, onOpeningTextRendered])
+  const onOpeningVectorRendered = useCallback(() => {
+    if (openingReadyRef.current) return
+    openingReadyRef.current = true
+    setOpeningVectorReady(true)
+  }, [])
   const [rasterFailed, setRasterFailed] = useState<Set<string>>(() => new Set())
   const markRasterFailed = useCallback((src: string) => {
     setRasterFailed((prev) => {
@@ -858,7 +934,7 @@ export const PdfPages = memo(function PdfPages({
   const prefetchPool = useRef<Map<string, HTMLImageElement>>(new Map())
   const prefetchPage = useCallback(
     (page: number) => {
-      if (pdfSide !== 'zh') return
+      if (pdfSide !== 'zh' || desktopTranslated) return
       const src = pageUrls?.[page]
       if (!src) return
       const pool = prefetchPool.current
@@ -873,18 +949,18 @@ export const PdfPages = memo(function PdfPages({
         pool.delete(oldest)
       }
     },
-    [pdfSide, pageUrls],
+    [pdfSide, pageUrls, desktopTranslated],
   )
   const prefetchAround = useCallback(
     (pages: Iterable<number>) => {
-      if (pdfSide !== 'zh') return
+      if (pdfSide !== 'zh' || desktopTranslated) return
       for (const page of pages) {
         for (let n = page - 2; n <= page + 2; n += 1) {
           if (n >= 1 && n <= total) prefetchPage(n)
         }
       }
     },
-    [pdfSide, prefetchPage, total],
+    [pdfSide, prefetchPage, total, desktopTranslated],
   )
   useEffect(() => {
     prefetchAround([initialPage])
@@ -942,6 +1018,9 @@ export const PdfPages = memo(function PdfPages({
   // 换了 PDF 源（版本/语言/兜底切换）时重置失败标记，避免一次失败永久回退到页图
   useEffect(() => {
     setPdfFailed(false)
+    setVectorFailed(new Set())
+    setRasterFailed(new Set())
+    prefetchPool.current.clear()
   }, [pdfUrl])
   useEffect(() => {
     if (pdfSide === 'source') setApiPdfFallback(false)
@@ -1140,7 +1219,9 @@ export const PdfPages = memo(function PdfPages({
   // 下限必须低于双栏分栏后的实际可用宽度：若这里强制 320 而容器只有 260，
   // .pdf-page 会被 max-width 压到 260，但 canvas/文本层仍按 320 渲染，
   // 页面右侧会被裁掉，文本层与页框宽度也不再一致（选择框与文字对不上）。
-  const fitWidth = Math.max(160, Math.min(width, available || (mobileResolution ? Math.max(160, window.innerWidth - 16) : width)))
+  const fitWidth = Math.max(160, Math.min(width, available ||
+    (desktopTranslated && fitComparison ? Math.max(160, window.innerWidth / 2 - 16) :
+      mobileResolution ? Math.max(160, window.innerWidth - 16) : width)))
   // 显示宽度：随容器/缩放实时变化，只用于外层盒子与 CSS 缩放，不触发布局重绘
   const pageWidth = zoom > 1 ? Math.max(320, Math.round(fitWidth * zoom)) : fitWidth
   // 渲染宽度：真正用于 pdf.js 画布的像素宽度。主流阅读器的做法是「渲染尺度」与「显示尺度」解耦：
@@ -1149,14 +1230,14 @@ export const PdfPages = memo(function PdfPages({
   // 对照栏的纸张显示尺寸跟随侧栏变化，画布按窗口可提供的半屏宽度栅格化。
   // 展开或收起任一侧栏只改变 CSS 缩放，复用画布和文字层。
   const [renderWidth, setRenderWidth] = useState(
-    () => fitComparison && !mobileResolution ? comparisonRasterWidth(width, zoom) : pageWidth,
+    () => fitComparison && !mobileResolution && !desktopTranslated ? comparisonRasterWidth(width, zoom) : pageWidth,
   )
   const [settledZoom, setSettledZoom] = useState(zoom)
   useEffect(() => {
     let timer = 0
     const schedule = () => {
       window.clearTimeout(timer)
-      const next = fitComparison && !mobileResolution ? comparisonRasterWidth(width, zoom) : pageWidth
+      const next = fitComparison && !mobileResolution && !desktopTranslated ? comparisonRasterWidth(width, zoom) : pageWidth
       timer = window.setTimeout(() => { setRenderWidth(next); setSettledZoom(zoom) }, mobileResolution ? 180 : 200)
     }
     schedule()
@@ -1165,7 +1246,7 @@ export const PdfPages = memo(function PdfPages({
       window.clearTimeout(timer)
       if (fitComparison) window.removeEventListener('resize', schedule)
     }
-  }, [fitComparison, pageWidth, width, zoom, mobileResolution])
+  }, [fitComparison, pageWidth, width, zoom, mobileResolution, desktopTranslated])
   const tabletZoomBudget = mobileResolution && settledZoom > 1.08 && window.innerWidth >= 760 && renderWidth >= 720
   const pageScale = renderWidth > 0 ? pageWidth / renderWidth : 1
   const displayedWidth = fitComparison ? undefined : `${pageWidth}px`
@@ -1584,8 +1665,15 @@ export const PdfPages = memo(function PdfPages({
       const fitWidth = Math.max(160, Math.min(width, clientWidth - 16))
       return zoom > 1 ? Math.max(320, Math.round(fitWidth * zoom)) : fitWidth
     }
-    const applyWidth = (displayWidth: number) => {
+    let measureTimer = 0
+    const applyWidth = (displayWidth: number, resized = false) => {
       if (mobileResolution) setAvailable(Math.max(160, availableWidth - 16))
+      if (desktopTranslated) {
+        window.clearTimeout(measureTimer)
+        const next = Math.max(160, availableWidth - 16)
+        if (resized) measureTimer = window.setTimeout(() => setAvailable(next), 80)
+        else setAvailable(next)
+      }
       list.style.width = `${displayWidth}px`
       displayScaleRef.current = displayWidth / renderWidth
       list.querySelectorAll<HTMLDivElement>('.pdf-page-canvas').forEach(setComparisonCanvas)
@@ -1611,7 +1699,7 @@ export const PdfPages = memo(function PdfPages({
       const rect = anchor?.getBoundingClientRect()
       const delta = rect ? top - rect.top : 0
       const offset = rect && rect.height > 0 ? Math.max(0, delta) / rect.height : 0
-      applyWidth(displayWidth)
+      applyWidth(displayWidth, true)
       if (anchor && el.scrollTop !== 0) {
         const next = anchor.getBoundingClientRect()
         el.scrollTop += (next.top + next.height * offset + Math.min(0, delta) - top) / uiZoom()
@@ -1621,16 +1709,17 @@ export const PdfPages = memo(function PdfPages({
     observer.observe(el)
     return () => {
       observer.disconnect()
+      window.clearTimeout(measureTimer)
       list.style.removeProperty('width')
     }
-  }, [fitComparison, width, zoom, renderWidth, useTextLayer, pdfReady, setComparisonCanvas, mobileResolution])
+  }, [fitComparison, width, zoom, renderWidth, useTextLayer, pdfReady, setComparisonCanvas, mobileResolution, desktopTranslated])
 
   // 只渲染视口附近的页：整本几百页也不会一次性建 DOM。
   // 双栏对照下滚动中冻结可见页更新：否则左右两栏的观察器在滚动时不断切换页，
   // pdf.js 会同时栅格化新页（CJK 译文一页 20–50ms），产生长任务导致掉帧；
   // 停滚后再一次性补齐（与 pdf.js 官方 viewer 的滚动渲染队列同一思路）。
   useEffect(() => {
-    if (!useTextLayer && !mobileResolution) return
+    if (desktopTranslated || (!useTextLayer && !mobileResolution)) return
     const root = scrollRef.current
     if (!root) return
     const targets = root.querySelectorAll<HTMLElement>('[data-page]')
@@ -1714,7 +1803,62 @@ export const PdfPages = memo(function PdfPages({
       if (fitComparison) root.removeEventListener('scroll', onScroll)
       if (scrollTimer) window.clearTimeout(scrollTimer)
     }
-  }, [useTextLayer, total, pdfReady, pdfSide, fitComparison, prefetchAround, mobileResolution])
+  }, [useTextLayer, total, pdfReady, pdfSide, fitComparison, prefetchAround, mobileResolution, desktopTranslated])
+
+  // Desktop translated preview prioritizes pages actually intersecting the
+  // pane. After scroll settles, pre-render one adjacent page in the direction
+  // of travel. Do not queue a page raster network request or retain a document
+  // worth of high-DPI canvases. Mobile/desktop source policy is unchanged.
+  useEffect(() => {
+    if (!desktopTranslated || !active) return
+    const root = scrollRef.current
+    if (!root) return
+    const targets = root.querySelectorAll<HTMLElement>('[data-page]')
+    if (!targets.length) return
+    let timer = 0
+    let lastTop = root.scrollTop
+    let direction = 1
+    const inView = new Set<number>()
+    const equal = (a: Set<number>, b: Set<number>) =>
+      a.size === b.size && [...a].every(n => b.has(n))
+    const publish = (near: boolean) => {
+      if (!inView.size) return
+      const next = new Set(inView)
+      if (near && (!desktopVector || openingReadyRef.current || !inView.has(openingPage.current))) {
+        const n = direction > 0 ? Math.max(...next) + 1 : Math.min(...next) - 1
+        if (n >= 1 && n <= total) next.add(n)
+      }
+      setVisible(prev => equal(prev, next) ? prev : next)
+      setRasterPages(prev => equal(prev, next) ? prev : next)
+    }
+    const settle = () => {
+      window.clearTimeout(timer)
+      timer = window.setTimeout(() => publish(true), 180)
+    }
+    const onScroll = () => {
+      if (Math.abs(root.scrollTop - lastTop) > 1) {
+        direction = root.scrollTop > lastTop ? 1 : -1
+        lastTop = root.scrollTop
+      }
+      settle()
+    }
+    const observer = new IntersectionObserver(entries => {
+      for (const entry of entries) {
+        const n = Number((entry.target as HTMLElement).dataset.page)
+        if (entry.isIntersecting) inView.add(n)
+        else inView.delete(n)
+      }
+      publish(false)
+      settle()
+    }, {root, rootMargin: '0px', threshold: 0})
+    root.addEventListener('scroll', onScroll, {passive: true})
+    targets.forEach(node => observer.observe(node))
+    return () => {
+      observer.disconnect()
+      root.removeEventListener('scroll', onScroll)
+      window.clearTimeout(timer)
+    }
+  }, [desktopTranslated, active, total, pdfReady, useTextLayer, desktopVector, openingVectorReady])
 
   /**
    * 读取当前 window.getSelection()：选中文字 + 页码 + 每行归一化矩形。
@@ -2599,7 +2743,16 @@ export const PdfPages = memo(function PdfPages({
       {useTextLayer ? (
         <Document
           file={effectivePdfUrl ?? undefined}
-          loading={null}
+          options={desktopTranslated ? TRANSLATED_PDF_OPTIONS : undefined}
+          loading={desktopVector && openingPreview && !openingVectorReady ? (
+            <div className={pagesClass} style={{width: pageWidth}}>
+              <figure className="pdf-page" data-opening-preview={openingPage.current} style={{width: '100%'}}>
+                <div className="pdf-page-frame" style={{width:'100%', aspectRatio: (pageSizes?.[openingPage.current - 1]?.join(' / ') || '0.707')}}>
+                  <img className="pdf-page-raster" src={openingPreview} alt="" draggable={false} />
+                </div>
+              </figure>
+            </div>
+          ) : null}
           onLoadStart={() => setPdfReady(false)}
           onLoadSuccess={doc => { setPdfReady(true); onDocumentLoaded?.(doc) }}
           onLoadError={() => {
@@ -2646,24 +2799,30 @@ export const PdfPages = memo(function PdfPages({
                         // 译文页的视觉层用后端预渲染 PNG：CJK 页面由 pdf.js 光栅化
                         // 要 20–50ms/页，PyMuPDF 生成只要 6–20ms，解码也便宜。
                         // Page 只保留透明文本层（renderMode="none"），划词/批注不受影响。
-                        const rasterSrc = pdfSide === 'zh' ? pageUrls?.[page] : undefined
+                        const baseRaster = pdfSide === 'zh' ? pageUrls?.[page] : undefined
+                        const sharpRaster = desktopTranslated && baseRaster ?
+                          mobilePdfRasterUrl(baseRaster, renderWidth, aspect, window.devicePixelRatio || 1, uiZoom(), true) : baseRaster
+                        const rasterSrc = sharpRaster && rasterFailed.has(sharpRaster) ? baseRaster : sharpRaster
+                        const opening = desktopVector && page === openingPage.current && openingPreview && !openingVectorReady
                         const raster =
-                          rasterSrc && !rasterFailed.has(rasterSrc) && rasterPages.has(page)
+                          rasterSrc && !rasterFailed.has(rasterSrc) && rasterPages.has(page) &&
+                          (!desktopVector || vectorFailed.has(page))
                         // At fit the server PNG remains a quick preview. After the
                         // mobile pinch settles, render the real PDF at the pane's
                         // actual zoom and device density instead of scaling PNG.
                         const vectorZoom = mobileResolution && settledZoom > 1.08
-                        const rasterOnly = raster && !vectorZoom
+                        const firstText = desktopVector && page === openingPage.current && Boolean(openingPreviewSrc) && !openingTextReady
+                        const rasterOnly = (raster && !vectorZoom) || firstText
                         return (
                           <>
-                            {raster && rasterSrc && (
+                            {(opening || raster) && (opening ? openingPreview : rasterSrc) && (
                               <img
                                 className="pdf-page-raster"
-                                src={rasterSrc}
+                                src={opening ? openingPreview : rasterSrc}
                                 alt=""
                                 draggable={false}
                                 decoding="async"
-                                onError={() => markRasterFailed(rasterSrc)}
+                                onError={() => { if (opening) setOpeningPreview(''); else if (rasterSrc) markRasterFailed(rasterSrc) }}
                               />
                             )}
                             {visible.has(page) && (
@@ -2678,16 +2837,21 @@ export const PdfPages = memo(function PdfPages({
                                 }}
                               >
                                 <MemoPage
-                                  className={raster ? 'pdf-page-raster-host' : undefined}
+                                  className={raster || opening || firstText ? 'pdf-page-raster-host' : undefined}
                                   pageNumber={page}
                                   onLoadSuccess={learnPageSize}
                                   width={renderWidth}
-                                  devicePixelRatio={mobileResolution ? mobilePdfPixelRatio(renderWidth, aspect, window.devicePixelRatio || 1, uiZoom(), tabletZoomBudget) : pdfPixelRatio()}
+                                  devicePixelRatio={mobileResolution || desktopVector ?
+                                    mobilePdfPixelRatio(renderWidth, aspect, window.devicePixelRatio || 1, uiZoom(), desktopVector || tabletZoomBudget) : pdfPixelRatio()}
+                                  onRenderError={desktopVector ? getVectorErrorCallback(page) : undefined}
+                                  onLoadError={desktopVector ? getVectorErrorCallback(page) : undefined}
+                                  onRenderSuccess={desktopVector && page === openingPage.current ? onOpeningVectorRendered : undefined}
                                   renderMode={rasterOnly ? 'none' : 'canvas'}
                                   canvasBackground={rasterOnly ? 'transparent' : undefined}
                                   renderTextLayer
                                   renderAnnotationLayer={false}
-                                  onRenderTextLayerSuccess={getTextLayerCallback(page)}
+                                  onRenderTextLayerSuccess={desktopVector && page === openingPage.current ? onOpeningTextRendered : getTextLayerCallback(page)}
+                                  onRenderTextLayerError={desktopVector && page === openingPage.current ? onOpeningTextRendered : undefined}
                                   loading={PAGE_LOADING_NODE}
                                   error={PAGE_ERROR_NODE}
                                 />
@@ -2758,8 +2922,8 @@ export const PdfPages = memo(function PdfPages({
             const size = learnedSizes[page] ?? pageSizes?.[page - 1]
             const ratio = size && size[0] > 0 ? `${size[0]} / ${size[1]}` : '0.707'
             const aspect = size && size[0] > 0 ? size[0] / size[1] : 0.707
-            const baseImage = pageSrcFix[page] ?? pageUrls?.[page] ?? apiPageUrl(page)
-            const sharper = mobileResolution && visible.has(page)
+            const baseImage = pdfSide === 'zh' ? (pageUrls?.[page] || '') : (pageSrcFix[page] ?? pageUrls?.[page] ?? apiPageUrl(page))
+            const sharper = (mobileResolution || desktopTranslated) && visible.has(page) && baseImage
               ? mobilePdfRasterUrl(baseImage, renderWidth, aspect, window.devicePixelRatio || 1, uiZoom(), tabletZoomBudget) : baseImage
             const image = rasterFailed.has(sharper) ? baseImage : sharper
             return (
@@ -2780,13 +2944,13 @@ export const PdfPages = memo(function PdfPages({
                     onDoubleClick={onFrameDoubleClick}
                     onClick={onFrameClick}
                   >
-                    <img
+                    {image && !rasterFailed.has(image) && (!desktopTranslated || visible.has(page)) ? <img
                       src={image}
                       alt={`第 ${page} 页`}
                       loading={Math.abs(page - initialPage) <= 1 ? 'eager' : 'lazy'}
                       onError={() => {
-                        if (mobileResolution && image !== baseImage) { markRasterFailed(image); return }
-                        if (mobileResolution && pdfSide === 'zh') return // do not swap translated page for source
+                        if ((mobileResolution || desktopTranslated) && image !== baseImage) { markRasterFailed(image); return }
+                        if (pdfSide === 'zh') { markRasterFailed(image); return } // never disguise source as translation
                         setPageSrcFix((prev) =>
                           prev[page] ? prev : { ...prev, [page]: apiPageUrl(page) },
                         )
@@ -2797,7 +2961,7 @@ export const PdfPages = memo(function PdfPages({
                           scrollToPage(initialPage)
                         }
                       }}
-                    />
+                    /> : <span className="pdf-page-loading" />}
                     <PdfAnnotationLayer page={page} annotations={annotations} pdfSide={pdfSide} pageAspect={aspect} />
                     <PdfInkLayer
                       page={page}

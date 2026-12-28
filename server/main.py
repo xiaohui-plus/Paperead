@@ -232,7 +232,6 @@ def _has_user_data() -> bool:
 # 浏览器对 <img> 的 SVG 严格校验 MIME，会显示成破图占位。强制注册标准类型。
 mimetypes.add_type("image/svg+xml", ".svg")
 
-@asynccontextmanager
 def _strip_existing_engine_pdfs() -> None:
     """清理已翻译论文里历史遗留的 BabelDOC 调试描边框。
 
@@ -259,6 +258,7 @@ def _strip_existing_engine_pdfs() -> None:
         log.info("启动清理历史调试框：扫描 %s 个引擎产物", cleaned)
 
 
+@asynccontextmanager
 async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
     """进程启动钩子。
 
@@ -279,17 +279,7 @@ async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
         name="storage-cleanup",
         daemon=True,
     ).start()
-    _schedule_scholar_daily_prefetch()
-    # 笔记广场目录在软件启动时就开始构建：缓存过期/首次安装就拉起后台刷新，
-    # 用户点开广场时大概率已经就绪，不用再等一次文件树下载与索引预热。
-    if env("PAPEREAD_MOCK", "0") != "1":
-        try:
-            notes_catalog.ensure()
-        except Exception as exc:
-            log.warning("笔记目录预热失败：%s", exc)
-    # 进程重启后把卡在 running 的研究会话标回 idle，避免界面一直显示在运行。
-    # 原来挂在研究路由的 startup 事件上，同样依赖 Starlette 的事件 API，
-    # 这里一并收进 lifespan。
+    # Optional network/indexing work must not delay library readiness.
     try:
         for session in research_store.list_all_sessions():
             if session.get("status") == "running":
@@ -315,15 +305,15 @@ async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
     except Exception as exc:
         log.warning("恢复翻译任务失败：%s", exc)
     # 升级后历史译文 PDF 仍带旧版调试框（图片周围红线），启动时后台就地清掉。
-    threading.Thread(
-        target=_strip_existing_engine_pdfs,
-        name="engine-debug-strip",
-        daemon=True,
-    ).start()
     await _mobile_pdf_translation.start()
+    # The delay lets Uvicorn bind and the desktop WebView load the library
+    # before launching optional background work.
+    optional = asyncio.create_task(_deferred_startup())
     try:
         yield
     finally:
+        optional.cancel()
+        await asyncio.gather(optional, return_exceptions=True)
         await _mobile_pdf_translation.close()
         if _AGENT_LAUNCHER is not None:
             _AGENT_LAUNCHER.stop()
@@ -340,8 +330,30 @@ def _bootstrap_dependencies() -> None:
     deps_install.start_install()
 
 
-if is_frozen():
-    _bootstrap_dependencies()
+def _run_startup_worker(name: str, callback) -> None:
+    def run() -> None:
+        try:
+            callback()
+        except Exception:
+            log.exception("Optional startup worker %s failed", name)
+
+    threading.Thread(target=run, name=name, daemon=True).start()
+
+
+async def _deferred_startup() -> None:
+    """Let the library open before optional network and disk work begins."""
+    await asyncio.sleep(1.0)
+    if is_frozen():
+        _run_startup_worker("dependency-bootstrap", _bootstrap_dependencies)
+    _schedule_scholar_daily_prefetch()
+    if env("PAPEREAD_MOCK", "0") != "1":
+        _run_startup_worker("notes-catalog", notes_catalog.warm_and_refresh)
+    if env("PAPEREAD_NOTES_AUTOSYNC", "0" if MOCK else "1") != "0":
+        _run_startup_worker("notes-mirror-manifest", notes_mirror.auto_sync)
+    # Legacy PDF maintenance is independent of startup and current documents.
+    await asyncio.sleep(4.0)
+    if env("PAPEREAD_MOCK", "0") != "1":
+        _run_startup_worker("engine-debug-strip", _strip_existing_engine_pdfs)
 
 # 项目/文件/会话等具体路由必须先于下面的 /api/research/{path:path} 代理注册，
 # 否则会被通配代理拦截，误报“研究 agent 尚未启动”。
@@ -391,7 +403,7 @@ app.include_router(
 # 外部论文笔记：独立存储与独立检索库，不混进文献库和论文检索结果。
 note_store = NoteStore(DATA_DIR)
 _notes_readonly_roots = readonly_notes_roots(DATA_DIR)
-notes_catalog = NotesCatalog(DATA_DIR, readonly_roots=_notes_readonly_roots)
+notes_catalog = NotesCatalog(DATA_DIR, readonly_roots=_notes_readonly_roots, warm_on_load=False)
 notes_mirror = NotesMirror(DATA_DIR, readonly_roots=_notes_readonly_roots)
 app.include_router(
     build_notes_router(
@@ -6966,8 +6978,6 @@ def main() -> None:
         PORT,
         DATA_DIR,
     )
-    if env("PAPEREAD_NOTES_AUTOSYNC", "1") != "0":
-        notes_mirror.auto_sync()
     uvicorn.run(app, host=host, port=PORT, log_config=None, access_log=False)
 
 

@@ -46,9 +46,6 @@ from paperead.scholar.models import paper_from_dict
 from paperead.scholar.search import SOURCE_KEYS, SearchInput
 from server.research import explorer, ppt_templates, templates as template_store
 from server.research.citations import audit_review
-from server.research.deck import build_deck, parse_outline
-from server.research.docx_edit import DocxError, edit_docx, read_docx
-from server.research.docx_layout import apply_review_layout
 from server.research.files import resolve_in_root, safe_name, save_bytes_in
 from server.research.latex import (
     bib_stem,
@@ -602,6 +599,8 @@ def _export_pptx(
     research: ResearchStore, project: dict[str, Any], body: ExportIn
 ) -> dict[str, Any]:
     """把结构化 slides（或 markdown 提纲）渲染成 16:9 的 .pptx。"""
+    from server.research.deck import build_deck, parse_outline
+
     pid = str(project["id"])
     workspace = Path(research.workspace_root(pid))
     title = (body.title or "").strip()
@@ -1680,6 +1679,8 @@ def build_router(
         _check(x_internal_token)
         _session, project = _session_project(session_id)
         _project_id, item, file_path = _docx_target(project, path)
+        from server.research.docx_edit import DocxError, read_docx
+
         try:
             result = read_docx(file_path)
         except DocxError as error:
@@ -1699,6 +1700,8 @@ def build_router(
         _check(x_internal_token)
         _session, project = _session_project(session_id)
         project_id, item, file_path = _docx_target(project, body.path)
+        from server.research.docx_edit import DocxError, edit_docx
+
         try:
             result = edit_docx(
                 file_path,
@@ -1985,6 +1988,8 @@ def build_router(
             detail = proc.stderr.decode("utf-8", "replace")[:300]
             return {"format": "docx", "files": [], "error": f"pandoc 转换失败：{detail}"}
         try:
+            from server.research.docx_layout import apply_review_layout
+
             apply_review_layout(tmp)
         except Exception:  # noqa: BLE001 - 排版失败仍保留 pandoc 的原始结果
             pass

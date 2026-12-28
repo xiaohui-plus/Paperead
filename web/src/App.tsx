@@ -1,11 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import './reader-tabs.css'
 import { LibraryPage } from './components/LibraryPage'
-import { NotesPage } from './components/NotesPage'
-import { ReaderView } from './components/ReaderView'
-import { MarkdownReader } from './components/MarkdownReader'
 import { isLocalMarkdown } from './lib/localPdfState'
-import { ScholarPage } from './components/ScholarPage'
 import type { NavKey } from './components/Sidebar'
 import { MobileSetupScreen } from './components/MobileSetup'
 import type { ProjectOpenOptions } from './research/SidebarProjects'
@@ -15,6 +11,11 @@ import { prefetchDaily } from './lib/scholar'
 import { listPlugins, startPairingWait } from './lib/plugins'
 import { hasMobileServer, isMobileShell, isNativeMobileShell, loadOfflineMode } from './lib/mobile'
 
+const NotesPage = lazy(() => import('./components/NotesPage').then(m => ({ default: m.NotesPage })))
+const ReaderView = lazy(() => import('./components/ReaderView').then(m => ({ default: m.ReaderView })))
+const MarkdownReader = lazy(() => import('./components/MarkdownReader').then(m => ({ default: m.MarkdownReader })))
+const ScholarPage = lazy(() => import('./components/ScholarPage').then(m => ({ default: m.ScholarPage })))
+const pageLoading = <div className="research-project-loading" role="status">{'\u6b63\u5728\u52a0\u8f7d\u2026'}</div>
 const SpikePage = lazy(()=>import('./research/SpikePage').then(m=>({default:m.SpikePage})))
 const ResearchShell = lazy(()=>import('./research/ResearchShell').then(m=>({default:m.ResearchShell})))
 const ResearchHome = lazy(()=>import('./research/ResearchHome').then(m=>({default:m.ResearchHome})))
@@ -134,17 +135,21 @@ export default function App() {
 
   useEffect(() => {
     if (isMobileShell()) return
-    prefetchDaily().catch(() => undefined)
+    const timer = window.setTimeout(() => void prefetchDaily().catch(() => undefined), 1800)
+    return () => window.clearTimeout(timer)
   }, [])
 
   // 自动为浏览器扩展开一个配对窗口：扩展后台会轮询认领。
   // 用户装好扩展后不需要再点「连接」或输入配对码。
   useEffect(() => {
     if (isMobileShell() || sessionStorage.getItem('paperead:pair-wait')) return
-    sessionStorage.setItem('paperead:pair-wait', '1')
-    void listPlugins()
-      .then((plugins) => (plugins.length ? undefined : startPairingWait()))
-      .catch(() => undefined)
+    const timer = window.setTimeout(() => {
+      sessionStorage.setItem('paperead:pair-wait', '1')
+      void listPlugins()
+        .then((plugins) => (plugins.length ? undefined : startPairingWait()))
+        .catch(() => undefined)
+    }, 2000)
+    return () => window.clearTimeout(timer)
   }, [])
 
   // 站内页面（文献库/检索/研究/综述/项目）在窄屏取消 120% 缩放，阅读页保持原样。
@@ -339,20 +344,24 @@ export default function App() {
 
   if (route.view === 'notes') {
     return (
+      <Suspense fallback={pageLoading}>
       <NotesPage
         key={notesEpoch}
         onNav={onNav}
         onOpenPaper={(id) => navigatePaper(id)}
       />
+      </Suspense>
     )
   }
 
   if (route.view === 'search') {
     return (
+      <Suspense fallback={pageLoading}>
       <ScholarPage
         onOpenPaper={(id) => navigatePaper(id)}
         onNav={onNav}
       />
+      </Suspense>
     )
   }
 
@@ -367,7 +376,7 @@ export default function App() {
   // Mobile keeps only the visible document mounted, avoiding invisible PDF
   // workers and model requests on memory-constrained devices.
   if (isMobileShell()) {
-    return paperId ? (isLocalMarkdown(paperId) ? <MarkdownReader key={paperId} paperId={paperId} active onTitle={namePaper} onBack={() => navigatePaper(null)} /> : <ReaderView key={paperId} paperId={paperId} active onTitle={namePaper} onBack={() => navigatePaper(null)} />) : renderHome()
+    return paperId ? <Suspense fallback={pageLoading}>{isLocalMarkdown(paperId) ? <MarkdownReader key={paperId} paperId={paperId} active onTitle={namePaper} onBack={() => navigatePaper(null)} /> : <ReaderView key={paperId} paperId={paperId} active onTitle={namePaper} onBack={() => navigatePaper(null)} />}</Suspense> : renderHome()
   }
   if (!openPapers.length) return renderHome()
   return (
@@ -394,7 +403,9 @@ export default function App() {
         {!paperId && <div className="paper-session-homeview">{renderHome()}</div>}
         {openPapers.map(tab => (
           <section className="paper-session-reader" data-active={paperId === tab.id} aria-hidden={paperId !== tab.id} inert={paperId !== tab.id} key={tab.id}>
+            <Suspense fallback={pageLoading}>
             {isLocalMarkdown(tab.id) ? <MarkdownReader paperId={tab.id} active={paperId === tab.id} onTitle={namePaper} onBack={() => navigatePaper(null)} /> : <ReaderView paperId={tab.id} active={paperId === tab.id} onTitle={namePaper} onBack={() => navigatePaper(null)} />}
+            </Suspense>
           </section>
         ))}
       </div>

@@ -17,8 +17,6 @@ import json
 from pathlib import Path
 from typing import Any
 
-from pptx import Presentation
-
 from server.research.files import safe_name
 
 DIR_NAME = "review-templates"
@@ -176,6 +174,8 @@ def resolve(root: Path, choice: str = "") -> tuple[bytes | None, str]:
 
 
 def _validate_pptx(data: bytes) -> None:
+    from pptx import Presentation
+
     try:
         deck = Presentation(io.BytesIO(data))
     except Exception as error:  # noqa: BLE001 - 坏文件要给出明确原因

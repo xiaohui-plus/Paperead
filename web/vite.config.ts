@@ -1,8 +1,9 @@
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
+import { pdfjsSupportAssets } from './vite.pdfjs-support'
 
 export default defineConfig({
-  plugins: [react()],
+  plugins: [react(), pdfjsSupportAssets()],
   server: {
     port: 5173,
     host: true,

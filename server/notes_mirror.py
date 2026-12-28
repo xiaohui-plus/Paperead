@@ -45,6 +45,7 @@ class NotesMirror:
         self._readonly_docs = tuple(Path(root) / "notes-mirror" / "docs" for root in readonly_roots)
         self.state_path = self.root / "state.json"
         self._lock = threading.Lock()
+        self._sync_prepare_lock = threading.Lock()
         self._cache: dict[str, Any] | None = None
         self._state = self._load_state()
         self._sync_state: dict[str, Any] = {
@@ -126,6 +127,18 @@ class NotesMirror:
 
     def auto_sync(
         self, manifest_url: str = MIRROR_MANIFEST_URL, force: bool = False
+    ) -> dict[str, Any]:
+        # Startup and a manual refresh may arrive concurrently. Only one
+        # worker may fetch and reconcile the mirror manifest at a time.
+        if not self._sync_prepare_lock.acquire(blocking=False):
+            return self.sync_status()
+        try:
+            return self._prepare_sync(manifest_url, force)
+        finally:
+            self._sync_prepare_lock.release()
+
+    def _prepare_sync(
+        self, manifest_url: str, force: bool
     ) -> dict[str, Any]:
         """拉固定清单，只更新缺失或哈希变化的会议。"""
         if self._sync_thread is not None and self._sync_thread.is_alive():

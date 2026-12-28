@@ -676,6 +676,13 @@ export function ReaderView({ paperId, onBack, active = true, onTitle }: Props) {
     if (translatedPdfReady) setHasTranslatedPdf(true)
   }, [translatedPdfReady])
 
+  // Only an active desktop reader with a confirmed existing translated
+  // artifact warms the PDF renderer. Home/library startup remains lazy.
+  useEffect(() => {
+    if (!active || isMobileShell() || hasTranslatedPdf !== true) return
+    void import('./PdfPages').catch(() => {})
+  }, [active, hasTranslatedPdf])
+
   /** A definitive 404 is different from a temporarily unreachable server.
    * Never launch another paid translation just because HEAD timed out. */
   const checkTranslatedPdf = useCallback(async (lang: string): Promise<'ready' | 'missing' | 'unavailable'> => {

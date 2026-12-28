@@ -1,5 +1,5 @@
 import { SYNC_V2_CHANGED, SYNC_V2_STATUS, syncV2Status, syncV2Managed, syncV2Catalog, syncV2Enabled, isSyncV2Placeholder, syncV2Hidden, moveSyncV2Placeholder, downloadSyncV2, trashSyncV2Doc, noteSyncV2Deletion } from '../lib/syncV2'
-import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent as ReactDragEvent } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type DragEvent as ReactDragEvent } from 'react'
 import {
   DEMO_PAPER,
   createFolder,
@@ -22,8 +22,6 @@ import { folderTitleHint, suggestFolderName, uniqueFolderName } from '../lib/fol
 import { MobileLibraryGrid } from './MobileLibraryGrid'
 import { Sidebar } from './Sidebar'
 import type { NavKey } from './Sidebar'
-import { SettingsDialog } from './SettingsDialog'
-import { FileSyncDialog } from './FileSyncDialog'
 
 /** 上传/重新解析时把当前识图模型一并交给服务端，顺便让解析阶段直接产出 LaTeX。 */
 function visionPayload() {
@@ -58,6 +56,9 @@ import { importStoryFile } from '../lib/storyImport'
 import { importSyncPackage } from '../lib/deviceSync'
 import { SCHOLAREAD_SYNCED } from '../lib/scholareadSync'
 
+// Keep the initial library bundle independent of settings and device dialogs.
+const SettingsDialog = lazy(() => import('./SettingsDialog').then(m => ({ default: m.SettingsDialog })))
+const FileSyncDialog = lazy(() => import('./FileSyncDialog').then(m => ({ default: m.FileSyncDialog })))
 type Filter = 'all' | 'ready' | 'reading' | 'unread' | 'finished' | 'untranslated' | 'failed'
 type Sort = 'recent' | 'read' | 'title' | 'pages' | 'manual'
 
@@ -1515,7 +1516,7 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
         {!mobile && visible.length > 0 && <p className="library-end">- 没有更多文章了 -</p>}
       </main>
 
-      <FileSyncDialog open={deviceSyncOpen} initialTarget="phone" onClose={()=>setDeviceSyncOpen(false)} onSynced={()=>void refresh()}/>
+      {deviceSyncOpen && <Suspense fallback={null}><FileSyncDialog open={deviceSyncOpen} initialTarget="phone" onClose={()=>setDeviceSyncOpen(false)} onSynced={()=>void refresh()}/></Suspense>}
       {dragOver && (
         <div className="drop-overlay">
           <div className="drop-overlay-card">
@@ -1533,6 +1534,7 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
       )}
 
 
+      {settingsOpen && <Suspense fallback={null}>
       <SettingsDialog
         open={settingsOpen}
         onClose={() => {
@@ -1543,7 +1545,9 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
         onSaved={() => notify('模型配置已更新')}
         onLibraryChanged={() => void refresh()}
       />
+      </Suspense>}
 
+      {zoteroSyncOpen && <Suspense fallback={null}>
       <FileSyncDialog
         open={zoteroSyncOpen}
         initialTarget="zotero"
@@ -1552,6 +1556,7 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
           void refresh()
         }}
       />
+      </Suspense>}
 
     </div>
   )
