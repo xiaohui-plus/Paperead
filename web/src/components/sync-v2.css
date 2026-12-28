@@ -89,3 +89,88 @@
  .sync-v2-code-field input{font-size:16px}
 }
 @media(prefers-reduced-motion:reduce){.sync-v2-primary,.sync-v2-secondary{transition:none}}
+
+/* Pairing is an action sheet, not a vertically stacked set of instructions.
+   Switching methods preserves the shell; device status and its timestamp
+   share one line, and the desktop QR is beside the next action. */
+.sync-v2-panel{gap:9px}
+.sync-v2-view{display:flex;flex-direction:column;gap:10px;min-width:0;animation:sync-v2-appear .19s cubic-bezier(.2,.75,.25,1) both}
+@keyframes sync-v2-appear{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:translateY(0)}}
+.sync-v2-pair-hero{padding:3px 2px 5px}
+.sync-v2-device-art{margin:0 auto 10px;gap:8px}
+.sync-v2-device-art span{height:48px;width:51px;border-radius:15px}
+.sync-v2-device-art span svg{width:25px;height:25px}
+.sync-v2-pair-hero h3{font-size:18px}
+.sync-v2-pair-hero p{max-width:310px;margin:4px auto 0}
+.sync-v2-methods{position:relative;isolation:isolate;display:grid;grid-template-columns:1fr 1fr;gap:3px;padding:3px;border-radius:13px;background:#e6edf6}
+.sync-v2-methods::before{content:'';position:absolute;inset:3px 50% 3px 3px;border-radius:10px;background:linear-gradient(145deg,#fff,#f6faff);box-shadow:0 2px 6px #3c63851a,inset 0 1px 0 #fff;z-index:-1;transition:transform .23s cubic-bezier(.2,.8,.25,1)}
+.sync-v2-methods[data-method=code]::before{transform:translateX(100%)}
+.sync-v2-methods button{display:flex;justify-content:center;align-items:center;gap:5px;min-height:37px;border:0;background:none;color:#6a7f95;font-size:13px;padding:4px 3px;white-space:nowrap}
+.sync-v2-methods button[aria-pressed=true]{color:#245f97;font-weight:600}
+.sync-v2-method-body{display:flex;flex-direction:column;gap:6px;min-width:0;animation:sync-v2-appear .17s ease-out both}
+.sync-v2-code-form.sync-v2-method-body{padding:0;border:0;background:none;gap:8px}
+.sync-v2-code-field{padding:0 12px;border-radius:12px;min-height:42px}
+.sync-v2-code-field input{padding:8px 0;min-height:42px}
+.sync-v2-icon-action{display:flex;align-items:center;justify-content:center;gap:5px;min-height:32px}
+.sync-v2-primary{min-height:44px;border-radius:14px}
+.sync-v2-secondary{min-height:42px;border-radius:14px}
+.sync-v2-state{gap:10px;padding:11px 10px;border-radius:15px;border-color:#dfe8f2;background:linear-gradient(145deg,#ffffffb8,#e8effa9c)}
+.sync-v2-state-icon{height:38px;width:38px;border-radius:12px}
+.sync-v2-state-icon svg{width:20px;height:20px}
+.sync-v2-state-copy{min-width:0;flex:1}
+.sync-v2-state h3{font-size:15px;line-height:1.25}.sync-v2-state p{font-size:11px;margin-top:3px}
+.sync-v2-state-time{flex:none;display:flex;flex-direction:column;align-items:flex-end;gap:3px;white-space:nowrap;font-variant-numeric:tabular-nums}
+.sync-v2-state-time small{font-size:10px;color:#8392a3}.sync-v2-state-time b{font-size:12px;font-weight:600;color:#4a627c}
+.sync-v2-device-list{border-radius:14px}
+.sync-v2-device-row{min-height:44px;padding:7px 10px;gap:8px}
+.sync-v2-device-row b{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sync-v2-device-icon{width:29px;height:29px;border-radius:9px}
+.sync-v2-device-icon svg{width:16px;height:16px}
+.sync-v2-device-tag{display:inline-flex;align-items:center;gap:4px;color:#74869b;font-size:11px}
+.sync-v2-device-tag[data-online=true]{color:#277a53}
+.sync-v2-device-tag[data-online=true]::before{content:'';display:inline-block;width:6px;height:6px;border-radius:50%;background:#31a574}
+.sync-v2-device-row .sync-v2-text-action{min-height:28px;padding:2px 1px 2px 7px;flex:none;font-size:11px}
+.sync-v2-actions{gap:7px}
+.sync-v2-panel[data-side=mobile] .sync-v2-actions>button:first-child{flex:1.25}
+.sync-v2-invite-layout{display:grid;grid-template-columns:minmax(0,220px) minmax(0,1fr);gap:18px;align-items:center;min-width:0}
+.sync-v2-invite-layout .sync-v2-qr{margin:0;width:100%;position:relative;overflow:hidden;min-width:0;box-shadow:0 4px 17px #294c7f0b}
+.sync-v2-invite-content{display:flex;flex-direction:column;gap:9px;min-width:0}
+.sync-v2-invite-content h3{margin:0;font-size:19px;letter-spacing:-.02em}
+.sync-v2-invite-content p{margin:0;font-size:12px;line-height:1.6;color:#6e7c8c}
+.sync-v2-invite-content .sync-v2-qr-meta{justify-content:flex-start;gap:4px;font-size:11px;white-space:nowrap;font-variant-numeric:tabular-nums}
+.sync-v2-invite-content .sync-v2-qr-meta button{margin-left:auto}
+.sync-v2-invite-note{font-size:11px;color:#8698ac;text-align:center}
+.sync-v2-qr-loading{position:absolute;inset:0;display:grid;place-items:center;background:#ffffffce;backdrop-filter:blur(3px);color:#397ab8}
+.sync-v2-spinner{animation:sync-v2-spin .82s linear infinite}
+@keyframes sync-v2-spin{to{transform:rotate(360deg)}}
+.sync-v2-privacy{padding:2px 0 0;font-size:11px}
+.sync-modal--phone .sync-modal-head{padding:12px 16px 10px}
+.sync-modal--phone .sync-modal-body{padding:0 16px 13px}
+.sync-modal--phone .sync-advanced>summary{padding:5px 2px}
+.sync-v2-library-indicator{border-radius:8px;transition:background .16s ease,color .16s ease}
+.sync-v2-library-indicator:hover{background:#ffffff80;color:#295b94}
+@media(min-width:641px){
+ .modal.sync-modal.sync-modal--phone:has(.sync-v2-panel[data-side=desktop][data-view=invite]){width:min(560px,100%);transition:width .2s cubic-bezier(.2,.75,.25,1)}
+}
+@media(max-width:640px){
+ .modal-mask:has(.sync-modal--phone){padding-bottom:max(8px,env(safe-area-inset-bottom))}
+ .sync-modal--phone .sync-modal-body{padding-bottom:13px}
+ .sync-v2-primary,.sync-v2-secondary{min-height:44px}
+ .sync-v2-methods button{min-height:40px}
+ .sync-v2-code-field input{font-size:16px}
+ .sync-v2-invite-layout{grid-template-columns:1fr;gap:10px;text-align:center;justify-items:center}
+ .sync-v2-invite-layout .sync-v2-qr{width:min(195px,100%)}
+ .sync-v2-invite-content{width:100%;gap:6px}
+ .sync-v2-invite-content .sync-v2-qr-meta{justify-content:center}
+ .sync-v2-invite-content .sync-v2-qr-meta button{margin-left:0}
+}
+@media(max-width:360px){
+ .sync-v2-state{gap:7px;padding:9px 8px}
+ .sync-v2-state-icon{width:32px;height:32px}
+ .sync-v2-state h3{font-size:14px}
+ .sync-v2-state-time b{font-size:11px}
+}
+@media(prefers-reduced-motion:reduce){
+ .sync-v2-view,.sync-v2-method-body,.sync-v2-spinner{animation:none}
+ .sync-v2-methods::before,.sync-v2-library-indicator,.modal.sync-modal.sync-modal--phone{transition:none}
+}
