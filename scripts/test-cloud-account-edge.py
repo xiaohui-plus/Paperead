@@ -96,7 +96,9 @@ window.__TAURI_INTERNALS__={invoke:async(cmd,args)=>{
         def fill(sel,value):
             js("(()=>{const e=document.querySelector("+json.dumps(sel)+");Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(e,"+json.dumps(value)+");e.dispatchEvent(new Event('input',{bubbles:true}));e.dispatchEvent(new Event('change',{bubbles:true}));return true})()")
         def expect(expr):return wait(lambda:js(expr))
-        def screenshot(name):(run/(edition+'-'+name+'.png')).write_bytes(base64.b64decode(cdp('Page.captureScreenshot',{'format':'png'})['data']))
+        def screenshot(name):
+            time.sleep(.35) # Wait for the real settings slide transition before inspection.
+            (run/(edition+'-'+name+'.png')).write_bytes(base64.b64decode(cdp('Page.captureScreenshot',{'format':'png'})['data']))
         def settings():
             if not js("!!document.querySelector('.settings-page')"):click('[data-tour=settings-entry]')
             expect("!!document.querySelector('[data-category=sync],[data-settings-tab=sync],.file-sync-target-grid')")
@@ -104,7 +106,7 @@ window.__TAURI_INTERNALS__={invoke:async(cmd,args)=>{
             if not js("!!document.querySelector('.file-sync-target-grid')") and js("!!document.querySelector('.settings-subnav button:first-child')"):click('.settings-subnav button:first-child')
             expect("!!document.querySelector('.file-sync-target-grid')")
         def geometry():
-            return js("(()=>{const e=document.querySelector('.cloud-account-modal');if(!e)return null;const r=e.getBoundingClientRect();return {width:r.width,height:r.height,layoutWidth:e.offsetWidth,layoutHeight:e.offsetHeight,viewportWidth:innerWidth,viewportHeight:innerHeight,scroll:e.scrollHeight,client:e.clientHeight}})()")
+            return js("(()=>{const e=document.querySelector('.cloud-account-modal');if(!e)return null;const r=e.getBoundingClientRect();return {left:r.left,right:r.right,top:r.top,bottom:r.bottom,width:r.width,height:r.height,layoutWidth:e.offsetWidth,layoutHeight:e.offsetHeight,viewportWidth:innerWidth,viewportHeight:innerHeight,scroll:e.scrollHeight,client:e.clientHeight}})()")
         expect("!!document.querySelector('[data-tour=settings-entry]')");settings()
         screenshot('settings')
         assert js("!!document.querySelector('[data-sync-target=scholaread]')")== (not mobile)
@@ -113,7 +115,9 @@ window.__TAURI_INTERNALS__={invoke:async(cmd,args)=>{
             expect("document.body.innerText.includes('在 Zotero 官网登录')")
             js("[...document.querySelectorAll('.cloud-account-modal button')].find(e=>e.textContent.includes('已有 API Key')).click()")
         expect("!!document.querySelector('[aria-label=\"Zotero API Key\"]')")
-        g=geometry();assert g['layoutWidth']<=461 and g['width']<=g['viewportWidth'] and g['height']<g['viewportHeight']*.85+1,g
+        time.sleep(.35)
+        g=geometry();assert g['left']>=0 and g['right']<=g['viewportWidth']+1 and g['top']>=0 and g['bottom']<=g['viewportHeight']+1,g
+        assert g['layoutWidth']<=461 and g['width']<=g['viewportWidth'] and g['height']<g['viewportHeight']*.85+1,g
         assert g['layoutHeight']<510,g
         screenshot('zotero')
         click('.cloud-account-modal .cloud-account-official');expect("window.__openedOfficial.includes('https://www.zotero.org/settings/keys/new')")
@@ -129,7 +133,9 @@ window.__TAURI_INTERNALS__={invoke:async(cmd,args)=>{
             settings()
         else:click('.cloud-account-modal .sync-modal-head .icon-btn')
         click('[data-sync-target=nutstore] button');expect("!!document.querySelector('.nutstore-form')")
-        g=geometry();assert g['layoutWidth']<=461 and g['width']<=g['viewportWidth'] and g['height']<g['viewportHeight']*.85+1,g
+        time.sleep(.35)
+        g=geometry();assert g['left']>=0 and g['right']<=g['viewportWidth']+1 and g['top']>=0 and g['bottom']<=g['viewportHeight']+1,g
+        assert g['layoutWidth']<=461 and g['width']<=g['viewportWidth'] and g['height']<g['viewportHeight']*.85+1,g
         assert g['layoutHeight']<570,g
         screenshot('nutstore')
         click('.cloud-account-modal .cloud-account-official');expect("window.__openedOfficial.includes('https://www.jianguoyun.com/d/login')")
