@@ -5,7 +5,7 @@ import { isLocalMarkdown } from './lib/localPdfState'
 import type { NavKey } from './components/Sidebar'
 import { MobileSetupScreen } from './components/MobileSetup'
 import type { ProjectOpenOptions } from './research/SidebarProjects'
-import { researchApi, type ProjectKind } from './lib/researchApi'
+import { researchApi, type ProjectKind, type SendMeta } from './lib/researchApi'
 import { readProjectCache } from './research/researchCache'
 import { prefetchDaily } from './lib/scholar'
 import { listPlugins, startPairingWait } from './lib/plugins'
@@ -121,6 +121,7 @@ export default function App() {
   const [notesEpoch, setNotesEpoch] = useState(0)
   // 首页发出的首条消息：不进 URL（刷新不应重发），只随本次导航传给会话页。
   const [initialText, setInitialText] = useState<string | null>(null)
+  const [initialMeta, setInitialMeta] = useState<SendMeta | undefined>()
 
   useEffect(() => {
     const onPop = () => {
@@ -129,7 +130,7 @@ export default function App() {
       if (id) setOpenPapers(tabs => isMobileShell() ? rememberPaper([], id) : rememberPaper(tabs, id))
       setSpike(currentSpike())
       setRoute(readRoute())
-      setInitialText(null)
+      setInitialText(null); setInitialMeta(undefined)
     }
     window.addEventListener('popstate', onPop)
     return () => window.removeEventListener('popstate', onPop)
@@ -179,7 +180,7 @@ export default function App() {
     window.history.pushState({}, '', url)
     setPaperId(id)
     setRoute(readRoute())
-    setInitialText(null)
+    setInitialText(null); setInitialMeta(undefined)
     if (id) window.scrollTo(0, 0)
   }
 
@@ -223,7 +224,7 @@ export default function App() {
     window.history.pushState({}, '', url)
     setPaperId(null)
     setRoute(readRoute())
-    setInitialText(null)
+    setInitialText(null); setInitialMeta(undefined)
   }
 
   const openProject = (
@@ -255,6 +256,7 @@ export default function App() {
     setPaperId(null)
     setRoute(readRoute())
     setInitialText(options?.initialText ?? null)
+    setInitialMeta(options?.initialMeta)
   }
 
   const selectSession = (sessionId: string | null) => {
@@ -265,7 +267,7 @@ export default function App() {
     if (url.href === window.location.href) return
     window.history.pushState({}, '', url)
     setRoute(readRoute())
-    setInitialText(null)
+    setInitialText(null); setInitialMeta(undefined)
   }
 
   const consumeRename = () => {
@@ -318,7 +320,8 @@ export default function App() {
                 sessionId={route.sessionId}
                 initialRename={route.rename}
                 initialText={initialText}
-                onInitialTextConsumed={() => setInitialText(null)}
+                initialMeta={initialMeta}
+                onInitialTextConsumed={() => { setInitialText(null); setInitialMeta(undefined) }}
                 onInitialRenameConsumed={consumeRename}
                 onBack={() => goView('research')}
                 onSelectSession={selectSession}

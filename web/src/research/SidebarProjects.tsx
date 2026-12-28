@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
-import { researchApi, type ProjectKind, type ProjectSummary, type SessionSummary } from '../lib/researchApi'
+import { researchApi, type ProjectKind, type ProjectSummary, type SessionSummary, type SendMeta } from '../lib/researchApi'
 import { IconChevron, IconFolder, IconPlus, IconSearch } from '../components/icons'
 import './research-workspace-shell.css'
 
@@ -7,6 +7,7 @@ export interface ProjectOpenOptions {
   rename?: boolean
   sessionId?: string | null
   initialText?: string
+  initialMeta?: SendMeta
   kind?: ProjectKind
 }
 

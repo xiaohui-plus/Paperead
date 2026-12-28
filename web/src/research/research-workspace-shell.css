@@ -1,7 +1,7 @@
 /* One continuing research workspace. The project hierarchy is part of the
    app sidebar, not a second left rail or a separate fullscreen page. */
 .library.research-shell.workspace-glass {
-  --library-side-w: clamp(220px, 18vw, 278px);
+  --library-side-w: clamp(205px, 16vw, 250px);
 }
 html[data-sidebar='collapsed'] .library.research-shell.workspace-glass { --library-side-w: 64px; }
 /* Flat, reference-style project list. Normal state shows only names and
@@ -42,7 +42,7 @@ html[data-sidebar='collapsed'] .library.research-shell.workspace-glass { --libra
   display: flex;
   flex-direction: column;
   align-items: stretch;
-  gap: 8px;
+  gap: 5px;
   min-width: 0;
   min-height: 0;
   overflow-y: auto;
@@ -55,10 +55,10 @@ html[data-sidebar='collapsed'] .library.research-shell.workspace-glass { --libra
   position: relative;
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 3px;
   min-width: 0;
   border-radius: 7px;
-  padding: 0 5px;
+  padding: 0 4px;
   transition: background-color .13s ease;
 }
 .research-project-row:hover, .research-session-row:hover { background: rgb(128 138 151 / .07); }
@@ -82,7 +82,7 @@ html[data-sidebar='collapsed'] .library.research-shell.workspace-glass { --libra
 }
 .research-project-expand { width: 22px; cursor: pointer; }
 .research-folder-glyph, .research-folder-chevron { display: grid; place-items: center; grid-area: 1 / 1; }
-.research-folder-glyph svg { width: 17px; height: 17px; }
+.research-folder-glyph svg { width: 15px; height: 15px; }
 .research-folder-chevron { display: none; }
 .research-folder-chevron svg { width: 12px; height: 12px; }
 .research-project-expand[aria-expanded=true] .research-folder-chevron svg { transform: rotate(90deg); }
@@ -103,14 +103,14 @@ html[data-sidebar='collapsed'] .library.research-shell.workspace-glass { --libra
   align-items: center;
   gap: 5px;
   min-width: 0;
-  min-height: 34px;
-  padding: 4px 3px;
+  min-height: 29px;
+  padding: 3px 3px;
   border: 0;
   background: transparent;
   border-radius: 7px;
   color: var(--dsw-alias-label-secondary, #43474d);
   text-align: left;
-  font-size: 14px;
+  font-size: 12.5px;
   font-weight: 400;
   letter-spacing: 0;
 }
@@ -133,8 +133,8 @@ html[data-sidebar='collapsed'] .library.research-shell.workspace-glass { --libra
   border: 0;
   min-width: 0;
 }
-.research-session-row { padding: 0 5px; }
-.research-session-link { min-height: 32px; padding: 3px 3px 3px 29px; font-size: 14px; font-weight: 400; }
+.research-session-row { padding: 0 4px; }
+.research-session-link { min-height: 27px; padding: 3px 3px 3px 28px; font-size: 12.5px; font-weight: 400; }
 /* Hovering and keyboard navigation expose controls without reflowing the row. */
 @media (hover:hover) and (pointer:fine) {
   .research-project-tree .research-heading-action, .research-section-toggle svg,
@@ -223,8 +223,8 @@ html[data-sidebar='collapsed'] .library.research-shell.workspace-glass { --libra
   .research-shell.workspace-glass .research-project-tree .folders-head { padding:0 4px; flex:none; }
   .research-shell.workspace-glass .research-project-tree .folders-head span { display:inline; }
   .research-shell.workspace-glass .research-project-tree .project-list { flex:1 1 auto; flex-direction:column; overflow-y:auto; overflow-x:hidden; padding:0; gap:1px; }
-  .research-project-link { min-height:32px; }
-  .research-session-link { min-height:30px; }
+  .research-project-link { min-height:28px; }
+  .research-session-link { min-height:26px; }
 }
 @media(prefers-reduced-motion:reduce) {
   .research-project-expand svg,.research-project-row,.research-session-row { transition:none; }

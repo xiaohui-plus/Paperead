@@ -7,6 +7,7 @@ import {
   type ProjectKind,
   type ProjectSummary,
   type SessionSummary,
+  type SendMeta,
 } from '../lib/researchApi'
 import { tourBus } from '../tour/tourBus'
 import { SidebarProjects, type ProjectOpenOptions } from './SidebarProjects'
@@ -40,6 +41,7 @@ export type StartHandler = (
   projectId: string | null,
   /** 本次选择的工作文件夹；空字符串表示沿用项目自己的文件夹。 */
   rootPath?: string,
+  meta?: SendMeta,
 ) => Promise<void>
 
 /** 首页「选择项目 → 创建项目」用的快速创建入口，不跳转页面。 */
@@ -205,7 +207,7 @@ export function ResearchShell({
     return { ok: true }
   }
 
-  const start: StartHandler = async (text, title, projectId, rootPath = '') => {
+  const start: StartHandler = async (text, title, projectId, rootPath = '', meta) => {
     if (starting) return
     setStarting(true)
     try {
@@ -229,7 +231,7 @@ export function ResearchShell({
       )
       // 首条消息随导航一起带进会话页：只建会话不发消息，用户输入会被丢掉。
       treeChanged()
-      onOpenProject(target, { sessionId: session.id, initialText: text, kind: projects.find(item => item.id === target)?.kind ?? 'research' })
+      onOpenProject(target, { sessionId: session.id, initialText: text, initialMeta: meta, kind: projects.find(item => item.id === target)?.kind ?? 'research' })
     } catch (startError) {
       setError(errorText(startError))
     } finally {

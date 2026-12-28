@@ -1,6 +1,6 @@
 /** 研究项目 / 文件树 / 会话索引 API 客户端。 */
 
-import type { AgentEvent } from './researchTypes'
+import type { AgentEvent, PermissionPreset } from './researchTypes'
 
 export type { PermissionPreset } from './researchTypes'
 
@@ -245,6 +245,7 @@ export type WorkspaceScope = 'workspace' | 'readonly'
 export interface SendMeta {
   mode: ResearchMode
   scope: WorkspaceScope
+  permission?: PermissionPreset
   sideChat?: boolean
   contextSessionId?: string
 }

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { ModelPicker } from '../components/ModelPicker'
 import {
   IconArrowUp,
@@ -6,6 +6,7 @@ import {
   IconChevronDown,
   IconClose,
   IconFolder,
+  IconNetwork,
   IconPlus,
   IconShield,
   IconSlash,
@@ -103,7 +104,7 @@ function savePrefs(mode: ResearchMode, permission: PermissionPreset) {
 
 const PERMISSION_LABELS: Record<PermissionPreset, string> = {
   'read-only': '只读分析',
-  'workspace-write': '沙箱执行',
+  'workspace-write': '工作区内修改',
   'danger-full-access': '完全权限',
 }
 
@@ -141,7 +142,7 @@ export function Composer({
   const [localPermission, setLocalPermission] = useState<PermissionPreset>(
     prefs.current.permission,
   )
-  const [menu, setMenu] = useState<'slash' | 'mention' | 'mode' | 'permission' | null>(null)
+  const [menu, setMenu] = useState<'slash' | 'mention' | 'mode' | 'permission' | 'add' | null>(null)
   const [suggestPlacement, setSuggestPlacement] = useState({
     up: true,
     maxHeight: 300,
@@ -153,7 +154,6 @@ export function Composer({
   const textarea = useRef<HTMLTextAreaElement>(null)
   const fileInput = useRef<HTMLInputElement>(null)
   const box = useRef<HTMLDivElement>(null)
-  const mentionTimer = useRef<number | undefined>(undefined)
   const [models, setModels] = useState<ModelProfile[]>(() => listResearchModels())
   const [model, setModel] = useState<ModelProfile | null>(() => selectedResearchModel())
   const [attachments, setAttachments] = useState<ProjectFile[]>([])
@@ -235,13 +235,15 @@ export function Composer({
     if (sideChat) return
     setMenu(null)
     setConfirming(null)
-    setLocalPermission(next)
-    prefs.current.permission = next
-    savePrefs(mode, next)
-    if (!sessionId) return
     try {
-      const result = await researchApi.runCommand(sessionId, `/permission ${next}`)
-      if (result.event) onCommandResult?.(result.event)
+      if (sessionId) {
+        const result = await researchApi.runCommand(sessionId, '/permission ' + next)
+        if (result.event?.kind !== 'success' || result.event.text !== 'preset ' + next) throw new Error('切换权限失败')
+        if (result.event) onCommandResult?.(result.event)
+      }
+      setLocalPermission(next)
+      prefs.current.permission = next
+      savePrefs(mode, next)
     } catch (error) {
       setCommandError(error instanceof Error ? error.message : '切换权限失败')
     }
@@ -346,34 +348,6 @@ export function Composer({
     setActive(0)
   }
 
-  const clearMentionTimer = () => {
-    if (mentionTimer.current !== undefined) {
-      window.clearTimeout(mentionTimer.current)
-      mentionTimer.current = undefined
-    }
-  }
-
-  /** 悬停 @ 略作停留就展开引用候选，不用先点一下。 */
-  const openMentionOnHover = () => {
-    if (menu === 'mention') return
-    clearMentionTimer()
-    mentionTimer.current = window.setTimeout(() => {
-      mentionTimer.current = undefined
-      placeSuggest()
-      void loadMentions('')
-      setMenu((prev) => prev ?? 'mention')
-    }, 140)
-  }
-
-  /** 离开按钮或菜单后延时收起，留出鼠标移进菜单的时间。 */
-  const closeMentionSoon = () => {
-    clearMentionTimer()
-    mentionTimer.current = window.setTimeout(() => {
-      mentionTimer.current = undefined
-      setMenu((prev) => (prev === 'mention' ? null : prev))
-    }, 350)
-  }
-
   // 点击输入框、发送、附件、模型或页面其它地方都收起 @ 候选；
   // 只放过触发按钮和菜单本身，避免和按钮自身的 toggle 互相抢事件。
   useEffect(() => {
@@ -388,7 +362,6 @@ export function Composer({
     return () => document.removeEventListener('pointerdown', onPointerDown)
   }, [menu])
 
-  useEffect(() => () => clearMentionTimer(), [])
 
   const insertMention = (item: Mention) => {
     const token = `@${item.name}`
@@ -488,7 +461,7 @@ export function Composer({
     tourBus.emit('composer:message-sent', { text })
     const scope: WorkspaceScope =
       currentPermission === 'read-only' ? 'readonly' : 'workspace'
-    onSend(body, { mode, scope })
+    onSend(body, { mode, scope, permission: currentPermission })
   }
 
   const currentCommand = draft.trim().startsWith('/')
@@ -497,8 +470,9 @@ export function Composer({
 
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.nativeEvent.isComposing) return
-    const list = menu ? options() : []
-    if (menu && menu !== 'mode' && menu !== 'permission') {
+    const list = menu === 'slash' || menu === 'mention' ? options() : []
+    if (event.key === 'Escape' && menu) { event.preventDefault(); setMenu(null); return }
+    if (menu === 'slash' || menu === 'mention') {
       if (event.key === 'ArrowDown') {
         event.preventDefault()
         setActive((prev) => (list.length ? (prev + 1) % list.length : 0))
@@ -545,10 +519,43 @@ export function Composer({
     if (menu === 'mention' || menu === 'slash') setMenu(null)
   }
 
+  useLayoutEffect(() => {
+    const input = textarea.current
+    if (!input) return
+    input.style.height = 'auto'
+    input.style.height = Math.min(220, input.scrollHeight) + 'px'
+  }, [draft, variant])
+
   const hintText = hint ?? ''
+  const modeLabel = mode === 'deep' ? '深度研究' : '标准模式'
+  const home = variant === 'home'
+  const workspace = workspaceControl ?? (onPickWorkspace && (
+    <button type="button" className="rc-folder" title={workspaceName ? '当前工作文件夹：' + workspaceName : '选择工作文件夹'}
+      onClick={onPickWorkspace}><IconFolder /><span className="rc-folder-name">{folderLabel || "默认工作区"}</span><IconChevronDown /></button>
+  ))
+  const modeOptions = <>
+    <button type="button" className={'rc-option' + (mode === 'standard' ? ' is-active' : '')} onClick={() => changeMode('standard')}>
+      <span className="rc-option-label">标准模式</span><span className="rc-option-detail">按需检索</span>
+    </button>
+    <button type="button" className={'rc-option' + (mode === 'deep' ? ' is-active' : '')} onClick={() => changeMode('deep')}>
+      <span className="rc-option-label">深度研究</span><span className="rc-option-detail">多轮交叉核验</span>
+    </button>
+  </>
 
   return (
     <div className={`rc${variant === 'home' ? ' rc-home' : ''}`} data-tour="composer">
+      {home && !sideChat && (
+        <div className="rc-context-bar">
+          {workspace}
+          <div className="rc-mode-wrap rc-context-mode">
+            <button type="button" className="rc-context-button" title="切换研究模式" aria-label="切换研究模式" aria-expanded={menu === 'mode'}
+              data-menu-trigger onClick={() => setMenu(menu === 'mode' ? null : 'mode')}>
+              <IconNetwork /><span>{modeLabel}</span><IconChevronDown />
+            </button>
+            {menu === 'mode' && <div className="rc-menu rc-mode-menu is-up">{modeOptions}</div>}
+          </div>
+        </div>
+      )}
       <div
         ref={box}
         className={`rc-box${dragging ? ' is-dragging' : ''}`}
@@ -618,7 +625,7 @@ export function Composer({
           value={draft}
           placeholder={
             placeholder ??
-            '描述研究或综述任务，/ 调用指令，@ 引用文件或论文'
+            (home ? '描述研究任务，/ 调用指令，@ 文件或论文' : '发消息或创建任务，/ 调用指令，@ 文件或论文')
           }
           rows={2}
           onChange={(event) => onChange(event.target.value)}
@@ -642,8 +649,6 @@ export function Composer({
               maxHeight: suggestPlacement.maxHeight,
             }}
             role="listbox"
-            onMouseEnter={menu === 'mention' ? clearMentionTimer : undefined}
-            onMouseLeave={menu === 'mention' ? closeMentionSoon : undefined}
           >
             {options().length === 0 ? (
               <p className="rc-empty">
@@ -673,61 +678,38 @@ export function Composer({
 
         <div className="rc-foot">
           <div className="rc-tools">
-            <div className="rc-mode-wrap">
-              <button
-                type="button"
-                className="rc-mode"
-                title="切换研究模式"
-                data-menu-trigger
-                onClick={() => setMenu(menu === 'mode' ? null : 'mode')}
-              >
-                <IconShield />
-                <IconChevronDown />
+            {projectId && !sideChat && (
+              <input ref={fileInput} type="file" multiple hidden onChange={(event) => {
+                void addFiles(Array.from(event.target.files ?? [])); event.target.value = ''
+              }} />
+            )}
+            <div className="rc-mode-wrap rc-add-wrap">
+              <button type="button" className="rc-add" title="添加或更多操作" aria-label="添加或更多操作"
+                aria-expanded={menu === 'add'} data-menu-trigger onClick={() => setMenu(menu === 'add' ? null : 'add')}>
+                <IconPlus />
               </button>
-              {menu === 'mode' && (
-                <div className="rc-menu rc-mode-menu is-up">
-                  <button
-                    type="button"
-                    className={`rc-option${mode === 'standard' ? ' is-active' : ''}`}
-                    onClick={() => changeMode('standard')}
-                  >
-                    <span className="rc-option-label">标准模式</span>
-                    <span className="rc-option-detail">直接给结论，按需检索</span>
+              {menu === 'add' && (
+                <div className="rc-menu rc-add-menu is-up" role="menu">
+                  {!sideChat && <button type="button" className="rc-option" disabled={!projectId || uploading}
+                    title={!projectId ? '先选择项目' : '添加附件'} onClick={() => { setMenu(null); fileInput.current?.click() }}>
+                    <IconPlus /><span>添加附件</span>
+                  </button>}
+                  <button type="button" className="rc-option" onClick={() => { openMenu('mention', ''); textarea.current?.focus() }}>
+                    <IconAt /><span>引用文件或论文</span>
                   </button>
-                  <button
-                    type="button"
-                    className={`rc-option${mode === 'deep' ? ' is-active' : ''}`}
-                    onClick={() => changeMode('deep')}
-                  >
-                    <span className="rc-option-label">深度研究</span>
-                    <span className="rc-option-detail">多轮检索与交叉核验，列明来源</span>
-                  </button>
+                  {!sideChat && <button type="button" className="rc-option" onClick={() => { openMenu('slash', ''); textarea.current?.focus() }}>
+                    <IconSlash /><span>调用指令</span>
+                  </button>}
+                  {!home && !sideChat && <>
+                    {onPickWorkspace && <button type="button" className="rc-option" onClick={() => { setMenu(null); onPickWorkspace() }}>
+                      <IconFolder /><span>更换工作区</span>
+                    </button>}
+                    <div className="rc-menu-divider" />
+                    <div className="rc-menu-caption">研究模式</div>{modeOptions}
+                  </>}
                 </div>
               )}
             </div>
-            {projectId && !sideChat && (
-              <>
-                <input
-                  ref={fileInput}
-                  type="file"
-                  multiple
-                  hidden
-                  onChange={(event) => {
-                    void addFiles(Array.from(event.target.files ?? []))
-                    event.target.value = ''
-                  }}
-                />
-                <button
-                  type="button"
-                  className="rc-icon"
-                  title="添加附件"
-                  disabled={uploading}
-                  onClick={() => fileInput.current?.click()}
-                >
-                  <IconPlus />
-                </button>
-              </>
-            )}
             {sideChat ? <span className="rc-side-readonly" title="侧边对话只读权限"><IconShield />只读分析</span> : (
             <div className="rc-mode-wrap">
               <button
@@ -759,7 +741,7 @@ export function Composer({
                     className={`rc-option${currentPermission === 'workspace-write' ? ' is-active' : ''}`}
                     onClick={() => void changePermission('workspace-write')}
                   >
-                    <span className="rc-option-label">沙箱执行</span>
+                    <span className="rc-option-label">工作区内修改</span>
                     <span className="rc-option-detail">仅项目文件夹可写，越界时向你申请</span>
                   </button>
                   {confirming === 'danger-full-access' ? (
@@ -792,50 +774,6 @@ export function Composer({
               )}
             </div>
             )}
-            <button
-              type="button"
-              className="rc-icon"
-              title="引用文件或论文（@）"
-              data-menu-trigger
-              onMouseEnter={openMentionOnHover}
-              onMouseLeave={closeMentionSoon}
-              onClick={() => {
-                clearMentionTimer()
-                if (menu === 'mention') {
-                  setMenu(null)
-                  return
-                }
-                openMenu('mention', '')
-                textarea.current?.focus()
-              }}
-            >
-              <IconAt />
-            </button>
-            {!sideChat && <>
-            <button
-              type="button"
-              className="rc-icon"
-              title="调用指令（/）"
-              data-menu-trigger
-              onClick={() => {
-                openMenu('slash', '')
-                textarea.current?.focus()
-              }}
-            >
-              <IconSlash />
-            </button>
-            {workspaceControl ?? (folderLabel && (
-              <button
-                type="button"
-                className="rc-folder"
-                title={`当前工作文件夹：${workspaceName}（点击更换）`}
-                onClick={onPickWorkspace}
-              >
-                <IconFolder />
-                <span className="rc-folder-name">{folderLabel}</span>
-              </button>
-            ))}
-            </>}
           </div>
           <div className="rc-right">
             {hintText && <span className="rc-hint">{hintText}</span>}

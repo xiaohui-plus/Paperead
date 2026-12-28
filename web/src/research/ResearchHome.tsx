@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import type { ProjectKind, ProjectSummary } from '../lib/researchApi'
+import type { ProjectKind, ProjectSummary, SendMeta } from '../lib/researchApi'
 import { tourBus } from '../tour/tourBus'
 import { Composer } from './Composer'
 import type { CreateProjectHandler, StartHandler } from './ResearchShell'
@@ -37,13 +37,13 @@ export function ResearchHome({
     setSeed({ key: Date.now(), text: example.text })
   }
 
-  const run = async (text: string, title: string) => {
+  const run = async (text: string, title: string, meta: SendMeta) => {
     const value = text.trim()
     if (!value || busy) return
     setBusy(true)
     try {
       tourBus.emit('research:action', { label: title })
-      await onStart(value, title, effectiveProject, '')
+      await onStart(value, title, effectiveProject, '', meta)
       setSeed(null)
     } finally {
       setBusy(false)
@@ -61,10 +61,9 @@ export function ResearchHome({
             running={false}
             submitting={busy}
             seed={seed ?? undefined}
-            placeholder="Enter 发送 · Shift+Enter 换行"
             workspaceControl={<ProjectPicker projects={projects} value={target} disabled={busy}
               onChange={setTarget} onCreate={onCreateProject} />}
-            onSend={(text) => void run(text, text.slice(0, 40))}
+            onSend={(text, meta) => void run(text, text.slice(0, 40), meta)}
             onStop={() => undefined}
             onOpenSettings={onOpenSettings}
           />

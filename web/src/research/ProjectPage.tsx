@@ -29,6 +29,7 @@ import {
   type ProjectKind,
   type ProjectSummary,
   type SessionSummary,
+  type SendMeta,
 } from '../lib/researchApi'
 import type { OpenFileTarget } from '../lib/researchTypes'
 import { pickNativeFolder } from '../lib/nativeFolderPicker'
@@ -81,6 +82,7 @@ interface Props {
   initialRename: boolean
   /** 首页或快捷动作带来的首条消息，交给新建的会话发送一次。 */
   initialText?: string | null
+  initialMeta?: SendMeta
   onInitialTextConsumed?: () => void
   onBack: (kind: ProjectKind) => void
   onSelectSession: (sessionId: string | null) => void
@@ -157,6 +159,7 @@ export function ProjectPage({
   sessionId,
   initialRename,
   initialText,
+  initialMeta,
   onInitialTextConsumed,
   onBack,
   onSelectSession,
@@ -253,6 +256,7 @@ export function ProjectPage({
   const [pendingText, setPendingText] = useState<string | null>(
     initialText ?? null,
   )
+  const [pendingMeta, setPendingMeta] = useState<SendMeta | undefined>(initialMeta)
   const [sending, setSending] = useState(false)
   const [draftSeed, setDraftSeed] = useState<{ key: number; text: string } | null>(null)
 
@@ -390,8 +394,8 @@ export function ProjectPage({
 
   // 同一项目内再次从首页发起时，props 会给出新的首条消息。
   useEffect(() => {
-    if (initialText) setPendingText(initialText)
-  }, [initialText])
+    if (initialText) { setPendingText(initialText); setPendingMeta(initialMeta) }
+  }, [initialText, initialMeta])
 
   // 刚创建的项目先让用户选择工作文件夹，取消则继续用项目默认文件夹。
   useEffect(() => {
@@ -662,7 +666,7 @@ export function ProjectPage({
     })
   }
 
-  const send = async (text: string) => {
+  const send = async (text: string, meta?: SendMeta) => {
     const value = text.trim()
     if (!value || sending) return
     setSending(true)
@@ -673,6 +677,7 @@ export function ProjectPage({
       )
       registerSession(session)
       setPendingText(value)
+      setPendingMeta(meta)
       onSelectSession(session.id)
     } catch (sendError) {
       setError(errorText(sendError))
@@ -1328,8 +1333,8 @@ export function ProjectPage({
             onSelect={showPane} onCloseTab={closePaneTab} onCollapse={collapsePane} onNewChat={() => setSideChatRequest(value => value + 1)}
             onMaximize={() => setPaneMaximized(value => !value)} onWidth={setPaneWidth} renderPanel={renderPane} projectActions={embedded ? projectActions : undefined}>
             {loading ? <div className="project-loading">正在加载项目…</div> : selectedSession ? (
-              <SessionView key={selectedSession.id} session={selectedSession} initialText={pendingText}
-                onInitialTextConsumed={() => { setPendingText(null); onInitialTextConsumed?.() }}
+              <SessionView key={selectedSession.id} session={selectedSession} initialText={pendingText} initialMeta={pendingMeta}
+                onInitialTextConsumed={() => { setPendingText(null); setPendingMeta(undefined); onInitialTextConsumed?.() }}
                 onMeta={updateSessionMeta} onTitle={setSessionTitle} kind={emptyKind}
                 onOpenSettings={() => setSettingsOpen(true)} workspaceName={workspaceLabel || undefined}
                 onPickWorkspace={() => void pickWorkspaceFolder()} onFilesUploaded={appendFiles}
@@ -1338,8 +1343,8 @@ export function ProjectPage({
             ) : (
               <WorkspaceWelcome kind={emptyKind} onShortcut={example => setDraftSeed({ key: Date.now(), text: example.text })}>
                 <Composer autoFocus variant="home" running={false} submitting={sending} kind={emptyKind} projectId={projectId} seed={draftSeed ?? undefined}
-                  placeholder="Enter 发送 · Shift+Enter 换行" hint={sending ? '正在创建会话…' : undefined}
-                  onUploaded={file => appendFiles([file])} onSend={text => void send(text)} onStop={() => undefined}
+                  hint={sending ? '正在创建会话…' : undefined}
+                  onUploaded={file => appendFiles([file])} onSend={(text, meta) => void send(text, meta)} onStop={() => undefined}
                   onOpenSettings={() => setSettingsOpen(true)} workspaceName={workspaceLabel || undefined} onPickWorkspace={() => void pickWorkspaceFolder()} />
               </WorkspaceWelcome>
             )}

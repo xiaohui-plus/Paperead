@@ -82,6 +82,9 @@ try:
  def snap(name):(run/name).write_bytes(base64.b64decode(cdp('Page.captureScreenshot',{'format':'png'})['data']))
  cdp('Runtime.enable');cdp('Page.enable');cdp('Network.enable');cdp('Network.setBlockedURLs',{'urls':['https://*']})
  cdp('Emulation.setDeviceMetricsOverride',{'width':1440,'height':900,'deviceScaleFactor':1,'mobile':False})
+ # Synthetic model labels only: no real provider or API key is used.
+ model={'version':2,'models':[{'id':'test-model','kind':'answer','label':'DeepSeek-V4.1-Flash','baseUrl':'http://127.0.0.1:9/v1','model':'synthetic-model','apiKey':'synthetic-test-key','keyConfigured':True}],'active':{'answer':'test-model','vision':''}}
+ cdp('Page.addScriptToEvaluateOnNewDocument',{'source':"if(location.origin==="+json.dumps(base)+"){localStorage.setItem('paperead.models',"+json.dumps(json.dumps(model))+");localStorage.setItem('paperead.researchModel','test-model')}"})
  cdp('Page.navigate',{'url':base+'/?view=review&edition=desktop'})
  expect('今天想研究什么？');expect('Synthetic Research Project');expect('Synthetic Review Project')
  assert js("getComputedStyle(document.querySelector('.project-empty-title')).fontSize")=='26px'
@@ -125,6 +128,28 @@ try:
  wait(lambda:js("document.querySelectorAll('.research-project-sessions').length===3"))
  print('PASS reference project list: default expansion, invisible controls, hover, collapse and session typography',flush=True)
  snap('unified-home.png')
+ # Home controls are above the card, not repeated in the footer.
+ assert js("!!document.querySelector('.rc-home .rc-context-bar .project-picker-trigger') && !!document.querySelector('.rc-home .rc-context-button')")
+ assert js("document.querySelectorAll('.rc-home .rc-foot button').length===4")
+ assert js("!document.querySelector('.rc-home .rc-foot .rc-icon')")
+ assert js("getComputedStyle(document.querySelector('.research-project-link')).fontSize==='12.5px'")
+ wait(lambda:js("document.querySelector('.rc-home .model-select-name')?.innerText==='DeepSeek-V4.1-Flash'"))
+ snap('composer-home.png')
+ click('.rc-home .rc-context-button')
+ expect('深度研究')
+ click('.rc-home .rc-mode-menu .rc-option:last-child')
+ assert js("document.querySelector('.rc-context-button').innerText.includes('深度研究')")
+ click('.rc-home .rc-context-button'); click('.rc-home .rc-mode-menu .rc-option:first-child')
+ click('.rc-home .rc-add')
+ assert js("document.querySelector('.rc-add-menu').innerText.includes('添加附件')&&document.querySelector('.rc-add-menu').innerText.includes('引用文件或论文')&&document.querySelector('.rc-add-menu').innerText.includes('调用指令')")
+ snap('composer-add-menu.png')
+ click('.rc-home .rc-add')
+ cdp('Emulation.setDeviceMetricsOverride',{'width':900,'height':760,'deviceScaleFactor':1,'mobile':False})
+ time.sleep(.25)
+ assert js("(()=>{const r=document.querySelector('.rc-home .rc-foot');return r.scrollWidth<=r.clientWidth+1})()")
+ cdp('Emulation.setDeviceMetricsOverride',{'width':1440,'height':900,'deviceScaleFactor':1,'mobile':False})
+ print('PASS compact composer homepage, mode and attachment menu, narrow layout',flush=True)
+
  click('[aria-label="搜索会话"]')
  js("""(()=>{const input=document.querySelector('[aria-label="搜索科研会话"]');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,'Review session');input.dispatchEvent(new Event('input',{bubbles:true}));})()""")
  expect("Review session")
@@ -144,6 +169,13 @@ try:
   assert js("getComputedStyle(document.querySelector('.research-session-node[data-active=true] .research-session-row')).backgroundColor")=='rgb(233, 234, 236)'
   assert js("getComputedStyle(document.querySelector('.research-session-node[data-active=true] .research-session-link')).fontWeight")=='400'
 
+  assert js("!document.querySelector('.project-session-view .rc-context-bar') && document.querySelectorAll('.project-session-view .rc-foot button').length===4")
+  assert js("!document.querySelector('.project-session-view .rc-foot .rc-icon')")
+  if label=='Review history':
+   snap('composer-session.png')
+   click('.project-session-view .rc-add')
+   assert js("document.querySelector('.rc-add-menu').innerText.includes('研究模式')")
+   click('.project-session-view .rc-add')
   print('PASS preserved',label,flush=True)
   if label=='Review history':
    expect('review-result')

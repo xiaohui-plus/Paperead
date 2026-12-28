@@ -1494,7 +1494,7 @@ def build_router(
         try:
             async def deliver() -> None:
                 await agent_client.ensure_session(session_id, cwd)
-                if body.side_chat:
+                if scope == "readonly":
                     # Enforce the actual agent sandbox on this session only,
                     # rather than relying merely on the model's instructions.
                     permission = await agent_client.run_command(session_id, "/permission read-only")
@@ -1503,7 +1503,7 @@ def build_router(
                         or permission.get("kind") != "success"
                         or permission.get("text") != "preset read-only"
                     ):
-                        raise agent_client.AgentUnavailable("侧边对话只读权限设置失败，未执行请求")
+                        raise agent_client.AgentUnavailable("只读权限设置失败，未执行请求")
                 # 订阅先于发送建立：即使页面立刻关掉，后台任务也会把回复落库。
                 # shield 避免浏览器中断 POST 时把 restart 一起取消，导致这一轮没有后台泵。
                 await asyncio.shield(pump.restart(session_id, cwd))

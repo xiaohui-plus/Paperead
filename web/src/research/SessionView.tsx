@@ -46,6 +46,7 @@ function goalPhaseText(phase: string): string {
 interface Props {
   session: SessionSummary
   initialText: string | null
+  initialMeta?: SendMeta
   onInitialTextConsumed: () => void
   /** 把标题/运行状态同步回左侧会话列表。 */
   onMeta: (patch: { title?: string; running?: boolean }) => void
@@ -86,6 +87,7 @@ const REPLAY_MAX_MS = 20_000
 export function SessionView({
   session,
   initialText,
+  initialMeta,
   onInitialTextConsumed,
   onMeta,
   onTitle,
@@ -287,6 +289,7 @@ export function SessionView({
     return () => window.clearInterval(timer)
   }, [chat.running])
 
+  const [initialDraft, setInitialDraft] = useState<{ key: number; text: string }>()
   const submit = useCallback(
     async (text: string, meta?: SendMeta) => {
       const value = text.trim()
@@ -301,6 +304,7 @@ export function SessionView({
         if (modelProblem) {
           setSendError(modelProblem)
           if (sideChat) setSideSeed({ key: Date.now(), text: value })
+          else setInitialDraft({ key: Date.now(), text: value })
           return
         }
         const effectiveMeta: SendMeta | undefined = sideChat
@@ -337,9 +341,20 @@ export function SessionView({
   useEffect(() => {
     if (!initialText || initialSent.current) return
     initialSent.current = true
-    void submit(initialText)
-    onInitialTextConsumed()
-  }, [initialText, submit, onInitialTextConsumed])
+    void (async () => {
+      try {
+        if (initialMeta?.permission && !sideChat) {
+          const result = await researchApi.runCommand(session.id, '/permission ' + initialMeta.permission)
+          if (result.event?.kind !== 'success' || result.event.text !== 'preset ' + initialMeta.permission) throw new Error('permission rejected')
+          if (result.event) setChat(prev => applyEvent(prev, result.event))
+        }
+        await submit(initialText, initialMeta)
+      } catch {
+        setInitialDraft({ key: Date.now(), text: initialText })
+        setSendError('权限设置未完成，消息暂未发送，请重新发送。')
+      } finally { onInitialTextConsumed() }
+    })()
+  }, [initialText, initialMeta, session.id, sideChat, submit, onInitialTextConsumed])
 
   const stop = async () => {
     setSendError(null)
@@ -485,13 +500,13 @@ export function SessionView({
           running={chat.running}
           sideChat={sideChat}
           submitting={sideChat && (sideSubmitting || sideChatBusy)}
-          seed={sideChat ? sideSeed : undefined}
+          seed={sideChat ? sideSeed : initialDraft}
           placeholder={sideChat ? '继续侧边对话…' : undefined}
           kind={kind}
           projectId={session.projectId}
           sessionId={session.id}
           permission={chat.permission}
-          empty={!historyLoading && chat.turns.length === 0}
+          empty={!initialText && !historyLoading && chat.turns.length === 0}
           onUploaded={(file) => onFilesUploaded?.([file])}
           hint={
             reconnecting && chat.messages.length === 0
