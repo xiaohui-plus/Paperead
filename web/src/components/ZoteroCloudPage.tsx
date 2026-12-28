@@ -5,6 +5,8 @@ import {CloudDocumentInspector} from './CloudDocumentInspector'
 import {ZoteroConnectionPanel,useZoteroCloud} from './ZoteroConnectionPanel'
 import {zoteroCloudCollections,zoteroCloudItems,zoteroCloudPreview,zoteroCloudDetails,zoteroCloudDownload,zoteroCloudUpload,zoteroLocalPapers,refreshZoteroCloud,disconnectZoteroCloud,type CloudZoteroDetails,type CloudZoteroCollection,type CloudZoteroItem,type LocalZoteroPaper} from '../lib/zoteroCloud'
 import zoteroLogo from '../assets/zotero.png'
+import pdfFileIcon from '../assets/file-icons/pdf.svg'
+import genericFileIcon from '../assets/file-icons/file.svg'
 import './zotero-cloud.css'
 const PdfViewer=lazy(()=>import('../research/preview/PdfViewer').then(m=>({default:m.PdfViewer})))
 const SettingsDialog=lazy(()=>import('./SettingsDialog').then(m=>({default:m.SettingsDialog})))
@@ -81,6 +83,7 @@ export function ZoteroCloudPage({onNav,onOpenPaper}:Props){
    setNotice('已上传 '+successes+' 篇'+(errors.length?'；失败 '+errors.length+' 篇：'+errors[0]:''));setUploadOpen(false);setUploads(new Set());setRefresh(v=>v+1)
   }finally{operation.current=false;setBatch('')}
  }
+ const attachmentState=(i:CloudZoteroItem)=>localId(i)||i.imported?'已保存':i.pdf?'云端 PDF':i.attachment_unknown?'附件待检查':'无云端 PDF'
  const selectedItems=items.filter(i=>selected.has(i.key)&&readable(i)&&!localId(i)&&!i.imported)
  const localRows=locals.filter(p=>!p.uploaded&&p.title.toLowerCase().includes(uploadQuery.trim().toLowerCase()))
  return <div className="library workspace-glass workspace-zotero"><Sidebar active="zotero" onNav={key=>{setSettings(false);if(key!=='zotero')onNav(key)}} onSettings={()=>setSettings(true)} settingsOpen={settings}/>
@@ -102,8 +105,8 @@ export function ZoteroCloudPage({onNav,onOpenPaper}:Props){
    {loading?<div className="zotero-empty">正在读取 Zotero 文献…</div>:<><div className="zotero-result-heading">{total} 篇文献</div><div className={'zotero-paper-list '+view}>
     {items.map(i=><article key={i.key} className="zotero-paper" data-selected={selected.has(i.key)} data-focused={detailItem?.key===i.key}>
       {selecting&&<input type="checkbox" aria-label={'选择 '+i.title} checked={selected.has(i.key)} disabled={!readable(i)||i.imported||!!localId(i)} onChange={()=>setSelected(v=>toggle(v,i.key))}/>}
-      <button className="zotero-paper-open" onClick={()=>selecting?(readable(i)&&!i.imported&&!localId(i)?setSelected(v=>toggle(v,i.key)):undefined):void showDetail(i)} title={i.title}><div className="zotero-paper-icon"><FileText size={25}/><small>{i.pdf||i.attachment_unknown?'PDF':'条目'}</small></div><div className="zotero-paper-info"><b>{i.title}</b><small>{[i.authors,i.year,i.publication].filter(Boolean).join(' · ')||'Zotero 文献'}</small><small>{localId(i)||i.imported?'已保存到文献库':i.pdf?'PDF 可下载':i.attachment_unknown?'打开检查附件':'无云端 PDF'}</small></div></button>
-      <button className="zotero-icon zotero-download" aria-label={(localId(i)?'打开 ':'下载 ')+i.title} disabled={!!batch||(!localId(i)&&(!readable(i)||i.imported))} onClick={()=>localId(i)?onOpenPaper(localId(i)!):void download([i])}>{localId(i)||i.imported?<Check size={17}/>:<CloudDownload size={18}/>}</button>
+      <button className="zotero-paper-open" onClick={()=>selecting?(readable(i)&&!i.imported&&!localId(i)?setSelected(v=>toggle(v,i.key)):undefined):void showDetail(i)} title={i.title}><div className="zotero-paper-icon"><img className="zotero-mobile-file-type" src={i.pdf||localId(i)||i.imported?pdfFileIcon:genericFileIcon} alt=""/><FileText size={25}/><small>{i.pdf||i.attachment_unknown?'PDF':'条目'}</small></div><div className="zotero-paper-info"><b>{i.title}</b><small className="zotero-paper-wide-meta">{[i.authors,i.year,i.publication].filter(Boolean).join(' · ')||'Zotero 文献'}</small><small className="zotero-paper-wide-meta">{localId(i)||i.imported?'已保存到文献库':i.pdf?'PDF 可下载':i.attachment_unknown?'打开检查附件':'无云端 PDF'}</small><small className="zotero-paper-mobile-meta"><span>{i.authors||i.year||i.publication||"Zotero 文献"}</span><span className="zotero-mobile-status">{attachmentState(i)}</span></small></div></button>
+      {!selecting&&<button className="zotero-icon zotero-download" aria-label={(localId(i)?'打开 ':i.pdf?'下载 ':'详情 ')+i.title} title={localId(i)?'打开本地':i.pdf?'下载到文献库':'查看文献详情'} disabled={!!batch} onClick={()=>localId(i)?onOpenPaper(localId(i)!):i.pdf&&!i.imported?void download([i]):void showDetail(i)}>{localId(i)?<Check size={17}/>:i.pdf&&!i.imported?<CloudDownload size={18}/>:<ChevronRight size={19}/>}</button>}
     </article>)}
    </div>{!items.length&&<div className="zotero-empty"><img src={zoteroLogo} alt=""/><p>{debounced?'没有匹配的文献':'当前目录暂无文献'}</p></div>}{hasMore&&<button className="btn ghost zotero-more" disabled={moreLoading} onClick={()=>void load(true)}>{moreLoading?'加载中…':'加载更多'}</button>}</>}
    </div>
