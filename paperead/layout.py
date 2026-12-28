@@ -462,11 +462,11 @@ def _line_from_dict(raw: dict, page_no: int) -> Line | None:
         ranges = [(offsets[start], offsets[end], span) for start, end, span in ranges]
     if not text.strip():
         return None
-    inline_math = [m.to_dict() for m in build_inline_math(spans, ranges)]
+    inline_math = [{**m.to_dict(), "page": page_no} for m in build_inline_math(spans, ranges)]
     # 私用区/替换符没有可用字形（前端显示成「□」），又不在数学字体组里时，
     # 单独标成 fallback：能识图就恢复 LaTeX，识不了就用原 PDF 裁图垫后。
     inline_math += [
-        m.to_dict() for m in build_symbol_fallbacks(text, ranges, inline_math)
+        {**m.to_dict(), "page": page_no} for m in build_symbol_fallbacks(text, ranges, inline_math)
     ]
     # 按字符数加权的主字号 / 粗体 / 数学字体
     weights = Counter()
@@ -1487,7 +1487,7 @@ def _merge_cross_row_math(text: str, inline_math: list[dict]) -> list[dict]:
             nxt = items[cursor]
             gap = int(nxt["start"]) - int(prev["end"])
             middle = text[int(prev["end"]): int(nxt["start"])] if gap > 0 else ""
-            if gap < 0 or gap > 4 or middle.strip():
+            if gap < 0 or gap > 4 or middle.strip() or (cur.get("page") and nxt.get("page") and cur["page"] != nxt["page"]):
                 break
             candidate = _join_math_latex(cur, nxt, middle)
             if candidate is None:
@@ -1893,6 +1893,10 @@ def _is_heading(ln: Line, body_size: float) -> int:
     """判断行是否为标题，返回层级（0 表示不是标题）。"""
     text = ln.text.strip()
     if not text or len(text) > 120:
+        return 0
+    # Display equations often use a larger font than prose. Explicit script
+    # notation plus a relation is math, not a section heading.
+    if re.search(r"[=≤≥≠≈]", text) and re.search(r"[_^]", text) and _looks_equation(text, ln.math, ln.inline_math):
         return 0
     # 以冒号/分号收尾的是图注、说明或正文片段，不是章节标题。
     if text.endswith((":", ";")):
@@ -2524,6 +2528,10 @@ def _build_blocks(
             and not indented
             and _continues_paragraph(cur["text"], ln.text)
             and (not same_page_cross or strong_cross)
+            # A lowercase split word cannot be continued by an unrelated
+            # capitalized sentence at the top of the opposite column.
+            and not (same_page_cross and _HYPHEN_END.search(cur["text"].rstrip())
+                     and re.match(r"[A-Z][a-z]{2,}\b", ln.text))
         )
 
         # 强续接证据（同页同栏、行距正常）：断词续行、括号内文本跨行。
@@ -3522,8 +3530,8 @@ def _merge_body_paragraph_fragments(
         if target is not None:
             # 合并文本会让行内公式偏移整体后移，必须同步平移，否则公式落点
             # 会跑进前面几个词里（与归一化改变长度是同一类偏移地雷）。
-            shift = len(target.text) + 1
-            target.text = _join_text(target.text, block.text)
+            target.text, shift = _append_line_text(target.text, block.text)
+            shift -= len(block.text) - len(block.text.lstrip())
             target.bboxes = _merge_bbox_lists(target.bboxes, block.bboxes)
             target.text_rects = sorted(
                 list(target.text_rects) + list(block.text_rects),
@@ -4165,7 +4173,8 @@ def _merge_across_pages(
         # 表格区里的短行属于表格数据，不能按「没说完的段落」与旁边正文合并；
         # 否则表 2 这类多行表会被并成几大块，后面按表题切表就找不到行块。
         if (
-            b.kind in ("para", "caption")
+            b.kind == "para"
+            and b.column_role != "sidebar"
             and not _ends_sentence(b.text)
             and not _block_in_table_rects(b, table_rects)
         ):
@@ -4178,11 +4187,14 @@ def _merge_across_pages(
                 n = blocks[j]
                 if (
                     n.kind == "para"
+                    and n.column_role != "sidebar"
                     and n.page in (b.page, b.page + 1)
                     and not _block_in_table_rects(n, table_rects)
                     # 英文看小写开头，中文没有大小写，汉字开头即可作为接续
                     # 证据（上一块已被 `_ends_sentence` 判定为没说完）。
-                    and (n.text[:1].islower() or bool(_CJK_RE.match(n.text[:1])))
+                    and (n.text[:1].islower() or bool(_CJK_RE.match(n.text[:1]))
+                         or (bool(re.search(r"[=≤≥≈+−]\s*$", b.text))
+                             and bool(re.match(r"^[+−-]?\d", n.text))))
                     and not _CANNOT_CONTINUE_RE.match(n.text)
                     # 同页续段只发生在同一栏（被通栏图表劈开）；左右栏的
                     # x 范围不重叠，不能因为「上一块没收句 + 下一块小写开头」
@@ -4207,6 +4219,7 @@ def _merge_across_pages(
                             {**item, "start": start_pos, "end": end_pos}
                         )
                     b.bboxes = _merge_bbox_lists(b.bboxes, n.bboxes)
+                    b.text_rects.extend(n.text_rects)
                     # 跨页续段无法用一个矩形表示；保留起始页的 bbox，
                     # 避免并集成整页/两页导致图表与公式的几何判断失效
                     out.extend(skipped)     # 图表等保持原位，接在合并后的段落之后
@@ -6225,6 +6238,17 @@ def _crop_equations(
             continue
         page = doc[b.page - 1]
         ink = _ink_rect(page, rect)
+        # Only explicit printed script notation supports lossless text-to-TeX.
+        # Complex flattened math stays on its original image until recognized.
+        # Retain the original crop even for reliable simple expressions.
+        if not b.latex:
+            match = re.fullmatch(
+                r"([A-Za-z])\s*=\s*((?:[A-Za-z]\s+)?[A-Za-z])([_^])([A-Za-z0-9]{1,3})",
+                b.text.strip(),
+            )
+            if match:
+                lhs, rhs, script, content = match.groups()
+                b.latex = f"{lhs} = {rhs}{script}{{{content}}}"
         b.image_path = _crop(
             page,
             ink,
@@ -6246,9 +6270,9 @@ def _crop_inline_math(
     规则能可靠重建的走 LaTeX；规则覆盖不到的保留原裁图，保证字母和排版
     不会因为猜错而变形。
     """
-    # 同篇内相同公式片段（如重复出现的 √、希腊字母集合）共享同一张裁图，
-    # 避免公式密集论文产生成百上千张重复 PNG。
-    cache: dict[tuple[str, int], str] = {}
+    # 只有同一页、同一原始几何位置的重复片段共享裁图；不同位置即使文本
+    # 相同，也不能假设字形及结构一致。
+    cache: dict[tuple, str] = {}
     for b in blocks:
         # 图注/表注/参考文献里也可能有行内公式；前端 RichText 同样按
         # inline_math 渲染，漏裁会让这些位置留下方块。
@@ -6263,14 +6287,19 @@ def _crop_inline_math(
             rect = pymupdf.Rect(bbox)
             if rect.is_empty or rect.width < 1 or rect.height < 1:
                 continue
-            key = ((item.get("source") or "").strip(), round(rect.height))
+            # A continuation may belong to another page. Identical flattened
+            # text can encode different typesetting or even different glyphs.
+            page_no = int(item.get("page") or b.page)
+            if not 1 <= page_no <= len(doc):
+                continue
+            key = (page_no, tuple(round(v, 2) for v in rect), (item.get("source") or "").strip())
             cached = cache.get(key)
             if cached and Path(cached).exists():
                 item["image_path"] = cached
                 item["latex"] = ""
                 continue
             rect = pymupdf.Rect(rect.x0 - 1, rect.y0 - 1, rect.x1 + 1, rect.y1 + 1)
-            page = doc[b.page - 1]
+            page = doc[page_no - 1]
             path = _crop(
                 page,
                 rect,
@@ -6968,6 +6997,26 @@ def _extract_ruled_algorithms(doc, blocks: list[Block], out_dir: Path) -> list[B
     return blocks
 
 
+def _preserve_textless_pages(doc, blocks: list[Block], pages: set[int], out_dir: Path) -> list[Block]:
+    for page_no in sorted(pages):
+        page = doc[page_no - 1]
+        rect = page.rect
+        path = _crop(page, rect, out_dir / f"page_{page_no:04d}.png", target_px=1800, dpi_max=200)
+        if not path:
+            continue  # never remove an existing figure on a failed crop
+        # No text-layer block exists on this page. The complete source page
+        # supersedes individual image crops, retaining all scanned content.
+        blocks = [b for b in blocks if not (b.page == page_no and b.kind == "figure")]
+        at = next((i for i, b in enumerate(blocks) if b.page > page_no), len(blocks))
+        blocks.insert(at, Block("", 0, page_no, "figure", "", tuple(rect),
+            image_path=path, caption=f"第 {page_no} 页原始图像（无可提取文本，未进行 OCR）",
+            translatable=False, bboxes=[(page_no, *rect)]))
+    for i, block in enumerate(blocks):
+        block.order = i
+        block.id = f"b{i:04d}"
+    return blocks
+
+
 def parse_pdf(
     pdf_path: str | Path,
     paper_id: str = "",
@@ -6989,10 +7038,17 @@ def parse_pdf(
     doc = pymupdf.open(str(pdf_path))
     try:
         lines = _collect_lines(doc)
+        textless = set(range(1, len(doc) + 1)) - {ln.page for ln in lines}
         if not lines:
-            return ParsedPaper(page_count=len(doc), blocks=[])
+            blocks = []
+            if with_figures and figure_dir is not None:
+                out = Path(figure_dir) / paper_id if paper_id else Path(figure_dir)
+                blocks = _preserve_textless_pages(doc, blocks, textless, out / "scanned_pages")
+            return ParsedPaper(page_count=len(doc), blocks=blocks)
 
         _mark_margins(lines, doc)
+        # Image-only pages can contain an incidental printed page number.
+        textless = set(range(1, len(doc) + 1)) - {ln.page for ln in lines if not ln.is_margin}
         # 按页检测栏间距：同一 PDF 里经常混有单栏首页、双栏正文、
         # 通栏图表页。用整篇文档的全局投影会被图表页的跨栏文字填满 gutter，
         # 最终误判成单栏，正文左右栏就会交错、且每行各起一段。
@@ -7125,6 +7181,8 @@ def parse_pdf(
             blocks = _crop_equations(doc, blocks, out / "equations")
             blocks = _normalize_block_inline_math(blocks)
             blocks = _crop_inline_math(doc, blocks, out / "inline_math")
+            if textless:
+                blocks = _preserve_textless_pages(doc, blocks, textless, out / "scanned_pages")
         else:
             blocks = _normalize_block_inline_math(blocks)
             for i, b in enumerate(blocks):

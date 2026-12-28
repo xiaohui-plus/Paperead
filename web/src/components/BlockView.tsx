@@ -1040,7 +1040,8 @@ function EquationBody({
               width={width || undefined} fallback={stripUnrenderable(block.text)} /> :
             <pre>{stripUnrenderable(block.text) || '公式未能提取，请查看原版 PDF'}</pre>}
         </div>
-        {block.eq_number && <span className="eq-number">({block.eq_number})</span>}
+        {block.eq_number && (html || !block.image_path || !block.text.trimEnd().endsWith(`(${block.eq_number})`)) &&
+          <span className="eq-number">({block.eq_number})</span>}
       </div>
       <div className="reader-equation-actions">
         {html && <button type="button" title="复制 LaTeX"

@@ -1,10 +1,10 @@
 import type { Block } from '../types'
-import { deriveVerifiedLocalMath, selectLocalMathRuns } from './localPdfMath'
+import { deriveExplicitDisplayEquation, deriveVerifiedLocalMath, selectLocalMathRuns } from './localPdfMath'
 
 /** Local extraction preserves the actual page artwork instead of inventing TeX.
  * The method is heuristic (not OCR or a layout recognition model); retain all
  * unclassified text and the original PDF for ambiguous layouts. */
-export const LOCAL_PDF_INDEX_VERSION = 4
+export const LOCAL_PDF_INDEX_VERSION = 5
 export interface LocalPdfMetadata {title?:string;authors?:string;affiliation?:string;bibliography?:{doi?:string;year?:string;venue?:string;keywords?:string[]}}
 export interface LocalPdfAsset {path:string;blob:Blob}
 export interface ExtractedPdfText {
@@ -622,6 +622,13 @@ export async function extractLocalPdfText(url:string):Promise<ExtractedPdfText>{
           art=figureRegions(ordered,rects.images,rects.paths,width,height)
           if(ordered.some(line=>captionRe.test(line.text)&&!art.some(region=>region.caption?.startsWith(line.text))))artworkIncomplete=true
         }catch{artworkIncomplete=true}
+        // An image-only/scan page has no searchable text. Preserve the entire
+        // original page rather than displaying isolated raster patches or an
+        // empty paragraph, and mark it explicitly as not OCR processed.
+        if(!usable.length){
+          art=[{kind:'figure',bbox:[0,0,width,height],caption:`第 ${n} 页原始图像（无可提取文本，未进行 OCR）`}]
+          artworkIncomplete=true
+        }
         const next=paragraphRows(usable.filter(l=>!art.some(a=>contains(a.bbox,l.bbox)&&!captionRe.test(l.text))),n,width,metadata,blocks.length,lexicon)
         const capture=async(b:Block,bbox:Rect,suffix=''):Promise<string|null>=>{
           if(assets.length>=600||assetBytes>=75*1024*1024){artworkIncomplete=true;return null}
@@ -649,8 +656,10 @@ export async function extractLocalPdfText(url:string):Promise<ExtractedPdfText>{
           if(b.kind==='equation'){
             const path=await capture(b,b.bbox)
             const sourceSpans=(next.rows.get(b.id)??[]).flatMap(row=>row.spans)
-            const latex=deriveVerifiedLocalMath(sourceSpans,b.text,artworkPaths)
+            const explicit=deriveExplicitDisplayEquation(b.text)
+            const latex=explicit?.latex??deriveVerifiedLocalMath(sourceSpans,b.text,artworkPaths)
             if(latex)b.latex=latex
+            if(explicit?.number)b.eq_number=explicit.number
             if(path)b.image_path=path
             else if(!latex){b.kind='para';b.translatable=false}
           }else if(b.kind==='para'){

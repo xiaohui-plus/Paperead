@@ -1,4 +1,4 @@
-import base64,json,pathlib,socket,subprocess,threading,time,urllib.request,sys,uuid,http.server
+import base64,json,pathlib,socket,subprocess,threading,time,urllib.request,sys,uuid,http.server,os
 import websocket
 root=pathlib.Path(__file__).resolve().parents[1]
 run=root/'.tmp'/'local-pdf-layout-test';run.mkdir(parents=True,exist_ok=True)
@@ -16,6 +16,10 @@ for j,t in enumerate(['The study has genuine left-column text.','The next line c
 for j,t in enumerate(['The right column starts separately.','More evidence remains on the right.']):line(p,325,170+j*14,t)
 line(p,45,235,'Methods',14);line(p,45,252,'Paragraphs after headings retain a logical boundary.')
 line(p,100,297,'E = m c^2  (1)',13)
+line(p,45,340,'The variable ')
+line(p,111,340,'x',11,'tiit')
+line(p,117,343,'i',7,'tiit')
+line(p,121,340,' = 3 is measured reliably.')
 line(p,325,720,'A continuing result at the bottom of the page')
 line(p,325,734,'ends with the observed precision p =')
 p2=doc.new_page(width=600,height=800)
@@ -32,12 +36,19 @@ line(p2,340,265,'Figure 2: Original vector chart.')
 for row,y in [(['Metric','Value','Status'],335),(['A','0.82','Ready'],351),(['B','0.91','Ready'],367)]:
  for x,cell in zip([50,135,220],row): line(p2,x,y,cell)
 line(p2,50,389,'Table 3: Measurements.',10)
+p3=doc.new_page(width=600,height=800);p3.insert_image(p3.rect,stream=buf.getvalue())
 doc.save(pdf);doc.close()
 acl=root/'.tmp'/'mobile-reflow-quality'/'acl-public-test.pdf'
 tag=uuid.uuid4().hex[:8]
 html=root/'web'/('.tmp-layout-'+tag+'.html');tsx=root/'web'/('.tmp-layout-'+tag+'.tsx')
-html.write_text('<html><head><meta name="viewport" content="width=device-width,initial-scale=1"></head><body><input id="input" type="file" accept="application/pdf"/><div id="status"></div><script type="module" src="/'+tsx.name+'"></script></body></html>',encoding='utf-8')
-tsx.write_text("""import {importLocalPdf,readOffline,ensureLocalPdfText,saveOfflineBlocks} from './src/lib/offlineStore';
+html.write_text('<html><head><meta name="viewport" content="width=device-width,initial-scale=1"></head><body><input id="input" type="file" accept="application/pdf"/><div id="status"></div><div id="reader"></div><script type="module" src="/'+tsx.name+'"></script></body></html>',encoding='utf-8')
+tsx.write_text("""import React from 'react';
+import {createRoot} from 'react-dom/client';
+import {Reader} from './src/components/Reader';
+import './src/styles.css';
+import './src/mobile-edition.css';
+import 'katex/dist/katex.min.css';
+import {importLocalPdf,readOffline,ensureLocalPdfText,saveOfflineBlocks} from './src/lib/offlineStore';
 const input=document.querySelector<HTMLInputElement>('#input')!;
 async function run(file:File){const item=await importLocalPdf(file),local=await readOffline(item.id);if(!local?.pdfUrl)throw Error('No PDF URL');
 const result=await ensureLocalPdfText(item.id,local.pdfUrl);sessionStorage.setItem('layout-test-id',item.id);
@@ -48,6 +59,10 @@ for(const src of images){const blob=await fetch(src!).then(r=>r.blob()),bmp=awai
 document.getElementById('status')!.textContent='done'}
 input.onchange=()=>void run(input.files![0]).catch(e=>{(window as any).layoutError=String(e);document.getElementById('status')!.textContent='error: '+String(e)});
 (window as any).reloadFixture=async()=>{const v=await readOffline(sessionStorage.getItem('layout-test-id')!);return {paper:v?.paper,textIndexReady:v?.textIndexReady,firstImage:await fetch(v?.paper.blocks.find(b=>b.image_path)?.image_path||'').then(r=>r.blob()).then(b=>b.size)}}
+
+;(window as any).simulateV4=()=>new Promise((resolve,reject)=>{const req=indexedDB.open('paperead-offline',4);req.onerror=()=>reject(req.error);req.onsuccess=()=>{const db=req.result,tx=db.transaction('papers','readwrite'),store=tx.objectStore('papers'),get=store.get(sessionStorage.getItem('layout-test-id')!);get.onsuccess=()=>{const row=get.result;row.payload.text_index_version=4;row.payload.blocks=row.payload.blocks.filter((b:any)=>b.page!==3).map((b:any)=>({...b,id:b.id.replace('local-v5-','local-v4-'),latex:b.kind==='equation'?'':b.latex,inline_math:b.text.includes('The variable')?[]:b.inline_math}));store.put(row)};tx.oncomplete=()=>{db.close();resolve(true)};tx.onerror=()=>reject(tx.error)}})
+;(window as any).migrateFixture=async()=>{const id=sessionStorage.getItem('layout-test-id')!,v=await readOffline(id);if(!v?.pdfUrl)throw Error('No local PDF');return await ensureLocalPdfText(id,v.pdfUrl)}
+;(window as any).renderFixture=async()=>{const v=await readOffline(sessionStorage.getItem('layout-test-id')!);if(!v)throw Error('No local paper');const paper={...v.paper,blocks:v.paper.blocks.map(b=>({...b,translated:b.kind==='para'?'合成译文，仅测试阅读排版。':b.translated}))};createRoot(document.getElementById('reader')!).render(<Reader paper={paper} mode="bilingual" scale={1} scrollRef={React.createRef<HTMLDivElement>()} autoTranslate={false} canTranslate={false} formulaActive={false}/>)}
 """,encoding='utf-8')
 def wait(fn,sec=30):
  end=time.monotonic()+sec;err=None
@@ -110,11 +125,13 @@ try:
  fixture=extract(pdf)
  (run/'synthetic.json').write_text(json.dumps(fixture,ensure_ascii=False,indent=2),encoding='utf-8')
  print('synthetic',[(b['kind'],b['page'],b['text'][:60],bool(b['image_path'])) for b in fixture['blocks']],fixture['metadata'])
- assert fixture['indexedPages']==2
+ assert fixture['indexedPages']==3
  assert fixture['metadata']['title']=='Synthetic structured paper'
  assert any('The study has genuine left-column text.' in b['text'] and 'The next line' in b['text'] and 'The right column' not in b['text'] for b in fixture['blocks'])
  assert any('The right column starts separately.' in b['text'] and 'More evidence' in b['text'] and 'The next line' not in b['text'] for b in fixture['blocks'])
- assert any(b['kind']=='equation' and b['image_path'] for b in fixture['blocks'])
+ assert any(b['kind']=='equation' and b['image_path'] and b['latex']=='E = m c^{2}' and b.get('eq_number')=='1' for b in fixture['blocks'])
+ assert any(b['kind']=='figure' and b['page']==3 and b['bbox']==[0,0,600,800] and '未进行 OCR' in b['caption'] and b['image_path'] for b in fixture['blocks'])
+ assert any(m.get('latex') and not m.get('fallback') for b in fixture['blocks'] if 'The variable' in b['text'] for m in b.get('inline_math',[]))
  assert len([b for b in fixture['blocks'] if b['kind']=='figure' and b['image_path']])>=2
  semantic=next(b for b in fixture['blocks'] if b['kind']=='table' and b['caption'].startswith('Table 3:'))
  assert 'data-paperead-verified="1"' in semantic['table_html'] and all(text in semantic['table_html'] for text in ['Metric','Value','Status','0.82','0.91','Ready']),semantic
@@ -127,7 +144,25 @@ try:
  reload=js("window.reloadFixture()",True)
  assert reload['textIndexReady'] and reload['firstImage']>100
  assert any(b['translated']=='sample translated' for b in reload['paper']['blocks'])
- if acl.is_file():
+ js("window.simulateV4()",True);cdp('Page.reload')
+ wait(lambda:js("typeof window.migrateFixture==='function'"))
+ migrated=js("window.migrateFixture()",True)
+ ordinary=next(b for b in migrated['blocks'] if 'The study has genuine left-column text.' in b['text'])
+ changed_math=next(b for b in migrated['blocks'] if 'The variable' in b['text'])
+ assert 'local-v4-' in ordinary['id'] and ordinary['translated']=='sample translated'
+ assert 'local-v5-' in changed_math['id'] and not changed_math['translated'] and migrated['legacyIndexPreserved']
+ assert any(b['page']==3 and b['image_path'] and '未进行 OCR' in b['caption'] for b in migrated['blocks'])
+ print('PASS v4 local index migration retains exact unchanged translation and archives changed formula text')
+ js("window.renderFixture()",True)
+ wait(lambda:js("document.querySelector('#reader')?.innerText.includes('未进行 OCR')&&!!document.querySelector('#reader .katex')&&!!document.querySelector('#reader table')"),40)
+ assert js("document.querySelector('#reader').innerText.includes('合成译文')")
+ snap('reflow-render.png')
+ js("document.querySelector('#reader table').scrollIntoView({block:'center'})")
+ time.sleep(.3);snap('reflow-table-render.png')
+ js("[...document.querySelectorAll('#reader figure')].find(f=>f.innerText.includes('未进行 OCR'))?.scrollIntoView({block:'center'})")
+ time.sleep(.4);snap('reflow-scan-render.png')
+ print('PASS actual Reader rendering: KaTeX, table, translation, scanned page warning')
+ if os.environ.get('PAPEREAD_TEST_PUBLIC_PDF')=='1' and acl.is_file():
   js("document.getElementById('status').textContent='';delete window.layout;delete window.layoutError")
   result=extract(acl)
   (run/'acl.json').write_text(json.dumps(result,ensure_ascii=False,indent=2),encoding='utf-8')

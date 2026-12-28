@@ -117,6 +117,15 @@ function hasEvidence(spans:LocalMathSpan[]){
 }
 /** Source-only layout reconstruction. Undefined means use the original crop
  * or unaltered source; it is NOT a request for language-model reconstruction. */
+/** Explicit printed script + a single-letter relation, without inferring
+ * missing operators or ambiguous flattened x i notation. A trailing printed
+ * equation number is separated only when the whole source matches. */
+export function deriveExplicitDisplayEquation(source:string):{latex:string;number:string}|undefined{
+  const m=source.trim().match(/^([A-Za-z])\s*=\s*((?:[A-Za-z]\s+)?[A-Za-z])([_^])([A-Za-z0-9]{1,3})(?:\s+\(([A-Z]?\d{1,3}(?:\.\d+)?)\))?$/)
+  if(!m)return
+  const latex=m[1]+' = '+m[2]+m[3]+'{'+m[4]+'}'
+  return renderMathHtml(latex)?{latex,number:m[5]??''}:undefined
+}
 export function deriveVerifiedLocalMath(spans:LocalMathSpan[],source:string,paths:number[][]=[]):string|undefined{
   if(!spans.length||spans.length>80||source.length>350||!hasEvidence(spans))return
   if(spans.some(s=>!mathChars.test(s.text)||prose.test(s.text)&&!knownFunctions.test(s.text)))return
