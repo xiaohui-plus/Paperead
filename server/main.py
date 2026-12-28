@@ -1455,6 +1455,24 @@ async def list_papers() -> dict:
     return {"papers": papers, "mock": MOCK}
 
 
+def _validate_pdf_original(data: bytes) -> None:
+    """Accept small real PDFs, reject truncated/spoofed files before any library write."""
+    invalid = "PDF 结构不完整或文件已损坏，请重新下载或导出"
+    if not re.search(rb"%PDF-[12]\.[0-9]", data[:1024]) or not data[-8192:].rstrip(b"\x00\t\n\x0c\r ").endswith(b"%%EOF"):
+        raise docx_import.DocxImportError(invalid)
+    try:
+        with pymupdf.open(stream=data, filetype="pdf") as document:
+            if not document.is_pdf or document.page_count < 1 or document.is_repaired:
+                raise ValueError("invalid PDF structure")
+            # Preserve existing handling of structurally valid password-protected PDFs.
+            if not document.needs_pass:
+                document.load_page(0)
+                if document.page_count > 1:
+                    document.load_page(document.page_count - 1)
+    except Exception as exc:
+        raise docx_import.DocxImportError(invalid) from exc
+
+
 async def _import_library_document(
     name: str, data: bytes, folder_id: str | None, cfg: LLMConfig | None,
 ) -> dict:
@@ -1474,8 +1492,7 @@ async def _import_library_document(
         meta["docx_sha256"] = digest
         name = Path(name.replace(chr(92), "/")).stem + ".pdf"
     elif suffix == ".pdf":
-        if len(data) < 1024:
-            raise docx_import.DocxImportError("文件太小，可能不是有效 PDF")
+        await asyncio.to_thread(_validate_pdf_original, data)
         existing = None
     else:
         raise docx_import.DocxImportError("仅支持 PDF / DOCX")

@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 
 import pytest
+import pymupdf
 
 from server.store import (
     FolderExistsError,
@@ -186,7 +187,9 @@ def test_api_errors(api):
 def test_upload_into_folder(api):
     client, store = api
     folder = client.post("/api/folders", json={"name": "免疫治疗"}).json()
-    payload = b"%PDF-1.4\n" + b"x" * 2048
+    with pymupdf.open() as document:
+        document.new_page().insert_text((40, 40), "Folder upload fixture")
+        payload = document.tobytes()
 
     res = client.post(
         "/api/papers/upload",
