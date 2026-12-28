@@ -397,7 +397,7 @@ try:
  print('PASS different account same path/length/ETag never reuses earlier account display or saved ID; disconnect preserves both account folders',flush=True)
  a=Browser('desktop');wait(lambda:a.js("!!document.querySelector('[data-library-file-import]')"),45);cloud_home(a);show_uploaded(a)
  wait(lambda:a.js("document.querySelector('.nutstore-file-list')?.innerText.includes('V2 Mobile Synthetic')"),60,'desktop after phone offline')
- gets=select_inspector(a,'V2 Mobile Synthetic');a.click('.cloud-inspector-actions .btn.primary');dest=wait(lambda:next((r for r in store.list() if r.get('title')=='V2 Mobile Synthetic'),None),75,'desktop exact reverse cloud save')
+ gets=select_inspector(a,'V2 Mobile Synthetic');a.click('.cloud-compact-save');dest=wait(lambda:next((r for r in store.list() if r.get('title')=='V2 Mobile Synthetic'),None),75,'desktop exact reverse cloud save')
  assert store.pdf_path(dest['id']).read_bytes()==mobile_file.read_bytes()
  assert get_count()>gets;close_inspector(a);disconnect(a,False);assert len(cloud_files())==2
  records=[json.loads(l) for l in logfile.read_text('utf8').splitlines()]
