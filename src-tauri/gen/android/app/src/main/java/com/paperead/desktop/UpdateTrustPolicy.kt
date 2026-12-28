@@ -25,6 +25,13 @@ internal object UpdateTrustPolicy {
     fun validDigest(digest: String): Boolean = digestPattern.matches(digest)
     fun validSize(size: Long): Boolean = size in 1..MAX_APK_BYTES
 
+    // Never retry/fallback to mirrors after an integrity/TLS error or explicit safety gate.
+    // All allowed mirrors must still carry exactly the manifest SHA and verified app identity.
+    fun retryableTransport(status:Int?,transportInterrupted:Boolean):Boolean =
+        status in setOf(408,429,502,504) || (status==null && transportInterrupted)
+    fun mirrorAllowed(status:Int?,transportInterrupted:Boolean):Boolean =
+        status==404 || retryableTransport(status,transportInterrupted)
+
     private fun secureUrl(value: String): URL? = try {
         URL(value).takeIf { it.protocol == "https" && it.userInfo == null && it.ref == null && (it.port == -1 || it.port == 443) }
     } catch (_: Exception) { null }

@@ -38,6 +38,9 @@ pub fn run() {
                 llm_stream::llm_cancel,
                 apk_updater::check_apk_update,
                 apk_updater::install_apk_update,
+                apk_updater::get_apk_update_status,
+                apk_updater::cancel_apk_update,
+                apk_updater::open_apk_install_settings,
                 sync_background::native_sync_background,
                 nutstore::nutstore_request,
                 zotero_cloud::zotero_cloud_request

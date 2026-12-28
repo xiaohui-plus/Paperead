@@ -24,6 +24,8 @@ export interface UpdateProgressEvent {
   percent?: number
   message?: string
   source?: string
+  attempt?: number
+  active?: boolean
 }
 
 /** 已经进入安装/启动的阶段：不允许再被“下载/检查”事件拉回去。 */
@@ -46,11 +48,14 @@ export function mergeInstallProgress<T extends UpdateProgressEvent>(
   if (next.source && next.source !== 'manual') return prev
 
   // 终态/失败直接透传：它们决定一次更新的结局。
-  if (next.stage === 'failed' || next.stage === 'up-to-date' || next.stage === 'ready') {
+  if (['failed','up-to-date','ready','cancelled','installer-opened','permission-required','unavailable','cancelling'].includes(next.stage)) {
     return next
   }
 
   if (!prev) return next
+
+  // 原生镜像或原子重下是新的真实下载会话，进度不能继承旧字节。
+  if (next.stage==='downloading' && Number(next.attempt)>Number(prev.attempt||0)) return next
 
   // 阶段不倒流：已经安装/启动后，不再接受下载或检查事件。
   if (LATE_STAGES.has(prev.stage) && (next.stage === 'downloading' || next.stage === 'checking')) {

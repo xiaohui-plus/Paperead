@@ -3,6 +3,11 @@ import './settings-mobile.css'
 import { BookOpenText, Cpu, Database, FileSearch, FolderSync, LayoutTemplate, LifeBuoy, ChevronDown, type LucideIcon } from 'lucide-react'
 import {
   BUNDLED_VERSION,
+  UpdateActionError,
+  watchAndroidUpdateProgress,
+  getAndroidUpdateStatus,
+  cancelApkUpdate,
+  openApkInstallSettings,
   canInstallInApp,
   checkUpdate,
   formatCheckTime,
@@ -237,7 +242,12 @@ function draftProfile(editor: EditorState, saved?: ModelProfile): ModelProfile {
 }
 
 function installButtonText(progress: UpdateProgress | null, android: boolean): string {
-  if (android) return '正在下载安装包…'
+  if (android) {
+    if(progress?.stage==='downloading')return `正在下载 ${progress.percent??0}%`
+    if(progress?.stage==='installing')return '校验安装包…'
+    if(progress?.stage==='cancelling')return '正在取消…'
+    return '正在确认安全版本…'
+  }
   switch (progress?.stage) {
     case 'downloading':
       return `正在下载 ${progress.percent ?? 0}%`
@@ -252,11 +262,14 @@ function installButtonText(progress: UpdateProgress | null, android: boolean): s
 
 function installHintText(progress: UpdateProgress | null, android: boolean): string {
   if (android) {
-    return '正在下载安装包，完成后会调起系统安装器，请在系统弹窗里确认安装。'
+    if(progress?.stage==='downloading'&&progress.total) {
+      return `${(Number(progress.downloaded||0)/1048576).toFixed(1)} / ${(progress.total/1048576).toFixed(1)} MB · ${progress.message||'正在下载'}`
+    }
+    return progress?.message||'正在确认版本，下载完成后在系统安装页面确认。'
   }
   switch (progress?.stage) {
     case 'downloading':
-      return `正在从 Gitee 下载安装包（${progress.percent ?? 0}%），下载完成后会自动退出并启动安装程序。`
+      return `正在下载安装包（${progress.percent ?? 0}%），下载完成后会自动退出并启动安装程序。`
     case 'installing':
       return '安装包已下载完成，正在校验签名并启动安装程序。'
     case 'launching':
@@ -360,6 +373,10 @@ export function SettingsDialog({
   )
   const [updateChecking, setUpdateChecking] = useState(false)
   const [updateError, setUpdateError] = useState('')
+  const [quietUpdateFailure,setQuietUpdateFailure]=useState(false)
+  const checkedInDialog=useRef(0)
+  const checkInDialog=useRef(false)
+  const installInDialog=useRef(false)
   const [installing, setInstalling] = useState(false)
   const [installError, setInstallError] = useState('')
   const [installProgress, setInstallProgress] = useState<UpdateProgress | null>(null)
@@ -482,13 +499,16 @@ export function SettingsDialog({
     setTest({ kind: 'idle' })
     setSelections({})
     setUpdateError('')
-    setInstalling(false)
-    setInstallError('')
-    setInstallProgress(null)
+    setQuietUpdateFailure(false)
+    if(!isAndroidApp()){setInstalling(false);setInstallError('');setInstallProgress(null)}
 
   }, [open, initialKind, requestedKind, initialConnection])
 
-  const runUpdateCheck = useCallback(async (force = false) => {
+  const runUpdateCheck = useCallback(async (force = false, quiet=false) => {
+    if(checkInDialog.current)return null
+    checkInDialog.current=true
+    checkedInDialog.current=Date.now()
+    setQuietUpdateFailure(false)
     setUpdateChecking(true)
     setUpdateError('')
     try {
@@ -498,9 +518,11 @@ export function SettingsDialog({
       setUpdateCheckedAt(Number(data.checked_at) || Date.now())
       return data
     } catch (e) {
-      setUpdateError(errorText(e, '检查更新失败'))
+      if(quiet){setQuietUpdateFailure(true);setUpdateInfo(null)}
+      else { if(isAndroidApp())setUpdateInfo(null);setUpdateError(errorText(e, '检查更新失败，请稍后重试。')) }
       return null
     } finally {
+      checkInDialog.current=false
       setUpdateChecking(false)
     }
   }, [])
@@ -530,7 +552,7 @@ export function SettingsDialog({
         setUpdateInfo(null)
         setUpdateCheckedAt(0)
       }
-      if (!cached || !sameVersion || Date.now() - cached.checkedAt >= UPDATE_RECHECK_MS) {
+      if (!isAndroidApp()&&(!cached || !sameVersion || Date.now() - cached.checkedAt >= UPDATE_RECHECK_MS)) {
         void runUpdateCheck(true)
       }
     })()
@@ -538,6 +560,34 @@ export function SettingsDialog({
       cancelled = true
     }
   }, [open, runUpdateCheck])
+
+  // Android opening unrelated settings never spams update requests or red banners.
+  useEffect(()=>{
+    if(!open||!isAndroidApp()||tab!=='about'||aboutSection!=='version'||installing)return
+    const cache=loadUpdateCache()
+    if((!cache||Date.now()-cache.checkedAt>=UPDATE_RECHECK_MS)&&Date.now()-checkedInDialog.current>=UPDATE_RECHECK_MS) {
+      void runUpdateCheck(false,true)
+    }
+  },[open,tab,aboutSection,installing,runUpdateCheck])
+
+  // The native operation belongs to the app, not this dialog. Closing/reopening
+  // Settings preserves a true download state; a system installer cancel is retryable.
+  useEffect(()=>{
+    if(!open||!isAndroidApp())return
+    const unsubscribe=watchAndroidUpdateProgress(p=>{
+      setInstallProgress(p)
+      setInstalling(Boolean(p.active))
+      if(p.stage==='failed')setInstallError(p.message||'更新失败，请重试。')
+      else if(p.stage!=='idle')setInstallError('')
+      if(p.stage==='unavailable'){
+        setUpdateInfo(old=>old?{...old,has_update:false,availability:'unavailable',unavailable_reason:p.message}:old)
+      }
+    })
+    const refreshStatus=()=>void getAndroidUpdateStatus()
+    refreshStatus()
+    window.addEventListener('focus',refreshStatus)
+    return ()=>{unsubscribe();window.removeEventListener('focus',refreshStatus)}
+  },[open])
 
   // 存量配置补同步：已经配好回答模型的用户，打开设置时也把「支持识图」的
   // 回答模型补进识图列表。只补缺失项，不覆盖用户已选的识图模型。
@@ -552,6 +602,8 @@ export function SettingsDialog({
   }, [open, settings])
 
   const installUpdate = async () => {
+    if(installInDialog.current||installing||updateChecking)return
+    installInDialog.current=true
     setInstalling(true)
     setInstallError('')
     setInstallProgress({ stage: 'checking', message: '正在检查更新…' })
@@ -559,13 +611,19 @@ export function SettingsDialog({
       // 只消费本次主动更新产生的事件：后台预下载与帮助菜单也会广播同一事件，
       // 混进来会让百分比在两个下载链路之间来回跳。
       if (progress.source && progress.source !== 'manual') return
-      setInstallProgress((prev) => mergeInstallProgress(prev, progress))
+      setInstallProgress((prev) => isAndroidApp()?progress:mergeInstallProgress(prev, progress))
+      if(isAndroidApp()&&typeof progress.active==='boolean')setInstalling(progress.active)
       if (progress.stage === 'failed' && progress.message) {
         setInstallError(progress.message)
       }
     }
     try {
       await installUpdateInApp(updateInfo ?? undefined, report)
+      if(isAndroidApp()){
+        setInstalling(false)
+        // The native watcher already supplied either ready (backgrounded) or installer-opened.
+        return
+      }
       // Rust 成功返回意味着安装器已经调度，保持「即将退出」状态直到程序关闭。
       setInstallProgress((prev) =>
         prev?.stage === 'launching'
@@ -574,7 +632,22 @@ export function SettingsDialog({
       )
 
     } catch (e) {
-      const message = errorText(e, '自动更新失败，请下载安装包')
+      if(isAndroidApp()&&e instanceof UpdateActionError){
+        setInstalling(false)
+        if(e.code==='permission_required'||e.code==='cancelled'||e.code==='unavailable'){
+          const stage=e.code==='permission_required'?'permission-required':e.code==='cancelled'?'cancelled':'unavailable'
+          setInstallProgress({stage,message:e.message,error_code:e.code,active:false})
+          setInstallError('')
+          if(e.code==='unavailable')setUpdateInfo(old=>old?{...old,has_update:false,availability:'unavailable',unavailable_reason:e.message}:old)
+          return
+        }
+        if(e.code==='manifest_changed'){
+          setInstallProgress(null);setInstallError('')
+          void runUpdateCheck(true)
+          return
+        }
+      }
+      const message = errorText(e, '自动更新失败，请稍后重试。')
       if (message.includes('已是最新')) {
         // 缓存里的「有新版本」可能已经过期，立即按真实清单刷新。
         setInstallProgress(null)
@@ -584,7 +657,7 @@ export function SettingsDialog({
       }
       setInstallError(message)
       setInstalling(false)
-    }
+    } finally { installInDialog.current=false }
   }
 
   const openCategory = useCallback((next: SettingsTab) => {
@@ -1480,11 +1553,15 @@ export function SettingsDialog({
                   {updateChecking ? (
                     <span className="update-status is-muted">检查中…</span>
                   ) : updateError ? (
-                    <span className="update-status is-warn">检查失败</span>
+                    <span className={isAndroidApp()?"update-status is-muted":"update-status is-warn"}>{isAndroidApp()?"检查未完成":"检查失败"}</span>
                   ) : updateInfo?.has_update ? (
                     <span className="update-status is-new">
                       可更新至 v{updateInfo.latest}
                     </span>
+                  ) : updateInfo?.availability==='unavailable' ? (
+                    <span className="update-status is-muted">暂无可用安全更新</span>
+                  ) : quietUpdateFailure ? (
+                    <span className="update-status is-muted">暂未获取更新</span>
                   ) : updateInfo ? (
                     <span className="update-status is-latest">
                       <IconCheck /> 已是最新版本
@@ -1494,27 +1571,32 @@ export function SettingsDialog({
                   )}
                 </div>
                 <span className="update-time">
-                  上次检查：{formatCheckTime(updateCheckedAt)} · Gitee
+                  上次检查：{formatCheckTime(updateCheckedAt)}
                   {updateInfo?.cached ? ' · 当天缓存' : ''}
                 </span>
               </div>
               <button
                 className="btn update-check-btn"
                 onClick={() => void runUpdateCheck(true)}
-                disabled={updateChecking}
+                disabled={updateChecking||installing}
               >
-                {updateChecking ? '检查中…' : '检查更新'}
+                {updateChecking ? '检查中…' : updateError&&isAndroidApp()?'重试检查':'检查更新'}
               </button>
             </section>
 
             {updateError && (
               <div className="update-error">
-                从 Gitee 检查失败：{updateError}
-                <br />
-                可以稍后重试，或直接打开发布页查看。
+                {updateError}
+                {!isAndroidApp()&&<><br />请检查网络后重试，或打开官网查看。</>}
               </div>
             )}
 
+            {updateInfo?.availability==='unavailable'&&<div className="update-notice">{updateInfo.unavailable_reason||'暂无可用安全更新。'}</div>}
+            {quietUpdateFailure&&!updateError&&<div className="update-notice">未能连接更新服务，可稍后自动重试，或点击「检查更新」。</div>}
+            {installing&&!updateInfo?.has_update&&<div className="update-notice">
+              {installHintText(installProgress,true)}
+              <button className="btn" onClick={()=>void cancelApkUpdate().catch(e=>setInstallError(errorText(e,'无法取消，请稍候。')))} disabled={installProgress?.stage==='cancelling'}>取消下载</button>
+            </div>}
             {updateInfo?.has_update && !updateError && (
               <section className="update-release">
                 <div className="update-release-head">
@@ -1538,9 +1620,13 @@ export function SettingsDialog({
                     <button
                       className="btn primary"
                       onClick={() => void installUpdate()}
-                      disabled={installing}
+                      disabled={installing||updateChecking}
                     >
-                      {installing ? installButtonText(installProgress, isAndroidApp()) : `立即更新到 v${updateInfo.latest}`}
+                      {installing ? installButtonText(installProgress, isAndroidApp()) :
+                        isAndroidApp()&&installProgress?.stage==='permission-required'?'重试更新':
+                        isAndroidApp()&&installProgress?.stage==='installer-opened'?'重新打开安装器':
+                        isAndroidApp()&&installProgress?.stage==='ready'?'安装更新':
+                        installError?'重试更新':`立即更新到 v${updateInfo.latest}`}
                     </button>
                   ) : (
                     <a
@@ -1555,17 +1641,17 @@ export function SettingsDialog({
                   {canInstallInApp() && !installing && (
                     <a
                       className="update-alt-link"
-                      href={updateInfo.url || updateInfo.release_url}
+                      href={isAndroidApp()?updateInfo.release_url:(updateInfo.url || updateInfo.release_url)}
                       target="_blank"
                       rel="noreferrer"
                     >
-                      手动下载
+                      {isAndroidApp()?'官网下载':'手动下载'}
                     </a>
                   )}
                 </div>
                 {installing && (
                   <div className="update-install">
-                    {!isAndroidApp() && installProgress?.stage === 'downloading' ? (
+                    {installProgress?.stage === 'downloading' ? (
                       <div
                         className="update-progress"
                         role="progressbar"
@@ -1584,14 +1670,18 @@ export function SettingsDialog({
                         />
                       </div>
                     ) : null}
-                    <p className="update-install-hint">
-                      {installHintText(installProgress, isAndroidApp())}
-                    </p>
+                    <p className="update-install-hint">{installHintText(installProgress,isAndroidApp())}</p>
+                    {isAndroidApp()&&<button className="btn" disabled={installProgress?.stage==='cancelling'}
+                        onClick={()=>void cancelApkUpdate().catch(e=>setInstallError(errorText(e,'无法取消，请稍候。')))}>取消下载</button>}
                   </div>
                 )}
-                {installError && (
-                  <div className="update-error">更新失败：{installError}</div>
-                )}
+                {isAndroidApp()&&!installing&&installProgress?.stage==='permission-required'&&(
+                  <div className="update-notice"><span>{installProgress.permission_granted?'权限已开启，可以重试。':'需要允许 Paperead 安装未知应用，返回后点击重试。'}</span>
+                    {!installProgress.permission_granted&&<button className="btn" onClick={()=>void openApkInstallSettings().catch(e=>setInstallError(errorText(e,'请前往系统设置授权。')))}>去授权</button>}
+                  </div>)}
+                {isAndroidApp()&&!installing&&['cancelled','installer-opened','ready'].includes(installProgress?.stage||'')&&
+                  <div className="update-notice">{installProgress?.message}</div>}
+                {installError && (<div className="update-error">{installError}</div>)}
               </section>
             )}
 
@@ -1608,7 +1698,7 @@ export function SettingsDialog({
               <a
                 href={
                   updateInfo?.release_url ||
-                  'https://github.com/xiaohui-plus/Paperead/releases/latest'
+                  'https://paperead.cn/'
                 }
                 target="_blank"
                 rel="noreferrer"
