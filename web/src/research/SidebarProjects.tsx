@@ -29,7 +29,17 @@ interface Props {
 type SessionBucket = { items: SessionSummary[]; loading: boolean; error: string | null }
 type RenameTarget = { project: ProjectSummary; session: SessionSummary; draft: string }
 
-const expandedKey = (_kind: ProjectKind) => 'paperead:project-list-expanded:v2'
+const expandedKey = (_kind: ProjectKind) => 'paperead:project-list-expanded:v3'
+const HISTORY_KEY = 'paperead:project-history-expanded:v1'
+const DEFAULT_OPEN_PROJECTS = 3
+const RECENT_HISTORY_LIMIT = 3
+
+function readHistoryExpanded(): string[] {
+  try {
+    const value: unknown = JSON.parse(localStorage.getItem(HISTORY_KEY) || '[]')
+    return Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : []
+  } catch { return [] }
+}
 
 function readExpanded(kind: ProjectKind): string[] | null {
   try {
@@ -62,6 +72,7 @@ export function SidebarProjects({
   const initial = useRef(readExpanded(kind)).current
   const seeded = useRef(initial !== null)
   const [expanded, setExpanded] = useState<string[]>(initial ?? [])
+  const [historyExpanded, setHistoryExpanded] = useState<string[]>(readHistoryExpanded)
   const [sectionOpen, setSectionOpen] = useState(true)
   const [buckets, setBuckets] = useState<Record<string, SessionBucket>>({})
   const bucketsRef = useRef<Record<string, SessionBucket>>({})
@@ -97,6 +108,8 @@ export function SidebarProjects({
     return () => { controller.abort(); window.clearTimeout(timer) }
   }, [searchOpen, searchText])
   const treeRef = useRef<HTMLDivElement>(null)
+  const listRef = useRef<HTMLElement>(null)
+  const lastAutoScroll = useRef('')
   const renameRef = useRef<HTMLInputElement>(null)
   const mutationBusy = useRef(false)
   const renameCancelled = useRef(false)
@@ -132,19 +145,40 @@ export function SidebarProjects({
     }
   }, [storeBucket])
 
-  // The flat project list starts expanded; explicit user collapses persist.
-  // An active deep link is always made visible.
+  // Only the newest three projects are expanded when the layout is first
+  // used. The active project is kept visible and later explicit folds persist.
   useEffect(() => {
     if (!seeded.current && projects.length > 0) {
       seeded.current = true
-      setExpanded(prev => [...new Set([...prev, ...projects.map(p => p.id)])])
+      setExpanded(prev => [...new Set([...prev, ...projects.slice(0, DEFAULT_OPEN_PROJECTS).map(p => p.id), ...(activeId ? [activeId] : [])])])
     }
   }, [projects, activeId])
   useEffect(() => {
     if (!activeId) return
-    seeded.current = true
     setExpanded(prev => prev.includes(activeId) ? prev : [...prev, activeId])
   }, [activeId])
+  useEffect(() => {
+    try { localStorage.setItem(HISTORY_KEY, JSON.stringify(historyExpanded)) } catch { /* private windows */ }
+  }, [historyExpanded])
+
+  // Reveal a selected older session only within this list. Do not yank the
+  // scroll position during routine title polling or while the user scrolls.
+  useEffect(() => {
+    if (!activeId || !sectionOpen || searching) return
+    const key = activeId + ':' + (activeSessionId || '')
+    if (lastAutoScroll.current === key) return
+    const list = listRef.current
+    if (!list) return
+    const node = activeSessionId
+      ? Array.from(list.querySelectorAll<HTMLElement>('[data-session-id]')).find(el => el.dataset.sessionId === activeSessionId)
+      : Array.from(list.querySelectorAll<HTMLElement>('[data-project-id]')).find(el => el.dataset.projectId === activeId)?.querySelector<HTMLElement>('.research-project-row')
+    if (!node) return
+    lastAutoScroll.current = key
+    const row = node.getBoundingClientRect(), frame = list.getBoundingClientRect()
+    if (row.top < frame.top) list.scrollTop -= frame.top - row.top + 4
+    else if (row.bottom > frame.bottom) list.scrollTop += row.bottom - frame.bottom + 4
+  }, [activeId, activeSessionId, buckets, expanded, sectionOpen, searching])
+
   useEffect(() => {
     if (!seeded.current) return
     try { localStorage.setItem(expandedKey(kind), JSON.stringify(expanded)) } catch { /* private windows */ }
@@ -262,7 +296,7 @@ export function SidebarProjects({
   }
 
   return (
-    <div ref={treeRef} className="library-folders project-section research-project-tree" data-kind={kind}>
+    <div ref={treeRef} className="library-folders project-section research-project-tree" data-kind={kind} data-searching={searching}>
       <div className="folders-head research-project-heading">
         <button type="button" className="research-section-toggle" aria-expanded={sectionOpen} aria-controls="research-project-list"
           title={sectionOpen ? '折叠项目列表' : '展开项目列表'} onClick={() => { setSectionOpen(v => !v); setSearchOpen(false); setSearchText('') }}>
@@ -298,10 +332,20 @@ export function SidebarProjects({
       )}
       {actionError && <p className="research-tree-error" role="alert">{actionError}</p>}
       {sectionOpen && !searching && projects.length > 0 && (
-        <nav id="research-project-list" className="project-list" aria-label="项目及会话">
+        <nav ref={listRef} id="research-project-list" className="project-list" aria-label="项目及会话">
           {projects.map(project => {
             const open = expanded.includes(project.id)
             const bucket = buckets[project.id]
+            const sessions = bucket?.items ?? []
+            const showHistory = historyExpanded.includes(project.id)
+            const recent = sessions.slice(0, RECENT_HISTORY_LIMIT)
+            // Keep the selected older conversation and an active rename visible
+            // even after folding; the remaining older rows stay collapsed.
+            const pinned = sessions.filter(session =>
+              ((project.id === activeId && session.id === activeSessionId) || session.id === rename?.session.id)
+              && !recent.some(row => row.id === session.id))
+            const visibleSessions = showHistory ? sessions : [...recent, ...pinned]
+            const hiddenCount = sessions.length - visibleSessions.length
             const projectKey = 'p:' + project.id
             return (
               <div className="research-project-node" data-project-id={project.id} key={project.id} data-active={project.id === activeId}>
@@ -335,7 +379,8 @@ export function SidebarProjects({
                   <div className="research-project-sessions" id={'project-sessions-'+project.id}>
                     {bucket?.loading && !bucket.items.length && <span className="research-tree-loading" role="status">加载会话…</span>}
                     {bucket?.error && <div className="research-tree-error" role="status"><span>{bucket.error}</span><button type="button" onClick={()=>void loadSessions(project.id,{force:true})}>重试</button></div>}
-                    {bucket?.items.map(session => {
+                    <div id={'project-history-'+project.id} className="research-history-rows">
+                    {visibleSessions.map(session => {
                       const sessionKey = 's:' + session.id
                       const current = project.id === activeId && session.id === activeSessionId
                       return <div key={session.id} data-session-id={session.id} data-active={current} className="research-session-node">
@@ -377,6 +422,15 @@ export function SidebarProjects({
                         )}
                       </div>
                     })}
+                    </div>
+                    {(hiddenCount > 0 || (showHistory && sessions.length > RECENT_HISTORY_LIMIT)) && (
+                      <button type="button" className="research-history-toggle"
+                        aria-expanded={showHistory} aria-controls={'project-history-'+project.id}
+                        title={showHistory ? '收起较早历史记录' : '展开较早历史记录'}
+                        onClick={() => setHistoryExpanded(prev => showHistory ? prev.filter(id => id !== project.id) : [...prev, project.id])}>
+                        <IconChevron /><span>{showHistory ? '收起历史' : hiddenCount > 0 ? '更多历史 · ' + hiddenCount : '展开历史'}</span>
+                      </button>
+                    )}
                   </div>
                 )}
               </div>

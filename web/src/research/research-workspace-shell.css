@@ -9,7 +9,9 @@ html[data-sidebar='collapsed'] .library.research-shell.workspace-glass { --libra
 .research-shell .research-project-tree {
   display: flex;
   flex-direction: column;
+  flex: 1 1 auto;
   min-height: 0;
+  overflow: hidden;
   margin-top: 18px;
   padding-inline: 1px;
   color: var(--dsw-alias-label-secondary, #42474f);
@@ -43,14 +45,19 @@ html[data-sidebar='collapsed'] .library.research-shell.workspace-glass { --libra
   flex-direction: column;
   align-items: stretch;
   gap: 5px;
+  flex: 1 1 auto;
   min-width: 0;
   min-height: 0;
   overflow-y: auto;
+  overscroll-behavior-y: contain;
   overflow-x: hidden;
   padding: 0 1px 6px;
   scrollbar-width: thin;
+  scrollbar-color: transparent transparent;
 }
-.research-project-node { min-width: 0; }
+.research-shell .research-project-tree .project-list:hover,
+.research-shell .research-project-tree .project-list:focus-within { scrollbar-color: rgb(130 144 159 / .37) transparent; }
+.research-project-node { min-width: 0; flex: 0 0 auto; }
 .research-project-row, .research-session-row {
   position: relative;
   display: flex;
@@ -253,3 +260,32 @@ html[data-sidebar='collapsed'] .library.research-shell.workspace-glass { --libra
 .research-session-search-hits button:hover { background: var(--dsw-alias-interactive-bg-hover, #e9edf3); }
 .research-session-search-hits strong, .research-session-search-hits span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 400; }
 .research-session-search-hits span, .research-session-search-hits small { opacity: .7; font-size: 11px; }
+
+
+/* The navigation and bottom settings stay still; only the project list
+   owns vertical wheel/touch scrolling, including when history is expanded. */
+@media(min-width:901px) {
+  .research-shell.workspace-glass .library-side:not([data-collapsed=true]) .library-side-body { overflow:hidden; }
+  .research-shell.workspace-glass .library-side .library-nav { flex:0 0 auto; }
+}
+.research-history-rows { min-width:0; }
+.research-history-toggle {
+  margin:0 4px 1px 32px; padding:2px 3px; min-height:22px;
+  display:flex; align-items:center; gap:4px; border:0; border-radius:5px;
+  background:transparent; color:var(--dsw-alias-label-tertiary,#9398a2);
+  font-size:10.5px; font-weight:400; text-align:left; cursor:pointer;
+}
+.research-history-toggle svg { width:10px; height:10px; transform:rotate(90deg); }
+.research-history-toggle[aria-expanded=true] svg { transform:rotate(-90deg); }
+.research-history-toggle:hover { background:rgb(128 138 151 / .08); color:var(--dsw-alias-label-secondary,#626b77); }
+.research-project-tree[data-searching=true] .research-session-search {
+  flex:1 1 auto; min-height:0; display:flex; flex-direction:column; overflow:hidden;
+}
+.research-project-tree[data-searching=true] .research-session-search > input { flex:none; }
+.research-project-tree[data-searching=true] .research-session-search-hits {
+  flex:1 1 auto; min-height:0; max-height:none; overflow-y:auto; overscroll-behavior-y:contain;
+}
+@media (hover:none), (pointer:coarse) {
+  .research-shell .research-project-tree .project-list { scrollbar-color:rgb(130 144 159 / .37) transparent; }
+  .research-history-toggle { min-height:30px; }
+}

@@ -11,6 +11,12 @@ run=root/'.tmp'/('unified-research-e2e-'+uuid.uuid4().hex[:8])
 run.mkdir(parents=True)
 data=run/'data'; data.mkdir()
 store=ResearchStore(data/'research')
+# Older projects make the real project rail overflow without modifying user data.
+older=[]
+for index in range(15):
+ p=store.create_project('research','Archived-style synthetic project '+str(index+1).zfill(2))
+ store.create_session(p['id'],'Synthetic history')
+ older.append(p['id'])
 research=store.create_project('research','Synthetic Research Project')
 review=store.create_project('review','Synthetic Review Project')
 first=store.create_session(research['id'],'Research session')
@@ -23,6 +29,8 @@ store.create_session(research['id'],'分析实验数据与方法')
 store.create_session(research['id'],'比较论文的关键贡献')
 store.create_session(review['id'],'构建综述大纲')
 store.create_session(review['id'],'整理文献引用与证据')
+for index in range(6):
+ store.create_session(research['id'],'Older synthetic research history '+str(index+1))
 payload=b'# Synthetic review file\nVerified download.\n'
 (store.workspace_root(review['id'])/'review-result.md').write_bytes(payload)
 for session,label in [(first,'Research history'),(second,'Review history')]:
@@ -34,6 +42,10 @@ for session,label in [(first,'Research history'),(second,'Review history')]:
       {'type':'tool.end','turn':1,'callId':'write-one','name':'write','result':'success','meta':{'diffs':[{'path':'review-result.md'}]}}] if session==second else []),
    {'type':'turn.end','turn':1,'reason':'stop'}]:
   store.append_event(session['id'],event)
+# The catalog sorts in whole seconds; explicit fixture ages make the test deterministic.
+with store._db() as conn:
+ for i,pid in enumerate(older):conn.execute('UPDATE projects SET updated_at=? WHERE id=?',(10+i,pid))
+ conn.execute('UPDATE sessions SET updated_at=? WHERE id=?',(1,first['id']))
 def wait(fn,timeout=40):
  end=time.monotonic()+timeout;err=None
  while time.monotonic()<end:
@@ -102,6 +114,31 @@ try:
  assert js("Array.from(document.querySelectorAll('.research-session-link')).every(e=>!e.querySelector('svg')&&getComputedStyle(e).fontWeight==='400')")
  assert js("getComputedStyle(document.querySelector('.research-project-sessions')).borderLeftWidth==='0px'")
  snap('sidebar-normal.png')
+ # Only three recent groups and three recent histories per group start visible.
+ assert js("document.querySelectorAll('.research-project-node').length===18")
+ research_selector='[data-project-id="'+research['id']+'"]'
+ history_toggle=research_selector+' .research-history-toggle'
+ assert js("document.querySelectorAll("+json.dumps(research_selector+" .research-session-link")+").length===3")
+ assert js("!document.querySelector("+json.dumps('[data-session-id="'+first['id']+'"]')+")")
+ click(history_toggle)
+ wait(lambda:js("document.querySelectorAll("+json.dumps(research_selector+" .research-session-link")+").length===9"))
+ snap('history-expanded.png')
+ cdp('Page.reload')
+ expect('今天想研究什么？')
+ wait(lambda:js("document.querySelectorAll("+json.dumps(research_selector+" .research-session-link")+").length===9"))
+ click(history_toggle)
+ wait(lambda:js("document.querySelectorAll("+json.dumps(research_selector+" .research-session-link")+").length===3"))
+ # Actual wheel scroll moves only the project list, not upper navigation/footer.
+ frame=js("(()=>{const r=document.querySelector('.research-project-tree .project-list').getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2,nav:document.querySelector('.library-nav').getBoundingClientRect().top,footer:document.querySelector('.library-settings').getBoundingClientRect().top}})()")
+ cdp('Input.dispatchMouseEvent',{'type':'mouseWheel','x':frame['x'],'y':frame['y'],'deltaX':0,'deltaY':640})
+ wait(lambda:js("document.querySelector('.research-project-tree .project-list').scrollTop>30"))
+ assert abs(js("document.querySelector('.library-nav').getBoundingClientRect().top")-frame['nav'])<1
+ assert abs(js("document.querySelector('.library-settings').getBoundingClientRect().top")-frame['footer'])<1
+ snap('sidebar-scroll-bottom.png')
+ cdp('Input.dispatchMouseEvent',{'type':'mouseWheel','x':frame['x'],'y':frame['y'],'deltaX':0,'deltaY':-5000})
+ wait(lambda:js("document.querySelector('.research-project-tree .project-list').scrollTop===0"))
+ print('PASS default recent history, expandable persisted history, independent vertical wheel scroll',flush=True)
+
  hover('.research-project-heading')
  wait(lambda:js("getComputedStyle(document.querySelector('[aria-label=\"新建项目\"]')).opacity==='1'"))
  snap('sidebar-header-hover.png')
@@ -165,6 +202,10 @@ try:
   expect(label+' question');expect(label+' answer content.')
   assert js("!!document.querySelector('[data-tour=nav-research][data-active=true]')")
   assert js("getComputedStyle(document.querySelector('.turn-text')).fontSize")=='16px'
+  if label=='Research history':
+   wait(lambda:js("document.querySelectorAll("+json.dumps(research_selector+" .research-session-link")+").length===4"))
+   assert js("!!document.querySelector("+json.dumps('[data-session-id="'+first['id']+'"]')+")")
+   print('PASS selected older history stays visible while other history is folded',flush=True)
   selected=wait(lambda:js("document.querySelector('.research-session-node[data-active=true] .research-session-row')?.getAttribute('class')"))
   assert js("getComputedStyle(document.querySelector('.research-session-node[data-active=true] .research-session-row')).backgroundColor")=='rgb(233, 234, 236)'
   assert js("getComputedStyle(document.querySelector('.research-session-node[data-active=true] .research-session-link')).fontWeight")=='400'
