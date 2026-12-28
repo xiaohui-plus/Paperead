@@ -1,0 +1,78 @@
+/* Cloud account dialogs are a small, content-sized card, not a full-page sync wizard. */
+.modal.sync-modal.cloud-account-modal,
+.settings-page:is([data-layout=compact],[data-layout=tablet]) .modal.sync-modal.cloud-account-modal {
+  width:min(460px,calc(100vw - 24px));max-width:100%;height:auto;min-height:0;
+  max-height:85dvh;border-radius:20px;align-self:center;justify-self:center;
+  flex:0 1 auto;background:#f9fbfe;border:1px solid #dce6f1;box-shadow:0 18px 48px #263e612a;
+}
+.modal-mask:has(.cloud-account-modal),
+.settings-page:is([data-layout=compact],[data-layout=tablet]) .modal-mask:has(.cloud-account-modal) {
+  display:grid;align-items:center;justify-items:center;justify-content:stretch;padding:12px;
+}
+.cloud-account-modal .sync-modal-head,
+.settings-page:is([data-layout=compact],[data-layout=tablet]) .cloud-account-modal .sync-modal-head {
+  align-items:center;padding:12px 14px;gap:8px;background:transparent;border-bottom:1px solid #e2e9f1;
+}
+.cloud-account-modal .sync-modal-title{gap:9px;flex-wrap:nowrap;align-items:center}
+.cloud-account-modal .sync-brand{width:36px;height:36px;border-radius:10px;background:#fff}
+.cloud-account-modal .sync-modal-title h2{font-size:16px;margin:0 0 3px;line-height:1.3}
+.cloud-account-modal .sync-modal-title p{font-size:11.5px;line-height:1.4}
+.cloud-account-modal .sync-modal-body,
+.settings-page:is([data-layout=compact],[data-layout=tablet]) .cloud-account-modal .sync-modal-body {
+  padding:12px 14px 14px;min-height:0;flex:0 1 auto;overflow:auto;overscroll-behavior:contain;
+}
+.cloud-account-modal .file-sync-pane{gap:10px;flex-wrap:nowrap}
+.cloud-account-card{box-sizing:border-box;min-width:0}
+.cloud-account-card.compact{width:100%;margin:0;padding:0;border:0;border-radius:0;background:transparent;gap:10px}
+.cloud-account-modal .cloud-account-card.compact .cloud-account-identity,
+.cloud-account-modal .cloud-account-card.compact .nutstore-hero {
+  padding:7px 0;background:none;border:0;border-radius:0;
+}
+.cloud-account-modal .cloud-account-card.compact .cloud-account-identity[data-connected=false],
+.cloud-account-modal .cloud-account-card.compact .nutstore-hero:not(.is-connected){display:none}
+.cloud-account-card .zotero-connect-account img{width:36px;height:36px}
+.cloud-account-card .zotero-connect-account strong{font-size:15px}
+.cloud-account-card .nutstore-hero{padding:6px 0;border:0;background:none}
+.cloud-account-card .nutstore-symbol{width:36px;height:36px;background:#edf3fa}
+.cloud-account-card .nutstore-hero h3{font-size:15px}
+.cloud-account-card .nutstore-hero p{font-size:12px}
+.cloud-account-card .cloud-account-official {
+  display:flex;align-items:center;justify-content:center;gap:7px;width:100%;min-height:42px;
+  border:1px solid #b9d0e6;color:#20558b;background:#edf5fe;border-radius:10px;
+  text-align:center;font-size:13px;font-weight:600;
+}
+.cloud-account-card .cloud-account-primary {display:flex;align-items:center;justify-content:center;gap:7px;width:100%;min-height:42px;flex:1;min-width:0}
+.cloud-account-card .cloud-account-note{margin:0;font-size:12px;line-height:1.55;color:#65798e}
+.cloud-account-note {color:#65798e;font-size:13px;line-height:1.6}
+.cloud-account-card .cloud-account-form{display:flex;flex-direction:column;gap:9px;min-width:0}
+.cloud-account-field{display:flex;flex-direction:column;gap:5px;font-size:12px;color:#526c84}
+.cloud-account-field .zotero-key-input{padding:0 10px;min-height:44px;box-sizing:border-box}
+.cloud-account-field .zotero-key-input input{padding:0;min-height:42px;font-size:14px;border:0}
+.cloud-account-card .cloud-account-actions{gap:6px}
+.cloud-account-card .cloud-account-actions .btn{flex:1 1 auto;font-size:12px}
+.cloud-account-card .cloud-account-privacy{display:flex;align-items:flex-start;gap:6px;font-size:11px;line-height:1.55;color:#6b8297;padding:3px 0 0}
+.cloud-account-privacy svg{flex:none;margin-top:1px}
+.cloud-account-card .nutstore-help{font-size:12px}
+.nutstore-connect-inline{width:min(440px,100%);margin:24px auto;padding:15px;border-radius:16px;background:#fff9;border:1px solid #dce5f1;box-sizing:border-box}
+.settings-page:is([data-layout=compact],[data-layout=tablet]) .settings-main .cloud-account-targets {
+  grid-template-columns:minmax(0,1fr);gap:6px;
+}
+.cloud-account-targets .file-sync-target{
+  display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:4px 10px;
+  border-radius:10px;padding:10px 11px;background:#ffffffb0;min-height:0;
+}
+.cloud-account-targets .file-sync-target-head{grid-column:1;grid-row:1;gap:9px}
+.cloud-account-targets .file-sync-target-head>div{min-width:0;display:flex;align-items:center;flex-wrap:wrap;gap:5px}
+.cloud-account-targets .file-sync-target-icon{width:28px;height:28px;min-width:28px}
+.cloud-account-targets .file-sync-target-logo{width:25px;height:25px;object-fit:contain}
+.cloud-account-targets .file-sync-target p{grid-column:1;grid-row:2;font-size:11px;line-height:1.4;min-height:0;margin:0;color:#667d92}
+.cloud-account-targets .file-sync-target .btn{grid-column:2;grid-row:1 / span 2;display:flex;justify-content:center;align-items:center;gap:3px;min-height:42px;width:auto;padding:6px 8px;font-size:11px;white-space:nowrap}
+.file-sync-target-badge[data-connected=true]{color:#20774f;background:#e5f4ec}
+@media(max-width:420px){
+  .modal.sync-modal.cloud-account-modal,.settings-page:is([data-layout=compact],[data-layout=tablet]) .modal.sync-modal.cloud-account-modal{width:100%;max-height:calc(100dvh - 24px)}
+  .cloud-account-targets .file-sync-target{padding:8px;gap:4px 6px}
+  .cloud-account-targets .file-sync-target-head{gap:5px}
+  .cloud-account-targets .file-sync-target-icon{width:24px;height:24px;min-width:24px}
+  .cloud-account-targets .file-sync-target p{font-size:11px}
+  .cloud-account-targets .file-sync-target .btn{padding:6px;font-size:11px}
+}

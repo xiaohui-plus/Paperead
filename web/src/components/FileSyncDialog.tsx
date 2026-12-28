@@ -40,6 +40,9 @@ import {
 } from '../lib/scholareadSync'
 import { isMobileShell, mediaUrl } from '../lib/mobile'
 import zoteroIcon from '../assets/zotero.png'
+import nutstoreIcon from '../assets/nutstore.png'
+import {openCloudLibraryPage} from '../lib/cloudAccount'
+import './cloud-account.css'
 import scholareadIcon from '../assets/scholaread.png'
 import phoneIcon from '../assets/phone.svg'
 import { PackageExportPanel, MobileDeviceSyncPanel } from './DeviceSync'
@@ -100,6 +103,7 @@ interface Props {
   onClose: () => void
   onSynced: () => void
   initialTarget?: FileSyncTarget
+  onCloudBrowse?: () => void
 }
 
 type SyncTone = 'zotero' | 'scholaread' | 'phone' | 'nutstore'
@@ -111,8 +115,8 @@ const SYNC_META: Record<
   zotero: {
     mark: 'Z',
     icon: zoteroIcon,
-    title: 'Zotero 同步',
-    desc: '登录 Zotero 后，选择从 Zotero 拉取文献到文库，或把本地文献上传到 Zotero。',
+    title: '连接 Zotero',
+    desc: '浏览云文献 · 按需下载与上传',
   },
   scholaread: {
     mark: 'S',
@@ -120,7 +124,7 @@ const SYNC_META: Record<
     title: '靠岸学术同步',
     desc: '从靠岸学术拉取论文与阅读进度，或把进度写回。',
   },
-  nutstore: {mark:'云',title:'坚果云',desc:'个人云文献库'},
+  nutstore: {mark:'云',icon:nutstoreIcon,title:'连接坚果云',desc:'个人云文献库 · 无需电脑配对'},
   phone: {
     mark: 'M',
     icon: phoneIcon,
@@ -154,7 +158,7 @@ function SyncShell({
   return (
     <div className="modal-mask" onMouseDown={onClose}>
       <div
-        className={`modal sync-modal sync-modal--${tone}`}
+        className={`modal sync-modal sync-modal--${tone}${tone==='zotero'||tone==='nutstore'?' cloud-account-modal':''}`}
         onMouseDown={(event) => event.stopPropagation()}
         ref={drag.ref}
         {...drag.props}
@@ -308,9 +312,14 @@ export function FileSyncDialog({
   onClose,
   onSynced,
   initialTarget = 'zotero',
+  onCloudBrowse,
 }: Props) {
   if (!open) return null
+  const finishBrowse=()=>{onClose();onCloudBrowse?.()}
   if (initialTarget === 'scholaread') {
+    // The desktop Scholaread source reads the local app database. Never show
+    // that workflow or probe device files from Android/iOS.
+    if(isMobileShell())return <SyncShell open={open} onClose={onClose} tone="scholaread"><p className="cloud-account-note">此功能仅适用于电脑端。手机和平板可从系统分享导入 PDF。</p></SyncShell>
     return (
       <SyncShell open={open} onClose={onClose} tone="scholaread">
         <ScholarReadSyncPane onSynced={onSynced} />
@@ -318,7 +327,7 @@ export function FileSyncDialog({
     )
   }
   if (initialTarget === 'nutstore') {
-    return <SyncShell open={open} onClose={onClose} tone="nutstore"><NutstorePanel /></SyncShell>
+    return <SyncShell open={open} onClose={onClose} tone="nutstore"><NutstorePanel compact onBrowse={()=>{finishBrowse();openCloudLibraryPage('nutstore')}} /></SyncShell>
   }
   if (initialTarget === 'phone') {
     return (
@@ -329,7 +338,7 @@ export function FileSyncDialog({
   }
   return (
     <SyncShell open={open} onClose={onClose} tone="zotero">
-      <ZoteroConnectionGateway onSynced={onSynced} onClose={onClose}/>
+      <ZoteroConnectionGateway onSynced={onSynced} onClose={finishBrowse}/>
     </SyncShell>
   )
 }

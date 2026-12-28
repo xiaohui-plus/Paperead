@@ -175,7 +175,7 @@ def open_nutstore(browser,mobile,connected=False):
  wait(lambda:browser.js("!!document.querySelector('[data-category=sync],[data-settings-tab=sync],.file-sync-target-grid')"),35,'settings connection entry')
  if not browser.js("!!document.querySelector('[data-settings-tab=sync]')"):browser.click('[data-category=sync]')
  if not browser.js("!!document.querySelector('.file-sync-target-grid')"):browser.click('.settings-subnav button:first-child')
- browser.textclick('连接坚果云')
+ browser.click('[data-sync-target=nutstore] button')
  wait(lambda:browser.js("!!document.querySelector('.nutstore-hero.is-connected')" if connected else "!!document.querySelector('.nutstore-form')"),35,'Nutstore settings panel')
 
 def connect(browser,password):
@@ -183,7 +183,7 @@ def connect(browser,password):
  browser.js(expr)
  browser.js("(()=>{const d=document.querySelector('.nutstore-form details');d.open=true;d.querySelector('input[type=checkbox]').click();return true})()")
  browser.click('.nutstore-form button[type=submit]')
- wait(lambda:browser.js("!!document.querySelector('.nutstore-hero.is-connected')"),60,'connected Nutstore')
+ wait(lambda:browser.js("!!document.querySelector('.nutstore-main')&&!document.querySelector('.sync-modal')&&!document.querySelector('.settings-page')"),60,'connected Nutstore cloud library')
 
 
 def cloud_home(browser,mobile=False):

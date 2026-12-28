@@ -12,6 +12,15 @@
   "permissions": [
     "core:default",
     "barcode-scanner:default",
+    {
+      "identifier": "opener:allow-open-url",
+      "allow": [
+        {"url": "https://www.zotero.org/settings/keys/new"},
+        {"url": "https://www.zotero.org/settings/keys"},
+        {"url": "https://www.jianguoyun.com/d/login"},
+        {"url": "https://help.jianguoyun.com/[?]p=2064"}
+      ]
+    },
     "allow-llm-stream",
     "allow-llm-cancel",
     "allow-check-apk-update",

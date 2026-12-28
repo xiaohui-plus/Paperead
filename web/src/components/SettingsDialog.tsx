@@ -110,6 +110,7 @@ interface Props {
   onLibraryChanged?: () => void
   initialKind?: ModelKind
   initialConnection?: boolean
+  initialFileSync?: boolean
 }
 
 type SettingsTab = 'models' | 'reading' | 'scholar' | 'sync' | 'storage' | 'review' | 'about'
@@ -353,6 +354,7 @@ export function SettingsDialog({
   onLibraryChanged,
   initialKind: requestedKind,
   initialConnection = false,
+  initialFileSync = false,
 }: Props) {
   const initialKind = requestedKind ?? 'answer'
   const [settings, setSettings] = useState<ModelSettings>(loadModelSettings)
@@ -488,10 +490,10 @@ export function SettingsDialog({
     if (!open) return
     setSettings(loadModelSettings())
     setKind(initialKind)
-    setTab(initialConnection ? 'sync' : 'models')
-    setConnectionSection(initialConnection ? 'connection' : 'files')
+    setTab(initialConnection || initialFileSync ? 'sync' : 'models')
+    setConnectionSection(initialConnection && !initialFileSync ? 'connection' : 'files')
     setAboutSection('version')
-    setCompactDetail(initialConnection || Boolean(requestedKind))
+    setCompactDetail(initialConnection || initialFileSync || Boolean(requestedKind))
     setSyncTarget(null)
     indexScrollTop.current = 0
     listScrollTop.current = 0
@@ -502,7 +504,7 @@ export function SettingsDialog({
     setQuietUpdateFailure(false)
     if(!isAndroidApp()){setInstalling(false);setInstallError('');setInstallProgress(null)}
 
-  }, [open, initialKind, requestedKind, initialConnection])
+  }, [open, initialKind, requestedKind, initialConnection, initialFileSync])
 
   const runUpdateCheck = useCallback(async (force = false, quiet=false) => {
     if(checkInDialog.current)return null
@@ -1720,6 +1722,7 @@ export function SettingsDialog({
         open={Boolean(syncTarget)}
         initialTarget={syncTarget ?? 'zotero'}
         onClose={() => setSyncTarget(null)}
+        onCloudBrowse={requestClose}
         onSynced={() => onLibraryChanged?.()}
       />
     </div>

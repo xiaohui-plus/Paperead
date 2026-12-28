@@ -28,10 +28,11 @@ pub fn run() {
         #[cfg(target_os = "ios")]
         sync_background::register_launch_handler();
         // 手机端只用 WebView 能力（文件选择走 <input type="file">），
-        // 不需要 dialog/opener/updater 等桌面插件。
+        // 官方云账户授权使用系统浏览器，移动 ACL 仅允许固定官方 URL。
         // llm_stream 让前端在连不上后端时也能直连模型并保持流式输出。
         tauri::Builder::default()
             .plugin(tauri_plugin_barcode_scanner::init())
+            .plugin(tauri_plugin_opener::Builder::default().open_js_links_on_click(false).build())
             .plugin(apk_updater::init())
             .plugin(sync_background::init())
             .plugin(shared_pdf::init())

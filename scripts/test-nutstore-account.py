@@ -201,7 +201,7 @@ def open_nutstore(browser,mobile,connected=False):
  wait(lambda:browser.js("!!document.querySelector('[data-category=sync],[data-settings-tab=sync],.file-sync-target-grid')"),35,'settings connection entry')
  if not browser.js("!!document.querySelector('[data-settings-tab=sync]')"):browser.click('[data-category=sync]')
  if not browser.js("!!document.querySelector('.file-sync-target-grid')"):browser.click('.settings-subnav button:first-child')
- browser.textclick('连接坚果云')
+ browser.click('[data-sync-target=nutstore] button')
  wait(lambda:browser.js("!!document.querySelector('.nutstore-hero.is-connected')" if connected else "!!document.querySelector('.nutstore-form')"),35,'Nutstore settings panel')
 
 def connect(browser,password,account="synthetic@example.invalid"):
@@ -209,7 +209,7 @@ def connect(browser,password,account="synthetic@example.invalid"):
  browser.js(expr)
  wait(lambda:browser.js("!document.querySelector('.nutstore-form button[type=submit]').disabled"),10,'connect button enabled')
  browser.click('.nutstore-form button[type=submit]')
- try:wait(lambda:browser.js("!!document.querySelector('.nutstore-hero.is-connected')"),60,'connected Nutstore')
+ try:wait(lambda:browser.js("!!document.querySelector('.nutstore-main')&&!document.querySelector('.sync-modal')&&!document.querySelector('.settings-page')"),60,'connected Nutstore cloud library')
  except AssertionError:
   print('CONNECT ERROR:',browser.js("document.querySelector('.nutstore-panel [role=alert]')?.innerText"),flush=True);raise
 
@@ -383,9 +383,8 @@ try:
  other_folder=other/'Paperead Library';other_folder.mkdir();(other_folder/uploaded.name).write_bytes(alternate)
  disconnect(b,True);assert len(cloud_files())==2
  connect(b,'other-fixture-pass','other@example.invalid')
- # Keep the same mounted cloud page: close nested connection and compact settings dialogs.
- b.click('.sync-modal-head .icon-btn');b.click('.settings-compact-back');wait(lambda:b.js("!!document.querySelector('.settings-compact-index')"),15,'settings index');b.click('.settings-compact-back')
- wait(lambda:b.js("!!document.querySelector('.nutstore-main') && !document.querySelector('.sync-modal')"),40,'same mounted account page');show_uploaded(b)
+ # Successful reconnection closes settings and returns directly to the existing cloud page.
+ show_uploaded(b)
  wait(lambda:b.js("document.querySelector('.nutstore-file-list')?.innerText.includes('V2 Desktop Synthetic')"),55,'other account same path')
  assert not b.js("document.querySelector('.nutstore-file-list')?.innerText.includes('V2 Mobile Synthetic')")
  gets=select_inspector(b,'V2 Desktop Synthetic',True);assert b.js("document.querySelector('.cloud-inspector-actions .btn.primary').innerText.includes('保存到文献库')"),'must not reuse prior account saved ID';preview_selected(b,gets);back_to_details(b,'Other Account Object')

@@ -1,6 +1,7 @@
 import {lazy,Suspense,useEffect,useMemo,useRef,useState} from 'react'
 import {CloudDocumentInspector} from './CloudDocumentInspector'
 import {CloudPreviewHeader} from './CloudPreviewHeader'
+import {NutstorePanel} from './NutstorePanel'
 import type {PdfPreviewMetadata} from '../research/preview/PdfViewer'
 import nutstoreLogo from '../assets/nutstore.png'
 import pdfTypeIcon from '../assets/file-icons/pdf.svg'
@@ -263,7 +264,7 @@ export function NutstorePage({onNav,onOpenPaper}:Props){
   <main className="library-main nutstore-main">
    <div className="cloud-library-with-inspector cloud-dense-layout"><div className="cloud-library-main">
    <header className="library-head nutstore-page-head"><div><h1>坚果云</h1><p>{connected?'已连接 · 按需下载':'个人云文献库'}</p></div>{connected&&<button className="btn primary nutstore-upload-btn" disabled={!!batch} onClick={openUpload}><CloudUpload size={17}/><span>{mobile?'上传':'上传文献'}</span></button>}</header>
-   {!connectedReady?<div className="nutstore-empty">正在读取连接…</div>:!connected?<div className="nutstore-empty"><img src={nutstoreLogo} alt="" width={32} height={32}/><h3>坚果云未连接</h3><button className="btn primary" onClick={()=>setSettings(true)}>前往设置</button></div>:<>
+   {!connectedReady?<div className="nutstore-empty">正在读取连接…</div>:!connected?<div className="nutstore-connect-inline"><NutstorePanel/></div>:<>
     <div className="nutstore-toolbar"><div className="nutstore-tabs" aria-label="云端目录"><button data-active={tab==='files'} onClick={()=>chooseTab('files')}>我的网盘</button><button data-active={tab==='vault'} onClick={()=>chooseTab('vault')}>已上传文献</button></div>{mobile&&<button className="nutstore-icon-button nutstore-mobile-view-toggle" aria-label={mobileView==='list'?'切换网格':'切换列表'} title={mobileView==='list'?'切换网格':'切换列表'} onClick={toggleMobileView}>{mobileView==='list'?<LayoutGrid size={18}/>:<List size={19}/>}</button>}<button className="nutstore-icon-button" aria-label="刷新" title="刷新" onClick={()=>{setEpoch(x=>x+1);void tick()}}><RefreshCw size={17}/></button></div>
     {tab==='files'&&<div className="nutstore-crumb"><button onClick={()=>goto([])}>坚果云</button>{folder.map((part,i)=><span key={folder.slice(0,i+1).join('/')}><ChevronRight size={13}/><button onClick={()=>goto(folder.slice(0,i+1))}>{part}</button></span>)}</div>}
     <div className="nutstore-search-row"><label className="nutstore-search"><Search size={17}/><input placeholder="搜索当前目录" value={query} onChange={e=>setQuery(e.target.value)}/></label><button className="nutstore-select-button" data-active={selecting} onClick={()=>{closeInspector();setSelecting(v=>!v);setSelected(new Set())}}><CheckSquare size={17}/>{selecting?'取消':'选择'}</button></div>
@@ -327,6 +328,6 @@ export function NutstorePage({onNav,onOpenPaper}:Props){
   {preview&&!sidePreview&&<div className="nutstore-preview-mask" role="dialog" aria-modal="true" aria-label="云文献预览"><section className="nutstore-preview"><header><button className="nutstore-icon-button" aria-label="返回" onClick={closePreview}><ArrowLeft size={20}/></button><div><b>{titleOf(preview.item)}</b><small>{sizeText(preview.item.row.size)} · {preview.saved?'已保存到文献库':'云端预览'}</small></div><button className="btn primary" disabled={preview.saving||(!preview.blob&&!preview.saved)} onClick={()=>preview.saved?onOpenPaper(preview.saved):void savePreview()}>{preview.saved?<Check size={16}/>:<CloudDownload size={16}/>}<span>{preview.saving?'保存中…':preview.saved?'打开文献':'保存到文献库'}</span></button></header>
    {renderPreview(preview)}
   </section></div>}
-  {settings&&<Suspense fallback={<div/>}><SettingsDialog open={settings} onClose={()=>setSettings(false)} initialConnection/></Suspense>}
+  {settings&&<Suspense fallback={<div/>}><SettingsDialog open={settings} onClose={()=>setSettings(false)} initialFileSync/></Suspense>}
  </div>
 }

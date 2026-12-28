@@ -38,6 +38,8 @@ serde = { version = "1", features = ["derive"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }
 futures-util = "0.3"
 base64 = "0.22"
+# Official cloud authorization pages open in the OS browser; mobile ACL is restricted to explicit URLs.
+tauri-plugin-opener = "2"
 # 设备同步：扫描电脑上的二维码（原生相机 + 权限处理）
 # 该插件的 build.rs 会把 tauri-api 复制到 crate 自己的 android/.tauri，
 # 而 crates.io 缓存目录在本机不可写（拒绝访问），所以内置一份到 third_party。
