@@ -43,6 +43,7 @@ const isReadable=(item:Item)=>item.kind==='raw'?item.row.readable:item.row.uploa
 const sizeText=(n:number)=>n>=1048576?(n/1048576).toFixed(1)+' MB':n>0?Math.max(1,Math.round(n/1024))+' KB':'—'
 type AccountUploadRow={id:string;title:string;filename:string;size:number;local:boolean}
 type Preview={item:Item;token:number;blob?:Blob;progress:number;error?:string;saving?:boolean;saved?:string}
+const compactDate=(value:string|number)=>{if(!value)return '';const date=new Date(value);return Number.isFinite(date.getTime())?new Intl.DateTimeFormat('zh-CN',{year:'numeric',month:'2-digit',day:'2-digit'}).format(date):''}
 const dateText=(value:string|number)=>{if(!value)return undefined;const date=new Date(value);return Number.isFinite(date.getTime())?new Intl.DateTimeFormat('zh-CN',{dateStyle:'medium',timeStyle:'short'}).format(date):typeof value==='string'?value:undefined}
 const typeText=(item:Item)=>isPdf(item)?'PDF':/\.(?:md|markdown)$/i.test(fileName(item))?'Markdown':fileName(item).split('.').length>1?fileName(item).split('.').pop()!.toUpperCase():'\u6587\u4ef6'
 function message(e:unknown){return e instanceof Error?e.message:'操作失败，请重试'}
@@ -102,13 +103,13 @@ export function NutstorePage({onNav,onOpenPaper}:Props){
  const toggle=(set:Set<string>,key:string)=>{const next=new Set(set);if(next.has(key))next.delete(key);else next.add(key);return next}
  const savedKey=(item:Item)=>JSON.stringify([status.account,status.group,itemKey(item)])
  const localId=(item:Item)=>item.kind==='vault'?rows.find(row=>row.id===item.row.id)?.localId??saved[savedKey(item)]:saved[savedKey(item)]
- // The phone list can show verified, previously saved versions without reading a cloud original.
+ // Both file lists expose verified local save state without reading a cloud original.
  useEffect(()=>{
-  if(!mobile||!connected||!files.length)return
+  if(!connected||!files.length)return
   let active=true;const account=status.account,currentGroup=status.group
   void (async()=>{
    const refs=await readNutstoreSavedRefs(account,currentGroup,files);if(!active||!refs.length)return
-   const available=new Set((await listOffline()).map(row=>row.id));if(!active)return
+   const available=new Set((await listOffline().catch(()=>[])).map(row=>row.id));if(!mobile)for(const row of await listPapers().catch(()=>[]))available.add(row.id);if(!active)return
    const found:Record<string,string>={}
    for(const ref of refs)if(available.has(ref.id))found[JSON.stringify([account,currentGroup,itemKey({kind:'raw',row:ref.entry})])]=ref.id
    if(active&&Object.keys(found).length)setSaved(old=>({...old,...found}))
@@ -270,10 +271,27 @@ export function NutstorePage({onNav,onOpenPaper}:Props){
     {error&&tab==='files'&&<div className="nutstore-empty"><p>{error}</p><button className="btn ghost" onClick={()=>setEpoch(v=>v+1)}>重试</button></div>}
     {limited&&<p className="nutstore-limit">本目录达到坚果云单次返回上限，请进入子文件夹查找其余文献。</p>}
     {loading&&tab==='files'?<div className="nutstore-empty">正在读取云端目录…</div>:!error||tab==='vault'?<>
-     <div className="nutstore-list-heading"><span>名称</span><span>大小 / 状态</span></div>
-     <div className="nutstore-file-list" data-view={mobile?mobileView:"desktop"} data-selecting={selecting}>
+     {mobile&&<div className="nutstore-list-heading"><span>名称</span><span>大小 / 状态</span></div>}
+     <div className={'nutstore-file-list'+(!mobile?' cloud-dense-table':'')} data-view={mobile?mobileView:"desktop"} data-selecting={selecting}>
+      {!mobile&&<div className="cloud-dense-header nutstore-dense-header"><span className="cloud-dense-name">{selecting&&<i className="nutstore-dense-check-spacer"/>}名称</span><span className="cloud-dense-status">状态</span><span className="cloud-dense-date">修改日期</span><span className="cloud-dense-kind">类型</span><span className="cloud-dense-size">大小</span><span className="cloud-dense-action" aria-hidden="true"/></div>}
       {visible.map(item=>{
        const row=item.row,key=itemKey(item),folderItem=item.kind==='raw'&&item.row.folder,downloaded=!!localId(item),queued=item.kind==='vault'&&item.row.queued&&!item.row.uploaded
+       if(!mobile){
+        const date=item.kind==='raw'?item.row.modified:item.row.createdAt
+        const activate=()=>folderItem?goto((item as {kind:'raw';row:NutstoreEntry}).row.segments):selecting?isReadable(item)&&setSelected(v=>toggle(v,key)):selectItem(item)
+        const fileStatus=folderItem?'':queued?'等待上传':downloaded?'已保存':'云端'
+        return <div className="nutstore-file-row cloud-dense-row nutstore-dense-row" key={key} data-selected={selected.has(key)||inspectorKey===key} data-folder={folderItem} onClick={event=>{if(!(event.target as HTMLElement).closest('button,input'))activate()}}>
+         <div className="cloud-dense-name nutstore-dense-name">
+          {selecting&&(folderItem?<i className="nutstore-dense-check-spacer"/>:<input type="checkbox" aria-label={'选择 '+titleOf(item)} disabled={!isReadable(item)} checked={selected.has(key)} onChange={()=>setSelected(v=>toggle(v,key))}/>)}
+          <button className="nutstore-file-open" disabled={selecting&&!folderItem&&!isReadable(item)} onClick={activate} title={titleOf(item)}><span className={'nutstore-file-icon'+(folderItem?' folder':'')}>{folderItem?<Folder size={19}/>:<img className="nutstore-filetype" src={mobileTypeIcon(item)} alt=""/>}</span><b className="nutstore-dense-title">{titleOf(item)}</b></button>
+         </div>
+         <span className="cloud-dense-status" data-local={downloaded}>{fileStatus}</span>
+         <span className="cloud-dense-date" title={dateText(date)}>{compactDate(date)}</span>
+         <span className="cloud-dense-kind" title={folderItem?'文件夹':typeText(item)}>{folderItem?'文件夹':typeText(item)}</span>
+         <span className="cloud-dense-size">{folderItem?'':row.size>0?(row.size<1024?row.size+' B':sizeText(row.size)):'—'}</span>
+         <span className="cloud-dense-action">{folderItem?<button className="nutstore-row-action" aria-label={'打开 '+titleOf(item)} onClick={activate}><ChevronRight size={15}/></button>:!selecting&&<button className="nutstore-row-action" aria-label={downloaded?'打开文献 '+titleOf(item):'下载 '+titleOf(item)} title={downloaded?'打开文献':'保存到文献库'} disabled={!isReadable(item)||!!batch} onClick={()=>downloaded?onOpenPaper(localId(item)!):void saveItems([item])}>{downloaded?<Check size={15}/>:<CloudDownload size={15}/>}</button>}</span>
+        </div>
+       }
        return <div className="nutstore-file-row" key={key} data-selected={selected.has(key)||inspectorKey===key} data-folder={folderItem} onClick={folderItem?event=>{if(!(event.target as HTMLElement).closest("button,input"))goto((item as {kind:"raw";row:NutstoreEntry}).row.segments)}:undefined}>
         {selecting&&!folderItem&&<input type="checkbox" aria-label={'选择 '+titleOf(item)} disabled={!isReadable(item)} checked={selected.has(key)} onChange={()=>setSelected(v=>toggle(v,key))}/>}
         <button className="nutstore-file-open" disabled={selecting&&!folderItem&&!isReadable(item)} onClick={()=>folderItem?goto((item as {kind:'raw';row:NutstoreEntry}).row.segments):selecting?setSelected(v=>toggle(v,key)):selectItem(item)} title={titleOf(item)}><span className={'nutstore-file-icon'+(folderItem?' folder':'')}>{folderItem?<Folder size={22}/>:<img className="nutstore-filetype nutstore-mobile-filetype" src={mobileTypeIcon(item)} alt=""/>}</span><span className="nutstore-file-text"><b>{titleOf(item)}</b><small className="nutstore-desktop-subtitle">{folderItem?'文件夹':item.kind==='vault'&&item.row.authors?item.row.authors:isPdf(item)?'PDF 文献':/\.(md|markdown)$/i.test(fileName(item))?'Markdown':'其他文件'}</small><small className="nutstore-mobile-subtitle">{folderItem?'文件夹':`${queued?'等待上传':downloaded?'本机已保存':'云端'}${row.size>0?' · '+(row.size<1024?row.size+' B':sizeText(row.size)):''}`}</small></span></button>

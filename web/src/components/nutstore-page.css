@@ -160,3 +160,29 @@
  .workspace-nutstore .nutstore-file-icon.folder{background:none;border:0;border-radius:0}
  .workspace-nutstore .nutstore-file-icon.folder svg{width:32px;height:34px;stroke:#5287b5;fill:rgb(191 219 244/.85)}
 }
+
+/* Scope dense file table to desktop edition; phone list/grid remains unchanged. */
+.workspace-nutstore .nutstore-file-list[data-view=desktop]{container-type:inline-size;gap:0;min-width:0}
+.workspace-nutstore .nutstore-file-list[data-view=desktop] :is(.nutstore-dense-header,.nutstore-dense-row){display:grid;grid-template-columns:minmax(0,1fr) 74px 100px 72px 64px 28px;align-items:center;column-gap:8px;padding:0 8px;height:32px;min-height:32px;max-height:32px;box-sizing:border-box;min-width:0;border:0;border-bottom:1px solid #dfe7ef;border-radius:0;box-shadow:none;background:none;text-align:left;cursor:default}
+.workspace-nutstore .nutstore-file-list[data-view=desktop] .nutstore-dense-header{font-size:11px;color:#778b9e;border-bottom-color:#cbd8e5}
+.workspace-nutstore .nutstore-file-list[data-view=desktop] .nutstore-dense-row{cursor:pointer;font-size:12px;color:#61758a}
+.workspace-nutstore .nutstore-file-list[data-view=desktop] .nutstore-dense-row:hover{background:#eaf1f9}
+.workspace-nutstore .nutstore-file-list[data-view=desktop] .nutstore-dense-row[data-selected=true]{background:#dbe9f8;border-bottom-color:#c6dbee}
+.workspace-nutstore .nutstore-dense-name{min-width:0;display:flex;align-items:center;gap:5px}
+.workspace-nutstore .nutstore-dense-name>input,.workspace-nutstore .nutstore-dense-check-spacer{width:16px;height:16px;flex:none;margin:0;accent-color:#387db8}
+.workspace-nutstore .nutstore-dense-name .nutstore-file-open{min-width:0;padding:0;gap:6px;height:30px}
+.workspace-nutstore .nutstore-dense-name .nutstore-file-icon{width:20px;height:22px;flex:none;border:0;background:none;border-radius:0}
+.workspace-nutstore .nutstore-dense-name .nutstore-file-icon :is(img,svg){width:20px;height:22px;object-fit:contain}
+.workspace-nutstore .nutstore-dense-name .nutstore-file-icon.folder svg{stroke:#5287b5;fill:rgb(191 219 244/.85)}
+.workspace-nutstore .nutstore-dense-title{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;font-weight:500;text-align:left;line-height:1.3}
+.workspace-nutstore .nutstore-dense-row>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.workspace-nutstore .nutstore-dense-row .cloud-dense-status[data-local=true]{color:#397e58}
+.workspace-nutstore .nutstore-dense-row .nutstore-row-action{width:26px;height:26px;min-height:26px;padding:3px;border-radius:5px}
+@container (max-width:680px){
+ .workspace-nutstore .nutstore-file-list[data-view=desktop] :is(.nutstore-dense-header,.nutstore-dense-row){grid-template-columns:minmax(0,1fr) 60px 64px 28px}
+ .workspace-nutstore .nutstore-file-list[data-view=desktop] :is(.cloud-dense-date,.cloud-dense-kind){display:none}
+}
+@container (max-width:330px){
+ .workspace-nutstore .nutstore-file-list[data-view=desktop] :is(.nutstore-dense-header,.nutstore-dense-row){grid-template-columns:minmax(0,1fr) 56px 25px;gap:4px;padding:0 4px}
+ .workspace-nutstore .nutstore-file-list[data-view=desktop] .cloud-dense-size{display:none}
+}

@@ -20,8 +20,11 @@ def wait(fn,timeout=50,description="condition"):
  raise AssertionError(f"timeout: {description} {error or ''}")
 def port():
  with socket.socket() as s:s.bind(('127.0.0.1',0));return s.getsockname()[1]
-def pdf(title,large=False):
- d=pymupdf.open();p=d.new_page();p.insert_text((55,60),title);d.set_metadata({'title':title,'author':'Fixture Author'})
+def pdf(title,large=False,pages=1):
+ d=pymupdf.open()
+ for index in range(pages):
+  p=d.new_page();p.insert_text((55,60),title+' - page '+str(index+1))
+ d.set_metadata({'title':title,'author':'Fixture Author'})
  if large:d.embfile_add('synthetic-random.bin',os.urandom(5*1024*1024))
  b=d.tobytes();d.close();return b
 original=pdf('V2 Desktop Synthetic',not cloud or p2p or fallback)
@@ -38,8 +41,10 @@ web_dir=os.environ.get('PAPEREAD_TEST_WEB_DIST')
 web_dir=web_dir or str(root/'web'/'dist');env['PAPEREAD_TEST_WEB_DIST']=web_dir
 remote=run/'dav';remote.mkdir();other=run/'other-dav';other.mkdir()
 raw_dir=remote/'论文资料';raw_dir.mkdir()
-(raw_dir/'云端原文.pdf').write_bytes(pdf('Cloud Browse Fixture',True))
+(raw_dir/'云端原文.pdf').write_bytes(pdf('Cloud Browse Fixture',True,pages=3))
 (raw_dir/'笔记.md').write_text('# Cloud Markdown Fixture\nTemporary preview only.',encoding='utf8')
+if '--desktop-preview-only' in sys.argv:
+ for index in range(16):(raw_dir/(f'{index+1:02d} 文献阅读笔记与研究方法概述.md')).write_text('# Synthetic cloud file',encoding='utf8')
 logfile=run/'dav-requests.jsonl'
 bootstrap=run/'mock-backend.py'
 bootstrap.write_text(r'''import os,sys,pathlib,json,runpy,httpx,base64,re,urllib.parse,xml.etree.ElementTree as ET
@@ -324,14 +329,20 @@ try:
  wait(lambda:a.js("!!document.querySelector('.nutstore-file-list')"),40,'root browser')
  assert a.js("getComputedStyle(document.querySelector('.nutstore-file-row[data-folder=true] .nutstore-file-icon svg')).fill!=='none'")
  a.shot('desktop-colored-folder.png')
- a.textclick('\u8bba\u6587\u8d44\u6599');wait(lambda:a.js("document.querySelector('.nutstore-file-list')?.innerText.includes('\u4e91\u7aef\u539f\u6587.pdf')"),30,'folder list')
- wait(lambda:a.js("[...document.querySelectorAll('.nutstore-filetype')].length===2 && [...document.querySelectorAll('.nutstore-filetype')].every(i=>i.complete&&i.naturalWidth>0)"),20,'desktop file type icons')
+ a.click('.nutstore-dense-row[data-folder=true]');wait(lambda:a.js("document.querySelector('.nutstore-file-list')?.innerText.includes('\u4e91\u7aef\u539f\u6587.pdf')"),30,'folder list')
+ wait(lambda:a.js("[...document.querySelectorAll('.nutstore-filetype')].length>=2 && [...document.querySelectorAll('.nutstore-filetype')].every(i=>i.complete&&i.naturalWidth>0)"),20,'desktop file type icons')
  assert a.js("[...document.querySelectorAll('.nutstore-filetype')].some(i=>i.src.includes('pdf.svg')) && [...document.querySelectorAll('.nutstore-filetype')].some(i=>i.src.includes('markdown.svg'))")
+ assert a.js("(()=>{const t=document.querySelector('.cloud-dense-table'),h=t.querySelector('.cloud-dense-header'),rows=[...t.querySelectorAll('.cloud-dense-row')];return rows.length>=2&&h.innerText.includes('修改日期')&&h.innerText.includes('类型')&&h.innerText.includes('大小')&&rows.every(r=>{const b=r.querySelector('.nutstore-dense-title');return parseFloat(getComputedStyle(r).height)>=28&&parseFloat(getComputedStyle(r).height)<=34&&getComputedStyle(b).whiteSpace==='nowrap'&&b.getBoundingClientRect().width>0})&&t.scrollWidth<=t.clientWidth+1&&document.documentElement.scrollWidth<=innerWidth})()"),'dense single-line desktop rows and independent columns'
  a.shot('desktop-colored-types.png')
+
  n=get_count();a.click('.nutstore-select-button');a.textclick('云端原文.pdf');assert get_count()==n and not a.js("!!document.querySelector('.nutstore-side-preview')");a.click('.nutstore-select-button')
  a.textclick('笔记.md');wait(lambda:a.js("document.querySelector('.nutstore-markdown')?.innerText.includes('Cloud Markdown Fixture')"),40,'inline Markdown preview')
  assert get_count()==n+1;close_inspector(a)
- before=len(store.list());gets=select_inspector(a,'\u4e91\u7aef\u539f\u6587.pdf');a.shot('desktop-inline-preview.png');preview_selected(a,gets);assert len(store.list())==before
+ before=len(store.list());gets=select_inspector(a,'\u4e91\u7aef\u539f\u6587.pdf');assert a.js("(()=>{const t=document.querySelector('.cloud-dense-table'),row=t.querySelector('.cloud-dense-row'),name=row.querySelector('.nutstore-dense-title');return t.scrollWidth<=t.clientWidth+1&&name.getBoundingClientRect().width>0&&getComputedStyle(row.querySelector('.cloud-dense-date')).display==='none'&&getComputedStyle(row.querySelector('.cloud-dense-kind')).display==='none'})()"),'narrow preview table keeps the name visible';a.shot('desktop-inline-preview.png');preview_selected(a,gets);assert len(store.list())==before
+ a.js("(()=>{const scroll=document.querySelector('.nutstore-side-preview .pdf-preview-scroll');const page=scroll.querySelector('[data-preview-page=\"1\"]');scroll.scrollTop=page.offsetTop-scroll.offsetTop;return true})()")
+ wait(lambda:a.js("document.querySelector('.nutstore-side-preview .pdf-preview-scroll').scrollTop>0 && !!document.querySelector('.nutstore-side-preview [data-preview-page=\"1\"] canvas')"),50,'continuous second-page preview inside independently scrolling right panel')
+ a.shot('desktop-inline-preview-page2.png')
+
  back_to_details(a,'Cloud Browse Fixture');a.shot('desktop-details.png');gets=get_count();a.click('.cloud-inspector-actions .btn.primary');wait(lambda:len(store.list())==before+1,45,'explicit desktop save');wait(lambda:a.js("document.querySelector('.cloud-inspector-actions .btn.primary').textContent.includes('打开本机')"),30);assert get_count()==gets,'reuse already previewed exact blob';close_inspector(a)
  assert not account_folder.exists(),'save must not auto upload'
  if '--desktop-preview-only' in sys.argv:
