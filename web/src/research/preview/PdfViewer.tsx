@@ -4,6 +4,7 @@ import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
 import 'react-pdf/dist/Page/AnnotationLayer.css'
 import 'react-pdf/dist/Page/TextLayer.css'
 import { IconHand } from '../../components/icons'
+import { Maximize2 } from 'lucide-react'
 import { useContinuousPages, usePreviewPan } from './continuousPreview'
 pdfjs.GlobalWorkerOptions.workerSrc = workerUrl
 const PDF_OPTIONS={cMapUrl:'/pdfjs-support/cmaps/',cMapPacked:true,standardFontDataUrl:'/pdfjs-support/standard_fonts/',wasmUrl:'/pdfjs-support/wasm/',iccUrl:'/pdfjs-support/iccs/'}
@@ -13,10 +14,10 @@ function pdfPixelRatio(): number {
   return Math.min(2.5, Math.max(1.5, dpr * 1.2))
 }
 export type PdfPreviewMetadata={title?:string;authors?:string;pages:number}
-interface Props { url:string;title:string;onMetadata?:(metadata:PdfPreviewMetadata)=>void }
+interface Props { url:string;title:string;compact?:boolean;onMetadata?:(metadata:PdfPreviewMetadata)=>void }
 const metadataText=(value:unknown)=>typeof value==='string'&&value.trim()?value.trim().slice(0,500):undefined
 /** Continuous PDF preview: one actual viewport and nearby-page rendering. */
-export function PdfViewer({url,title,onMetadata}:Props) {
+export function PdfViewer({url,title,onMetadata,compact=false}:Props) {
   const [pages,setPages]=useState(0)
   const [zoom,setZoom]=useState(1)
   const [width,setWidth]=useState(720)
@@ -35,19 +36,19 @@ export function PdfViewer({url,title,onMetadata}:Props) {
     observer.observe(el);return()=>observer.disconnect()
   },[])
   const pageWidth=Math.max(120,Math.floor(width*zoom))
-  return <div className="pdf-preview">
+  return <div className={"pdf-preview"+(compact?" pdf-preview-compact":"")}>
     <div className="pdf-preview-toolbar">
-      <span className="pdf-preview-page">第
+      <span className="pdf-preview-page">{!compact&&"第"}
         <input type="number" aria-label="PDF 页码" min={1} max={pages||1} value={Math.min(current+1,pages||1)}
           onChange={event=>{const next=Number(event.target.value);if(Number.isFinite(next)&&next>=1&&next<=pages)jumpTo(next-1)}}/>
-        页 / 共 {pages||'—'} 页
+        {compact?' / ':' 页 / 共 '}{pages||'—'}{!compact&&' 页'}
       </span>
       <i className="pdf-preview-sep"/>
       <button type="button" disabled={zoom<=.5} title="缩小" onClick={()=>setZoom(v=>Math.max(.5,v-.25))}>−</button>
       <span className="pdf-preview-zoom">{Math.round(zoom*100)}%</span>
       <button type="button" disabled={zoom>=3} title="放大" onClick={()=>setZoom(v=>Math.min(3,v+.25))}>+</button>
-      <button type="button" onClick={()=>setZoom(1)}>适应宽度</button>
-      <button type="button" className="preview-hand-toggle" aria-pressed={hand} aria-label="手形拖动预览" title={hand?'退出手形工具':'按住鼠标左键拖动预览'} onClick={()=>setHand(v=>!v)}><IconHand/></button>
+      <button type="button" title="适应宽度" aria-label="适应宽度" onClick={()=>setZoom(1)}>{compact?<Maximize2 size={15}/>:"适应宽度"}</button>
+      {!compact&&<button type="button" className="preview-hand-toggle" aria-pressed={hand} aria-label="手形拖动预览" title={hand?'退出手形工具':'按住鼠标左键拖动预览'} onClick={()=>setHand(v=>!v)}><IconHand/></button>}
     </div>
     <div className="pdf-preview-scroll continuous-preview-scroll" ref={scrollRef} aria-label="PDF 连续预览" tabIndex={0} {...pan}>
       <Document file={url} options={PDF_OPTIONS} loading={<p className="project-preview-note">正在加载 PDF…</p>}
@@ -74,7 +75,7 @@ export function PdfViewer({url,title,onMetadata}:Props) {
           </div>
         })}
       </Document>
-      <p className="pdf-preview-hint">{title}</p>
+      {!compact&&<p className="pdf-preview-hint">{title}</p>}
     </div>
   </div>
 }

@@ -86,3 +86,28 @@
 .zotero-paper-icon .zotero-mobile-file-type{display:block;width:34px;height:39px;object-fit:contain}
 .zotero-paper-list.grid .zotero-paper-icon .zotero-mobile-file-type{width:56px;height:66px}
 .zotero-upload-type{width:24px;height:28px;object-fit:contain;flex:none}
+
+@media(min-width:820px){
+ .workspace-zotero .cloud-dense-layout{gap:9px}
+ .workspace-zotero .zotero-cloud-head{margin-bottom:8px;gap:7px;min-height:34px}
+ .workspace-zotero .zotero-cloud-brand{gap:6px}.workspace-zotero .zotero-cloud-brand img{width:27px;height:27px}.workspace-zotero .zotero-cloud-brand h1{font-size:22px}.workspace-zotero .zotero-cloud-brand p{font-size:11px;margin-top:1px}
+ .workspace-zotero .zotero-cloud-actions{gap:3px}
+ .workspace-zotero .zotero-cloud-actions .btn{min-height:28px;padding:4px 8px;font-size:11px}
+ .workspace-zotero .zotero-cloud-crumb{margin-bottom:4px}
+ .workspace-zotero .zotero-cloud-toolbar{margin-bottom:5px;gap:5px}
+ .workspace-zotero .zotero-search{padding:4px 8px;border-radius:7px;min-height:29px;box-sizing:border-box}
+ .workspace-zotero .zotero-search input{font-size:12px}
+ .workspace-zotero .zotero-icon,.workspace-zotero .zotero-view-toggle button{min-height:26px;padding:3px 5px}
+ .workspace-zotero .cloud-dense-count{font-size:11px;margin:2px 3px}
+ .workspace-zotero .cloud-dense-table .zotero-paper-info .zotero-paper-wide-meta{display:none}
+ .workspace-zotero .cloud-dense-table .zotero-paper-info{display:block}
+ .workspace-zotero .cloud-dense-table .zotero-paper-open{gap:6px;display:flex;align-items:center}
+ .workspace-zotero .cloud-dense-table .zotero-paper-icon{width:18px;height:20px}
+ .workspace-zotero .cloud-dense-table .zotero-paper-icon .zotero-mobile-file-type{width:18px;height:20px}
+ .workspace-zotero .cloud-dense-table .zotero-folder{width:100%;background:transparent;color:inherit}
+ .workspace-zotero .cloud-dense-table .zotero-folder span{display:block}
+ .workspace-zotero .cloud-dense-table .zotero-folder .cloud-dense-name{display:flex}
+ .workspace-zotero .cloud-dense-table .zotero-folder .cloud-dense-name svg{fill:#d6e8fa;stroke:#5287b5}
+ .workspace-zotero .cloud-dense-table .zotero-folder>.cloud-dense-action{fill:none}
+ .workspace-zotero .zotero-desktop-preview-rail.cloud-compact-preview .cloud-inspector-fields>div{padding:4px 0;font-size:11px}
+}
