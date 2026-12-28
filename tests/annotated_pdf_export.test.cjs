@@ -9,7 +9,8 @@ function moduleOf(name,lookup={}) {
  return m.exports
 }
 const ink=moduleOf('pdfInkGeometry')
-const exp=moduleOf('annotatedPdfExport',{'./pdfInkGeometry':ink})
+const webp=moduleOf('webpExport')
+const exp=moduleOf('annotatedPdfExport',{'./pdfInkGeometry':ink,'./webpExport':webp})
 const hash=b=>crypto.createHash('sha256').update(b).digest('hex')
 const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+nmXQAAAAASUVORK5CYII=','base64')
 const rect=(x,y,w,h)=>({x,y,w,h})
@@ -83,4 +84,19 @@ test('Android bridge chunks, save/share status and cancellation on write failure
  calls.length=0;assert.equal(await bridge.exportToAndroid(bytes,'name','share'),'chooser')
  calls.length=0;fail=true;await assert.rejects(bridge.exportToAndroid(bytes,'name','save'))
  assert.deepEqual(calls.map(x=>x.operation),['begin','append','cancel'])
+})
+test('WebP dimension preflight rejects oversized, malformed, mismatching and animated images before decode',()=>{
+ const riff=(...chunks)=>{const data=Buffer.concat(chunks);const head=Buffer.alloc(12);head.write('RIFF');head.writeUInt32LE(data.length+4,4);head.write('WEBP',8);return Buffer.concat([head,data])}
+ const chunk=(kind,payload)=>{const head=Buffer.alloc(8);head.write(kind);head.writeUInt32LE(payload.length,4);return Buffer.concat([head,payload,payload.length&1?Buffer.alloc(1):Buffer.alloc(0)])}
+ const lossless=(w,h)=>{const p=Buffer.alloc(5);p[0]=0x2f;p.writeUInt32LE(((w-1)|((h-1)<<14))>>>0,1);return chunk('VP8L',p)}
+ const extended=(w,h,flags=0)=>{const p=Buffer.alloc(10);p[0]=flags;p.writeUIntLE(w-1,4,3);p.writeUIntLE(h-1,7,3);return chunk('VP8X',p)}
+ const lossy=(w,h)=>{const p=Buffer.alloc(10);p.set([0x9d,0x01,0x2a],3);p.writeUInt16LE(w,6);p.writeUInt16LE(h,8);return chunk('VP8 ',p)}
+ assert.deepEqual(webp.readWebpSize(riff(lossless(17,23))),{width:17,height:23})
+ assert.deepEqual(webp.readWebpSize(riff(lossy(80,40))),{width:80,height:40})
+ assert.deepEqual(webp.readWebpSize(riff(extended(9,7,16),lossless(9,7))),{width:9,height:7})
+ assert.throws(()=>webp.readWebpSize(riff(lossless(16384,16384))),/像素过大/)
+ assert.throws(()=>webp.readWebpSize(riff(extended(1,1),lossless(16384,16384))),/像素过大/)
+ assert.throws(()=>webp.readWebpSize(riff(extended(1,1),lossless(9,7))),/格式损坏/)
+ assert.throws(()=>webp.readWebpSize(riff(extended(9,7,2),lossless(9,7))),/动图/)
+ assert.throws(()=>webp.readWebpSize(riff(lossless(17,23)).subarray(0,20)),/格式损坏/)
 })

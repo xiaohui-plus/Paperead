@@ -4,6 +4,7 @@
 import { BlendMode, LineCapStyle, PDFDocument, PDFHexString, PDFName, rgb, type PDFPage, type RGB } from 'pdf-lib'
 import type { Annotation, PdfRect, PdfStroke } from './library'
 import { savedInkPath } from './pdfInkGeometry'
+import { isWebpImage, webpToPng } from './webpExport'
 
 type XY = { x: number; y: number }
 export interface ExportSupplement {
@@ -113,11 +114,13 @@ async function insertSupplement(doc:PDFDocument,index:number,s:ExportSupplement)
     if(s.template==='grid')for(let x=24;x<s.width;x+=24)page.drawLine({start:{x,y:0},end:{x,y:s.height},color:guides,thickness:.5})
   }
   if(s.image){
+    if(s.image.size>15*1024*1024)throw new Error('附页图片过大')
     const bytes=await s.image.arrayBuffer()
     if(bytes.byteLength>15*1024*1024)throw new Error('附页图片过大')
     const head=new Uint8Array(bytes,0,Math.min(8,bytes.byteLength))
     const image=head[0]===0x89&&head[1]===0x50&&head[2]===0x4e&&head[3]===0x47?await doc.embedPng(bytes)
-      :head[0]===0xff&&head[1]===0xd8?await doc.embedJpg(bytes):null
+      :head[0]===0xff&&head[1]===0xd8?await doc.embedJpg(bytes)
+      :isWebpImage(new Uint8Array(bytes))?await doc.embedPng(await webpToPng(new Uint8Array(bytes))):null
     if(!image)throw new Error('附页图片暂不支持此格式')
     const dims=image.scaleToFit(s.width,s.height)
     page.drawImage(image,{x:(s.width-dims.width)/2,y:(s.height-dims.height)/2,...dims})
