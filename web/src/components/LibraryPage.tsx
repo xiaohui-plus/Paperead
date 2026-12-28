@@ -1,3 +1,4 @@
+import { ANDROID_SHARED_PDF_IMPORTED } from '../lib/androidShare'
 import { SYNC_V2_CHANGED, SYNC_V2_STATUS, syncV2Status, syncV2Managed, syncV2Catalog, syncV2Enabled, isSyncV2Placeholder, syncV2Hidden, moveSyncV2Placeholder, downloadSyncV2, trashSyncV2Doc, noteSyncV2Deletion } from '../lib/syncV2'
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type DragEvent as ReactDragEvent } from 'react'
 import {
@@ -278,7 +279,8 @@ export function LibraryPage({ onOpenPaper, onNav }: Props) {
     const onSynced = () => void refresh()
     window.addEventListener(SCHOLAREAD_SYNCED, onSynced)
     window.addEventListener(SYNC_V2_CHANGED,onSynced)
-    return () => {window.removeEventListener(SCHOLAREAD_SYNCED,onSynced);window.removeEventListener(SYNC_V2_CHANGED,onSynced)}
+    window.addEventListener(ANDROID_SHARED_PDF_IMPORTED,onSynced)
+    return () => {window.removeEventListener(SCHOLAREAD_SYNCED,onSynced);window.removeEventListener(SYNC_V2_CHANGED,onSynced);window.removeEventListener(ANDROID_SHARED_PDF_IMPORTED,onSynced)}
   }, [refresh])
 
   // 有解析/翻译中的任务时轮询

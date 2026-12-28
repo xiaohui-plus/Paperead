@@ -1,0 +1,13 @@
+.android-share-backdrop{position:fixed;inset:0;z-index:2147483000;display:grid;place-items:center;padding:16px;background:#15233450;backdrop-filter:blur(3px)}
+.android-share-panel{box-sizing:border-box;width:min(440px,100%);max-height:80vh;overflow:auto;border-radius:16px;padding:20px;color:var(--text,#24384a);background:var(--surface,#fff);box-shadow:0 12px 40px #1b334d30}
+.android-share-panel header,.android-share-panel footer{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.android-share-panel h2{font-size:17px;margin:0}
+.android-share-panel p{font-size:13px;margin:12px 0;color:inherit}
+.android-share-panel button{padding:9px 14px;border:1px solid #a7b6c25e;border-radius:9px;background:transparent;color:inherit;min-height:40px}
+.android-share-panel button.android-share-primary{background:#22619d;color:white;border-color:transparent}
+.android-share-panel button:disabled{opacity:.45}
+.android-share-panel footer{justify-content:flex-end;margin-top:18px}
+.android-share-files{list-style:none;margin:12px 0 0;padding:0;max-height:34vh;overflow:auto}
+.android-share-files li{display:flex;align-items:center;gap:8px;padding:8px 0;border-bottom:1px solid #a7b6c245;font-size:13px}
+.android-share-files span{flex:1;overflow-wrap:anywhere}
+.android-share-files small{white-space:nowrap;opacity:.72}

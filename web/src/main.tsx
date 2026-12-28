@@ -2,6 +2,8 @@ import { startSyncV2 } from './lib/syncV2'
 import React, { lazy, Suspense } from 'react'
 import { createRoot } from 'react-dom/client'
 import App from './App'
+import { AndroidShareInbox } from './components/AndroidShareInbox'
+import { supportedAndroidShare } from './lib/androidShare'
 import { DependencyGate } from './components/DependencyGate'
 import { ErrorBoundary } from './components/ErrorBoundary'
 import { StorageRelocationWatcher } from './components/StorageRelocationWatcher'
@@ -93,6 +95,7 @@ async function boot() {
         {/* 首次启动先补齐运行依赖，四项就绪后才挂载主界面；之后有安装记录直接进入。 */}
         <DependencyGate enabled={!mobile}>
           <App />
+          {supportedAndroidShare() && <AndroidShareInbox />}
           {!mobile && <StorageRelocationWatcher />}
           {!mobile && isDesktopApp() && (
             <Suspense fallback={null}>

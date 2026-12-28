@@ -22,6 +22,7 @@ fn main() {
             "native_sync_background",
             "nutstore_request",
             "zotero_cloud_request",
+            "android_shared_pdf",
         ]),
     );
     tauri_build::try_build(attributes).expect("failed to run tauri-build");

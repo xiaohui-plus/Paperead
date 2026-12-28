@@ -21,6 +21,7 @@
     "allow-open-apk-install-settings",
     "allow-native-sync-background",
     "allow-nutstore-request",
-    "allow-zotero-cloud-request"
+    "allow-zotero-cloud-request",
+    "allow-android-shared-pdf"
   ]
 }
