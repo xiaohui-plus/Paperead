@@ -100,7 +100,10 @@ window.__TAURI_INTERNALS__={
             supplement={'id':'share-fixture','paperId':paper,'anchorPage':1,'position':'after','createdAt':1,'template':'grid','width':595,'height':842,'strokes':[]}
             expr="new Promise((resolve,reject)=>{const q=indexedDB.open('paperead-tablet-supplements',1);q.onupgradeneeded=()=>{const store=q.result.createObjectStore('pages',{keyPath:'id'});store.createIndex('paperId','paperId',{unique:false})};q.onerror=reject;q.onsuccess=()=>{const db=q.result,tx=db.transaction('pages','readwrite');tx.objectStore('pages').put("+json.dumps(supplement)+");tx.oncomplete=()=>{db.close();resolve(true)};tx.onerror=reject}})"
             ret=cdp('Runtime.evaluate',{'expression':expr,'awaitPromise':True,'returnByValue':True});assert ret['result'].get('value') is True,ret
-        js("window.dispatchEvent(new CustomEvent('paperead:tablet:export-annotated-pdf',{detail:{paperId:"+json.dumps(paper)+",page:1}}))")
+        # Exercise the actual integrated toolbar, not merely its internal event.
+        js("document.querySelector('[data-tablet-more]').click()")
+        wait(lambda:js("[...document.querySelectorAll('.tablet-tool-menu button')].some(x=>x.textContent.includes('导出带笔迹 PDF'))"))
+        js("[...document.querySelectorAll('.tablet-tool-menu button')].find(x=>x.textContent.includes('导出带笔迹 PDF')).click()")
         wait(lambda:js("!!document.querySelector('.tablet-annotated-export')"))
         assert js("document.body.innerText.includes('导出带标记 PDF')")
         (run/'confirm.png').write_bytes(base64.b64decode(cdp('Page.captureScreenshot',{'format':'png'})['data']))
