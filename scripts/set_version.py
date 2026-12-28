@@ -6,7 +6,7 @@
     python scripts/set_version.py v0.1.1   # tag 形式也接受
 
 会更新：pyproject.toml、paperead/__init__.py、web/package.json、
-根 package.json、src-tauri/tauri.conf.json、src-tauri/Cargo.toml。
+根 package.json、src-tauri/tauri.conf.json、src-tauri/Cargo.toml，及对应锁文件。
 """
 
 from __future__ import annotations
@@ -31,6 +31,16 @@ def update_json(path: Path, version: str) -> None:
     replace_once(path, r'("version"\s*:\s*")[^"]*(")', rf'\g<1>{version}\g<2>')
 
 
+def update_npm_lock(path: Path, version: str) -> None:
+    # Keep dependency versions and lock metadata intact; update only this package.
+    replace_once(path, r'(^  "version"\s*:\s*")[^"]*(")', rf'\g<1>{version}\g<2>')
+    replace_once(path, r'("packages"\s*:\s*\{\s*""\s*:\s*\{\s*"name"\s*:\s*"[^"]+"\s*,\s*"version"\s*:\s*")[^"]*(")', rf'\g<1>{version}\g<2>')
+
+
+def update_cargo_lock(path: Path, version: str) -> None:
+    replace_once(path, r'(^name = "paperead-desktop"\nversion = ")[^"]*(")', rf'\g<1>{version}\g<2>')
+
+
 def main() -> None:
     if len(sys.argv) != 2:
         raise SystemExit("用法：python scripts/set_version.py <version>")
@@ -53,6 +63,9 @@ def main() -> None:
     update_json(ROOT / "web" / "package.json", version)
     update_json(ROOT / "package.json", version)
     update_json(ROOT / "src-tauri" / "tauri.conf.json", version)
+    update_npm_lock(ROOT / "package-lock.json", version)
+    update_npm_lock(ROOT / "web" / "package-lock.json", version)
+    update_cargo_lock(ROOT / "src-tauri" / "Cargo.lock", version)
 
     print(f"version -> {version}")
 

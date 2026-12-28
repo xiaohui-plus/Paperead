@@ -2670,7 +2670,7 @@ dependencies = [
 
 [[package]]
 name = "paperead-desktop"
-version = "0.2.51"
+version = "0.2.52"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",
