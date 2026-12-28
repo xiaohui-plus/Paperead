@@ -4,9 +4,17 @@ No real user data, devices, or service credentials are used.
 """
 import base64, http.server, json, os, pathlib, socket, subprocess, threading, time, urllib.request, uuid
 import websocket
+import fitz
 
 root = pathlib.Path(__file__).resolve().parents[1]
 run = root / '.tmp' / ('mobile-first-launch-' + uuid.uuid4().hex[:8]); run.mkdir(parents=True)
+fixtures=[]
+for i,title in enumerate(('Retrieval-Augmented Generation','Vision and Language Learning','Graph Representation Learning'),1):
+    doc=fitz.open();page=doc.new_page(width=595,height=842)
+    page.insert_text((55,74),title,fontsize=21)
+    for y in range(125,740,36):page.insert_text((55,y),'Original synthetic paper for offline library layout validation.',fontsize=11)
+    doc.set_metadata({'title':title,'author':'Synthetic test author'})
+    file=run/f'{title}.pdf';doc.save(file);doc.close();fixtures.append(str(file))
 dist = pathlib.Path(os.environ.get('PAPEREAD_TEST_WEB_DIST', root / 'web' / 'dist'))
 assert (dist / 'index.html').is_file(), 'build frontend first'
 requests = []
@@ -70,6 +78,13 @@ def validate(width,height,edition,ua):
         assert js("document.documentElement.scrollWidth<=innerWidth+1")
         assert not any(r in ('/api/papers','/api/library/papers','/api/folders') for r in requests), requests
         (run/(edition+'-library.png')).write_bytes(base64.b64decode(cdp('Page.captureScreenshot',{'format':'png'})['data']))
+        cdp('DOM.enable')
+        doc_id=cdp('DOM.getDocument')['root']['nodeId']
+        input_id=cdp('DOM.querySelector',{'nodeId':doc_id,'selector':'input[data-library-file-import]'})['nodeId']
+        cdp('DOM.setFileInputFiles',{'nodeId':input_id,'files':fixtures})
+        wait(lambda:js("document.querySelectorAll('[data-mobile-entry]').length>=3 && !!document.querySelector('.library-search')"),45)
+        assert not js("!!document.querySelector('.mobile-library-start')")
+        (run/(edition+'-populated-library.png')).write_bytes(base64.b64decode(cdp('Page.captureScreenshot',{'format':'png'})['data']))
         click('[data-nav-key=settings]');click('[data-category=sync]')
         wait(lambda:js("[...document.querySelectorAll('button')].some(e=>e.textContent.includes('打开设备同步'))"))
         js("[...document.querySelectorAll('button')].find(e=>e.textContent.includes('打开设备同步')).click()")
