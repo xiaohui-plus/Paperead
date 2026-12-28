@@ -10,7 +10,7 @@
   user-select:none;-webkit-user-select:none;touch-action:none;will-change:transform;
 }
 .app.mobile-reader-app .tablet-reading-mode[data-active=false],
-.app.mobile-reader-app:has(.mobile-sheet:not([data-sheet-hidden='true'])) .tablet-reading-mode,
+.app.mobile-reader-app:has(.mobile-sheet:not(.tablet-reader-side-panel):not([data-sheet-hidden='true'])) .tablet-reading-mode,
 .app.mobile-reader-app:has(.settings-page[role=dialog]) .tablet-reading-mode,
 .app.mobile-reader-app:has(.tablet-pen-settings) .tablet-reading-mode {display:none;}
 .app.mobile-reader-app .tablet-reading-mode-handle {

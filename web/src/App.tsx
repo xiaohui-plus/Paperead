@@ -9,6 +9,8 @@ import { readProjectCache } from './research/researchCache'
 import { prefetchDaily } from './lib/scholar'
 import { listPlugins, startPairingWait } from './lib/plugins'
 import { isMobileShell } from './lib/mobile'
+import { isTabletWorkspace, useTabletWorkspace } from './lib/tabletWorkspace'
+import './tablet-workspace.css'
 
 const ZoteroCloudPage = lazy(() => import('./components/ZoteroCloudPage').then(m=>({default:m.ZoteroCloudPage})))
 const NutstorePage = lazy(() => import('./components/NutstorePage').then(m=>({default:m.NutstorePage})))
@@ -84,6 +86,7 @@ function rememberPaper(tabs: OpenPaper[], id: string): OpenPaper[] {
 }
 
 export default function App() {
+  const tabletWorkspace = useTabletWorkspace()
   const [paperId, setPaperId] = useState<string | null>(currentPaperId)
   const [openPapers, setOpenPapers] = useState<OpenPaper[]>(() => {
     const id = currentPaperId()
@@ -128,7 +131,7 @@ export default function App() {
     const onPop = () => {
       const id = currentPaperId()
       setPaperId(id)
-      if (id) setOpenPapers(tabs => isMobileShell() ? rememberPaper([], id) : rememberPaper(tabs, id))
+      if (id) setOpenPapers(tabs => isMobileShell() && !isTabletWorkspace() ? rememberPaper([], id) : rememberPaper(tabs, id))
       setSpike(currentSpike())
       setRoute(readRoute())
       setInitialText(null); setInitialMeta(undefined)
@@ -164,11 +167,11 @@ export default function App() {
 
   const navigatePaper = (id: string | null) => {
     if (id && id === paperId) return
-    if (isMobileShell() && !id) setOpenPapers([])
+    if (isMobileShell() && !tabletWorkspace && !id) setOpenPapers([])
     const url = new URL(window.location.href)
     if (id) {
       url.searchParams.set('p', id)
-      setOpenPapers(tabs => isMobileShell() ? rememberPaper([], id) : rememberPaper(tabs, id))
+      setOpenPapers(tabs => isMobileShell() && !isTabletWorkspace() ? rememberPaper([], id) : rememberPaper(tabs, id))
     }
     else url.searchParams.delete('p')
     // 视图模式属于「当前这篇论文」：打开新论文时不能继承上一篇的
@@ -378,12 +381,12 @@ export default function App() {
 
   // Mobile keeps only the visible document mounted, avoiding invisible PDF
   // workers and model requests on memory-constrained devices.
-  if (isMobileShell()) {
+  if (isMobileShell() && !tabletWorkspace) {
     return paperId ? <Suspense fallback={pageLoading}>{isLocalMarkdown(paperId) ? <MarkdownReader key={paperId} paperId={paperId} active onTitle={namePaper} onBack={() => navigatePaper(null)} /> : <ReaderView key={paperId} paperId={paperId} active onTitle={namePaper} onBack={() => navigatePaper(null)} />}</Suspense> : renderHome()
   }
   if (!openPapers.length) return renderHome()
   return (
-    <div className="paper-session">
+    <div className={"paper-session" + (tabletWorkspace ? " tablet-paper-session" : "")}>
       <nav className="paper-session-tabs" aria-label="已打开的论文">
         <button className="paper-session-home" type="button" aria-label="返回主页" title="返回主页，保留全部论文" aria-current={!paperId ? 'page' : undefined} onClick={() => navigatePaper(null)}>
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m3 10 9-7 9 7v10H3z"/><path d="M9 20v-7h6v7"/></svg>

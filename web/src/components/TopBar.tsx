@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import { Settings2, Ellipsis, ChevronLeft, Undo2, Download, X } from 'lucide-react'
 import { isMobileShell } from '../lib/mobile'
+import { isTabletWorkspace } from '../lib/tabletWorkspace'
 import { MobilePenBar } from './MobilePenBar'
 import { TabletReadingMode } from './TabletReadingMode'
 import type { Paper, ViewMode } from '../types'
@@ -223,8 +224,8 @@ export function TopBar({
   // Phones (including landscape phones) prioritize paper space. The tablet
   // pen tray is available only when the physical class and usable viewport fit.
   const allowsPenTray = () => {
-    const phoneUA = /iPhone|iPod|Android.*Mobile/i.test(navigator.userAgent) && !/iPad/i.test(navigator.userAgent)
-    return !phoneUA && window.matchMedia('(min-width: 760px) and (min-height: 540px)').matches
+    if (isMobileShell()) return isTabletWorkspace()
+    return window.matchMedia('(min-width: 760px) and (min-height: 540px)').matches
   }
   const [mobilePenVisible, setMobilePenVisible] = useState(allowsPenTray)
   useEffect(() => {
@@ -263,6 +264,7 @@ export function TopBar({
           <strong>{paper.title_zh || paper.title}</strong>
 
         </div>
+        {mobilePenVisible && isMobileShell() && <div className="tablet-reader-actions-slot" />}
         {onUndo && <button type="button" aria-label="撤销" disabled={!canUndo} onClick={onUndo}><Undo2 /></button>}
         <button type="button" aria-label="阅读设置和导出" aria-expanded={mobileMore} onClick={() => setMobileMore(!mobileMore)}><Ellipsis /></button>
       </div>

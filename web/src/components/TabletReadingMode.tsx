@@ -64,12 +64,13 @@ export function TabletReadingMode({ label, children, active = true, suspended = 
       const area = (workspace ?? app).getBoundingClientRect()
       const topbar = bar.getBoundingClientRect()
       const navBox = nav?.getBoundingClientRect()
+      const side = workspace?.querySelector<HTMLElement>('.tablet-reader-side-panel:not([data-sheet-hidden=true])')?.getBoundingClientRect()
       const vv = window.visualViewport, z = zoom(), gap = 8 * z
       const vx = vv?.offsetLeft ?? 0, vy = vv?.offsetTop ?? 0
       const next = {
         left: Math.max(vx, area.left) + gap,
         top: Math.max(vy, area.top, topbar.bottom) + gap,
-        right: Math.min(vx + (vv?.width ?? innerWidth), area.right) - gap,
+        right: Math.min(vx + (vv?.width ?? innerWidth), area.right, side?.width ? side.left : Infinity) - gap,
         bottom: Math.min(vy + (vv?.height ?? innerHeight), area.bottom, navBox && navBox.height ? navBox.top : Infinity) - gap,
       }
       const previous = bounds.current
@@ -116,7 +117,11 @@ export function TabletReadingMode({ label, children, active = true, suspended = 
     }
     const ro = new ResizeObserver(place)
     ro.observe(el); ro.observe(bar); ro.observe(app)
-    if (workspace) ro.observe(workspace)
+    if (workspace) {
+      ro.observe(workspace)
+      const content = workspace.querySelector<HTMLElement>(':scope > .pdf-pane-chrome, :scope > .reader-split, :scope > .main-scroll')
+      if (content) ro.observe(content)
+    }
     if (nav) ro.observe(nav)
     if (pen) ro.observe(pen)
     let raf = 0
@@ -124,6 +129,7 @@ export function TabletReadingMode({ label, children, active = true, suspended = 
       if (drag.current || pen?.dataset.dragging === 'true') return
       if (!raf) raf = requestAnimationFrame(() => { raf = 0; if (!drag.current) place() })
     })
+    if (workspace) mo.observe(workspace, {childList:true})
     if (pen) mo.observe(pen, { attributes: true, attributeFilter: ['style','data-dock','data-collapsed','data-active','data-dragging'] })
     window.addEventListener('resize', place)
     window.visualViewport?.addEventListener('resize', place)

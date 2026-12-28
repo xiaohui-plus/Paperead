@@ -91,7 +91,7 @@ try:
  wait(lambda:js("!!document.querySelector('[data-library-file-import]')"),60);upload()
  wait(lambda:js("!!document.querySelector('.pdf-page-frame canvas')&&document.querySelector('.tablet-pen-layer')?.dataset.active==='true'"),90)
  # Let the immersive dock settle so it cannot change the tray's available bounds during measurements.
- wait(lambda:js("!!document.querySelector('.reader-dock-reveal')"),15)
+ wait(lambda:js("!!document.querySelector('.tablet-reader-actions, .reader-dock-reveal')"),15)
  time.sleep(.35)
  def box(sel):
   return js("(()=>{const e=document.querySelector("+json.dumps(sel)+");if(!e)return null;const r=e.getBoundingClientRect();return {x:r.x,y:r.y,w:r.width,h:r.height,right:r.right,bottom:r.bottom}})()")

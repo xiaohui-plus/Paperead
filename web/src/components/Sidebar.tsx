@@ -10,6 +10,7 @@ import {
   IconUpdate,
 } from './icons'
 import { isMobileShell } from '../lib/mobile'
+import { useTabletWorkspace } from '../lib/tabletWorkspace'
 import nutstoreLogo from '../assets/nutstore.png'
 import zoteroLogo from '../assets/zotero.png'
 import {zoteroCloudStatus,startZoteroCloud,ZOTERO_CLOUD_CHANGED} from '../lib/zoteroCloud'
@@ -76,12 +77,14 @@ export function Sidebar({
   folderSection,
 }: Props) {
   const mobile = isMobileShell()
+  const tabletLayout = useTabletWorkspace()
   const [cloud,setCloud]=useState(cloudAvailable)
   useEffect(()=>{const update=()=>setCloud(cloudAvailable());window.addEventListener(NUTSTORE_STATUS,update);window.addEventListener(SYNC_V2_STATUS,update);update();return()=>{window.removeEventListener(NUTSTORE_STATUS,update);window.removeEventListener(SYNC_V2_STATUS,update)}},[])
   const [zoteroConnected,setZoteroConnected]=useState(()=>zoteroCloudStatus().configured)
   useEffect(()=>{const update=()=>setZoteroConnected(zoteroCloudStatus().configured);window.addEventListener(ZOTERO_CLOUD_CHANGED,update);void startZoteroCloud().then(update);return()=>window.removeEventListener(ZOTERO_CLOUD_CHANGED,update)},[])
   const READING_TABS:NavKey[]=['library',...(zoteroConnected?['zotero' as const]:[]),...(cloud?['nutstore' as const]:[]),'notes','search']
-  const [compact, setCompact] = useState(() => window.matchMedia(COMPACT_NAV_QUERY).matches)
+  const [compactViewport, setCompact] = useState(() => window.matchMedia(COMPACT_NAV_QUERY).matches)
+  const compact = compactViewport && !tabletLayout
   useEffect(() => {
     const query = window.matchMedia(COMPACT_NAV_QUERY)
     const update = () => setCompact(query.matches)
@@ -178,7 +181,7 @@ export function Sidebar({
 
   if (useReadingNav) return (
     <>
-      <aside className="mobile-library-nav" data-compact-nav={compactNav ? true : undefined} aria-label="移动端导航">
+      <aside className="mobile-library-nav" data-tablet-layout={tabletLayout || undefined} data-compact-nav={compactNav ? true : undefined} aria-label="移动端导航">
         <div className="mobile-nav-brand"><BrandMark /><b>Paperead</b></div>
         <nav ref={readingNavRef} style={dockStyle}>
           <span className="mobile-dock-selection" ref={pillRef} aria-hidden="true" />

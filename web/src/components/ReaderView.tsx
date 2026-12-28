@@ -40,6 +40,7 @@ import {
   type TranslationManifest,
 } from '../lib/library'
 import { mediaUrl, isMobileShell } from '../lib/mobile'
+import { useTabletWorkspace } from '../lib/tabletWorkspace'
 import { serverReachable } from '../lib/connectivity'
 import { canUseBackendPaper, canUseNativeLlm, isLocalReadingDocument } from '../lib/localLlm'
 import { extractLocalHighlights, loadLocalHighlights } from '../lib/localReadingAi'
@@ -366,6 +367,7 @@ export function ReaderView({ paperId, onBack, active = true, onTitle }: Props) {
   // 审阅模式：在 PDF 页面右侧按位置渲染每条批注
   const [pdfReview, setPdfReview] = useState(readPdfReview)
   // 窄屏没有放右侧批注栏的位置：审阅模式改由底部「批注」抽屉承载
+  const tabletWorkspace = useTabletWorkspace()
   const [narrowLayout, setNarrowLayout] = useState(
     () =>
       typeof window !== 'undefined' &&
@@ -486,6 +488,12 @@ export function ReaderView({ paperId, onBack, active = true, onTitle }: Props) {
   const [pdfZoom, setPdfZoom] = useState(1)
   const [pdfTool, setPdfTool] = useState<PdfTool | null>(null)
   const [reflowTool, setReflowTool] = useState<PdfTool | null>(null)
+  const tabletPenInitialized = useRef(false)
+  useEffect(() => {
+    if (!tabletWorkspace || (!pdfMode && !dualMode) || tabletPenInitialized.current) return
+    tabletPenInitialized.current = true
+    setPdfTool(current => current ?? 'pen')
+  }, [tabletWorkspace, pdfMode, dualMode])
 
   // 译文 PDF：P2 生成的页级回填产物，右栏直接用 pdf.js 渲染它
   const translatedPdfUrl = localPdfRemote ? mobilePdfTranslation.url :
@@ -2907,7 +2915,7 @@ export function ReaderView({ paperId, onBack, active = true, onTitle }: Props) {
 
       </div>
 
-      {active && (!(pdfMode && pdfExpanded) || narrowLayout) && (
+      {(active || tabletWorkspace) && (!(pdfMode && pdfExpanded) || narrowLayout) && (
         <MobileDock
           active={active}
           localPdfOnly={paperId.startsWith('localpdf-')}
