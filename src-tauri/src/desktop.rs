@@ -560,14 +560,10 @@ fn maybe_onboard(app: &AppHandle, port: u16, data_dir: &std::path::Path) {
         });
 }
 
-/// 桌面端自动更新的唯一清单地址。
-///
-/// 帮助菜单的「检查更新」和设置页的「立即更新」都必须从 Gitee 检查与下载：
-/// GitHub/镜像只作为手动下载备份，不再参与客户端更新，避免国内网络在
-/// 检查或下载时退到 GitHub 长时间等待甚至失败。
-const GITEE_UPDATE_MANIFEST: &str =
-    "https://gitee.com/deng_xiaohui/paperead/releases/download/latest/latest.json";
-const GITEE_RELEASE_PAGE: &str = "https://gitee.com/deng_xiaohui/paperead/releases";
+/// 正式官网稳定更新；仅 404 或网络不可达时回退既有可信 Gitee 源。
+const OFFICIAL_UPDATE_MANIFEST: &str = "https://paperead.cn/updates/stable/latest.json";
+const GITEE_UPDATE_MANIFEST: &str = "https://gitee.com/deng_xiaohui/paperead/releases/download/latest/latest.json";
+const OFFICIAL_RELEASE_PAGE: &str = "https://paperead.cn/";
 /// 设置页订阅的更新进度事件；帮助菜单的原生弹窗不依赖它。
 const UPDATE_PROGRESS_EVENT: &str = "paperead:update-progress";
 
@@ -594,8 +590,8 @@ impl UpdateInfoPayload {
             notes: String::new(),
             pub_date: String::new(),
             url: String::new(),
-            release_url: GITEE_RELEASE_PAGE.into(),
-            source: "gitee".into(),
+            release_url: OFFICIAL_RELEASE_PAGE.into(),
+            source: "stable".into(),
         }
     }
 
@@ -619,8 +615,8 @@ impl UpdateInfoPayload {
             notes,
             pub_date,
             url: update.download_url.to_string(),
-            release_url: GITEE_RELEASE_PAGE.into(),
-            source: "gitee".into(),
+            release_url: OFFICIAL_RELEASE_PAGE.into(),
+            source: if update.download_url.host_str() == Some("paperead.cn") { "official".into() } else { "gitee".into() },
         }
     }
 }
@@ -673,6 +669,56 @@ fn emit_update_progress(
 /// 仅靠阶段字符串判断会留下竞态窗口（两边都刚检查完、都还没写阶段），
 /// 一旦真的并发下载，两路进度事件交替上报就会让进度条来回跳。
 static UPDATE_DOWNLOAD_ACTIVE: AtomicBool = AtomicBool::new(false);
+// Only a live trusted manifest can authorize cached bytes. Use the same Tauri
+// updater verifier as the download path; never trust a locally stored hash marker.
+#[cfg(windows)]
+static VERIFIED_UPDATE_MANIFEST: Mutex<Option<Arc<tauri_plugin_updater::Update>>> = Mutex::new(None);
+
+#[cfg(windows)]
+fn verified_on_disk(version: &str, installer: &std::path::Path) -> bool {
+    let update = VERIFIED_UPDATE_MANIFEST.lock().ok()
+        .and_then(|cached| cached.as_ref().filter(|update| update.version == version).cloned());
+    let Some(update) = update else { return false; };
+    let Ok(bytes) = std::fs::read(installer) else { return false; };
+    update.verify(&bytes).is_ok()
+}
+
+#[cfg(windows)]
+fn retain_verified_manifest(update: Option<&Arc<tauri_plugin_updater::Update>>) {
+    if let Ok(mut cached) = VERIFIED_UPDATE_MANIFEST.lock() {
+        *cached = update.cloned();
+    }
+}
+#[cfg(not(windows))]
+fn retain_verified_manifest(_update: Option<&Arc<tauri_plugin_updater::Update>>) {}
+
+async fn checked_update(updater: &SourcedUpdater) -> Result<Option<Arc<tauri_plugin_updater::Update>>, String> {
+    match updater.inner.check().await {
+        Ok(Some(update)) => {
+            let trusted = update.download_url.scheme() == "https" &&
+                if updater.official { stable_artifact_url(&update.download_url,&update.version) }
+                else { update.download_url.host_str() == Some("gitee.com")
+                    && update.download_url.path().starts_with("/deng_xiaohui/paperead/releases/download/") };
+            let local_dev = cfg!(debug_assertions) && matches!(update.download_url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
+            if !trusted && !local_dev { retain_verified_manifest(None); return Err("更新文件地址不可信".into()); }
+            // The official channel uses version-bound signatures. Legacy Gitee
+            // remains compatible with existing signed releases; both still require
+            // actual Tauri signature verification prior to installation.
+            let update = if updater.official {
+                match updater.inner.restore_update(update.raw_json.clone()) {
+                    Ok(Some(strict)) => strict,
+                    _ => { retain_verified_manifest(None); return Err("官网更新清单无法恢复签名校验".into()); }
+                }
+            } else { update };
+            let update = Arc::new(update);
+            retain_verified_manifest(Some(&update));
+            Ok(Some(update))
+        }
+        Ok(None) => { retain_verified_manifest(None); Ok(None) }
+        Err(error) => { retain_verified_manifest(None); Err(error.to_string()) }
+    }
+}
+
 
 struct UpdateDownloadGuard;
 
@@ -747,31 +793,72 @@ fn get_update_status(center: tauri::State<'_, UpdateCenter>) -> UpdateStatusPayl
     }
 }
 
-fn updater_for(app: &AppHandle) -> Result<tauri_plugin_updater::Updater, String> {
-    // 仅保留给本机调试用的显式覆盖；正常安装包永远走 Gitee。
-    let endpoint = paths::var("PAPEREAD_UPDATE_ENDPOINT");
-    let url = match endpoint.as_deref() {
-        Some(value) => match Url::parse(value) {
-            Ok(url) => url,
-            Err(error) => {
-                paths::log_line(
-                    app,
-                    &format!("invalid PAPEREAD_UPDATE_ENDPOINT ({error}), using Gitee"),
-                );
-                Url::parse(GITEE_UPDATE_MANIFEST).expect("static Gitee update url")
-            }
-        },
-        None => Url::parse(GITEE_UPDATE_MANIFEST).expect("static Gitee update url"),
-    };
+fn stable_artifact_url(value: &Url, version: &str) -> bool {
+    value.scheme() == "https"
+        && value.host_str() == Some("paperead.cn")
+        && value.port().is_none() && value.username().is_empty() && value.password().is_none()
+        && value.query().is_none() && value.fragment().is_none()
+        && value.path() == format!("/updates/stable/artifacts/v{version}/Paperead_{version}_x64-setup.exe")
+}
 
-    app.updater_builder()
-        .endpoints(vec![url])
+fn official_manifest_valid(raw: &serde_json::Value) -> bool {
+    let version = raw.get("version").and_then(|v| v.as_str()).unwrap_or("").trim_start_matches('v');
+    let numbers: Vec<&str> = version.split('.').collect();
+    if numbers.len() != 3 || numbers.iter().any(|part| part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit())) {
+        return false;
+    }
+    let platform = &raw["platforms"]["windows-x86_64"];
+    let signature = platform["signature"].as_str().unwrap_or("");
+    let url = platform["url"].as_str().and_then(|v| Url::parse(v).ok());
+    !signature.trim().is_empty() && signature.len() < 16384 && url.is_some_and(|url| stable_artifact_url(&url, version))
+}
+
+async fn stable_endpoint(app: &AppHandle) -> Result<Url, String> {
+    // Explicit local dev override only in debug builds; production may not select arbitrary feeds.
+    if cfg!(debug_assertions) {
+        if let Some(value) = paths::var("PAPEREAD_UPDATE_ENDPOINT") {
+            if let Ok(url) = Url::parse(&value) {
+                if matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]")) && matches!(url.scheme(), "http" | "https") {
+                    return Ok(url);
+                }
+            }
+        }
+    }
+    let official = Url::parse(OFFICIAL_UPDATE_MANIFEST).expect("official update URL");
+    let fallback = Url::parse(GITEE_UPDATE_MANIFEST).expect("Gitee update URL");
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(8))
+        .redirect(reqwest::redirect::Policy::none()).build().map_err(|e| e.to_string())?;
+    let response = match client.get(official.clone()).header("Accept", "application/json").send().await {
+        Ok(response) => response,
+        Err(error) if error.is_timeout() || error.is_connect() => {
+            paths::log_line(app, "official update unavailable, using Gitee"); return Ok(fallback);
+        }
+        Err(error) => return Err(format!("官网更新检查失败：{error}")),
+    };
+    if response.status() == reqwest::StatusCode::NOT_FOUND { return Ok(fallback); }
+    if !response.status().is_success() {
+        return Err(format!("官网暂未开放更新（HTTP {}）", response.status().as_u16()));
+    }
+    if response.content_length().is_some_and(|size| size > 256 * 1024) { return Err("官网更新清单过大".into()); }
+    let raw: serde_json::Value = response.json().await.map_err(|_| "官网更新清单格式错误".to_string())?;
+    if !official_manifest_valid(&raw) { return Err("官网更新清单未通过校验".into()); }
+    // Never fall back after accepting an official response, including invalid signatures or a
+    // newer release whose download fails. The Tauri plugin retains its normal verification.
+    Ok(official)
+}
+
+struct SourcedUpdater { inner: tauri_plugin_updater::Updater, official: bool }
+async fn updater_for(app: &AppHandle) -> Result<SourcedUpdater, String> {
+    let url = match stable_endpoint(app).await {
+        Ok(url) => url,
+        Err(error) => { retain_verified_manifest(None); return Err(error); }
+    };
+    let official = url.host_str() == Some("paperead.cn");
+    app.updater_builder().endpoints(vec![url])
         .map_err(|error| format!("更新检查不可用：{error}"))?
-        // 安装包约 90MB：Tauri updater 默认 30 秒超时，慢网或系统代理下
-        // 下载必然中断（表现为「无法检查更新 / 自动更新失败」）。
-        // 给下载留 10 分钟；检查清单只有几 KB，网络正常时仍是秒回。
-        .timeout(std::time::Duration::from_secs(600))
-        .build()
+        .timeout(std::time::Duration::from_secs(600)).build()
+        .map(|inner| SourcedUpdater { inner, official })
         .map_err(|error| format!("更新检查不可用：{error}"))
 }
 
@@ -779,8 +866,8 @@ fn updater_for(app: &AppHandle) -> Result<tauri_plugin_updater::Updater, String>
 /// 用安装包自身的版本判断，避免 sidecar 版本与桌面程序版本不同步时误判。
 #[tauri::command]
 async fn check_desktop_update(app: AppHandle) -> Result<UpdateInfoPayload, String> {
-    let updater = updater_for(&app)?;
-    match updater.check().await {
+    let updater = updater_for(&app).await?;
+    match checked_update(&updater).await {
         Ok(Some(update)) => Ok(UpdateInfoPayload::from_update(&update)),
         Ok(None) => Ok(UpdateInfoPayload::up_to_date(&app)),
         Err(error) => {
@@ -796,9 +883,9 @@ async fn check_desktop_update(app: AppHandle) -> Result<UpdateInfoPayload, Strin
 /// 交替上报会让设置页的进度条来回跳动。
 #[tauri::command]
 async fn install_update(app: AppHandle) -> Result<String, String> {
-    let updater = updater_for(&app)?;
+    let updater = updater_for(&app).await?;
     emit_update_progress(&app, "manual", "checking", "", 0, 0, "正在检查更新…");
-    let update = match updater.check().await {
+    let update = match checked_update(&updater).await {
         Ok(Some(update)) => update,
         Ok(None) => {
             let message = "当前已是最新版本".to_string();
@@ -928,18 +1015,9 @@ async fn install_update(app: AppHandle) -> Result<String, String> {
 /// 没有准备好的安装包时返回 `not-ready`，前端会回退到完整更新流程。
 #[tauri::command]
 async fn install_prepared_update(app: AppHandle) -> Result<String, String> {
-    let version = app
-        .try_state::<UpdateCenter>()
-        .and_then(|center| center.inner.lock().ok().map(|guard| guard.version.clone()))
-        .unwrap_or_default();
-
-    let target = if version.is_empty() {
-        scan_prepared_installer(&app)
-    } else {
-        existing_installer(&app, &version).or_else(|| scan_prepared_installer(&app))
-    };
-
-    let Some((temp_dir, installer, version)) = target else {
+    let updater = updater_for(&app).await?;
+    let update = checked_update(&updater).await?.ok_or("not-ready")?;
+    let Some((temp_dir, installer, version)) = existing_installer(&app, &update.version) else {
         return Err("not-ready".into());
     };
 
@@ -974,7 +1052,7 @@ async fn prepare_update_once(app: &AppHandle) {
 
     set_update_status(app, "checking", "", 0, "正在检查更新…");
 
-    let updater = match updater_for(app) {
+    let updater = match updater_for(app).await {
         Ok(updater) => updater,
         Err(error) => {
             paths::log_line(app, &format!("background updater init failed: {error}"));
@@ -983,7 +1061,7 @@ async fn prepare_update_once(app: &AppHandle) {
         }
     };
 
-    let update = match updater.check().await {
+    let update = match checked_update(&updater).await {
         Ok(Some(update)) => update,
         Ok(None) => {
             // 当前已是最新：清掉遗留安装包（含比当前版本旧的），
@@ -1197,7 +1275,7 @@ async fn save_translated_pdf(
 }
 
 async fn check_updates(app: AppHandle, interactive: bool) {
-    let updater = match updater_for(&app) {
+    let updater = match updater_for(&app).await {
         Ok(updater) => updater,
         Err(error) => {
             paths::log_line(&app, &format!("updater init failed: {error}"));
@@ -1212,7 +1290,7 @@ async fn check_updates(app: AppHandle, interactive: bool) {
         }
     };
 
-    match updater.check().await {
+    match checked_update(&updater).await {
         Ok(Some(update)) => {
             let version = update.version.clone();
 
@@ -1321,7 +1399,7 @@ async fn check_updates(app: AppHandle, interactive: bool) {
                 }
             };
 
-            match save_update_package(&app, &version, &bytes) {
+                    match save_update_package(&app, &version, &bytes) {
                 Ok((temp_dir, installer)) => {
                     mark_update_ready(&app, "menu", &version);
                     paths::log_line(
@@ -1344,7 +1422,7 @@ async fn check_updates(app: AppHandle, interactive: bool) {
         Ok(None) => {
             if interactive {
                 app.dialog()
-                    .message("当前已是最新版本（Gitee）。")
+                    .message("当前已是最新版本。")
                     .title("检查更新")
                     .kind(MessageDialogKind::Info)
                     .show(|_| {});
@@ -1354,7 +1432,7 @@ async fn check_updates(app: AppHandle, interactive: bool) {
             paths::log_line(&app, &format!("update check failed: {error}"));
             if interactive {
                 app.dialog()
-                    .message(format!("从 Gitee 检查更新失败：{error}"))
+                    .message(format!("检查更新失败：{error}"))
                     .title("检查更新")
                     .kind(MessageDialogKind::Error)
                     .show(|_| {});
@@ -1402,7 +1480,18 @@ fn prompt_install_after_ready(
                 );
                 return;
             }
-            begin_update_install(&app_for_dialog, &version, &temp_dir, &installer);
+            tauri::async_runtime::spawn(async move {
+                let checked = match updater_for(&app_for_dialog).await {
+                    Ok(updater) => checked_update(&updater).await,
+                    Err(error) => Err(error),
+                };
+                if matches!(checked, Ok(Some(update)) if update.version == version) {
+                    begin_update_install(&app_for_dialog, &version, &temp_dir, &installer);
+                } else {
+                    app_for_dialog.dialog().message("该更新暂不可用，请重新检查。")
+                        .title("检查更新").kind(MessageDialogKind::Error).show(|_| {});
+                }
+            });
         });
 }
 
@@ -1560,7 +1649,7 @@ fn existing_installer(
         let installer = dir.join(format!("paperead-{version}-setup.exe"));
         if let Ok(meta) = std::fs::metadata(&installer) {
             // 小于 1MB 视为上次中断留下的残片，重新下载。
-            if meta.len() > 1_000_000 {
+            if meta.len() > 1_000_000 && verified_on_disk(version, &installer) {
                 return Some((dir, installer, version.to_string()));
             }
         }
@@ -1605,7 +1694,7 @@ fn scan_prepared_installer(
                 continue;
             }
             let size = entry.metadata().map(|meta| meta.len()).unwrap_or(0);
-            if size <= 1_000_000 {
+            if size <= 1_000_000 || !verified_on_disk(&version, &path) {
                 continue;
             }
             let higher = best
@@ -1651,6 +1740,9 @@ fn launch_update_installer(
     installer: &std::path::Path,
 ) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
+    if !verified_on_disk(version, installer) || !version_is_newer(version, &app.package_info().version.to_string()) {
+        return Err("已缓存安装包未通过签名校验，请重新下载".into());
+    }
 
     let cmd = std::env::var("SystemRoot")
         .map(|root| format!("{root}\\System32\\cmd.exe"))

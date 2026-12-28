@@ -189,12 +189,12 @@ MOCK = env("PAPEREAD_MOCK") == "1"
 # 公式识别的整体时间预算：超时就先让论文可读，剩余公式保留裁图
 FORMULA_TIMEOUT = float(env("PAPEREAD_FORMULA_TIMEOUT", "180"))
 
-# 版本更新固定从 Gitee 检查（固定 tag `latest` 的发行版）。
-# GitHub/镜像只用于手动下载备份，不再参与应用内的检查与下载。
+# 正式更新由官网稳定清单优先；仅 404/网络不可达才使用既有可信备用源。
 UPDATE_ENDPOINTS = (
+    "https://paperead.cn/updates/stable/latest.json",
     "https://gitee.com/deng_xiaohui/paperead/releases/download/latest/latest.json",
 )
-UPDATE_RELEASE_PAGE = "https://gitee.com/deng_xiaohui/paperead/releases"
+UPDATE_RELEASE_PAGE = "https://paperead.cn/"
 UPDATE_TTL = 10 * 60
 _update_cache: dict = {"checked_at": 0.0, "payload": None}
 
@@ -845,36 +845,51 @@ def _update_payload(raw: dict, source: str) -> dict:
 
 
 async def _fetch_update() -> dict:
-    endpoints: list[str] = []
-    override = env("PAPEREAD_UPDATE_ENDPOINT", "")
-    if override:
-        endpoints.append(override)
-    endpoints.extend(UPDATE_ENDPOINTS)
+    endpoints = UPDATE_ENDPOINTS
     last_error = ""
     async with httpx.AsyncClient(timeout=8.0, follow_redirects=True) as client:
-        for url in endpoints:
+        for url in dict.fromkeys(endpoints):
+            official = url == UPDATE_ENDPOINTS[0]
             try:
                 res = await client.get(
                     url,
+                    follow_redirects=not official,
                     headers={
                         "Accept": "application/json",
                         "User-Agent": f"Paperead/{__version__}",
                     },
                 )
-            except Exception as e:  # 网络不通/超时：换下一个源
+            except (httpx.ConnectError,httpx.TimeoutException) as e:
+                last_error = str(e)[:160]
+                continue
+            except Exception as e:
+                if official: raise RuntimeError("官网更新检查失败") from e
                 last_error = str(e)[:160]
                 continue
             if res.status_code != 200:
+                if official and res.status_code != 404:
+                    raise RuntimeError(f"官网暂未开放更新（HTTP {res.status_code}）")
                 last_error = f"HTTP {res.status_code}"
                 continue
             try:
+                if len(res.content)>256*1024: raise ValueError("manifest too large")
                 raw = res.json()
             except Exception:
+                if official: raise RuntimeError("官网更新清单格式错误")
                 last_error = "更新清单不是 JSON"
                 continue
             if not isinstance(raw, dict) or not raw.get("version"):
+                if official: raise RuntimeError("官网更新清单格式错误")
                 last_error = "更新清单格式不正确"
                 continue
+            if official:
+                version = str(raw["version"]).removeprefix("v")
+                platforms = raw.get("platforms")
+                platform = platforms.get("windows-x86_64") if isinstance(platforms,dict) else None
+                if not isinstance(platform,dict): raise RuntimeError("官网更新清单缺少 Windows 平台")
+                expected = f"https://paperead.cn/updates/stable/artifacts/v{version}/Paperead_{version}_x64-setup.exe"
+                if not re.fullmatch(r"\d+\.\d+\.\d+", version) or platform.get("url") != expected or not platform.get("signature"):
+                    raise RuntimeError("官网更新清单未通过校验")
             return _update_payload(raw, url)
     raise RuntimeError(last_error or "无法连接更新服务")
 

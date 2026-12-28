@@ -30,12 +30,13 @@ export interface UpdateInfo {
   size?: number
 }
 
-/** Android 更新清单：固定从 Gitee 的 latest 发行版检查；GitHub 只作手动下载备份。 */
+/** Android 正式官网稳定清单优先，仅缺失/网络不可达时由原生层回退可信旧源。 */
 export const ANDROID_UPDATE_ENDPOINTS = [
+  'https://paperead.cn/updates/stable/android.json',
   'https://gitee.com/deng_xiaohui/paperead/releases/download/latest/android.json',
 ]
 
-const ANDROID_RELEASE_PAGE = 'https://gitee.com/deng_xiaohui/paperead/releases'
+const ANDROID_RELEASE_PAGE = 'https://paperead.cn/'
 
 interface UpdateCache {
   checkedAt: number
@@ -182,7 +183,7 @@ export async function checkUpdate(force = false): Promise<UpdateInfo> {
     // 安卓壳连的是电脑后端，桌面版的版本号不代表 APK 版本，必须走原生检查
     info = await checkAndroidUpdate()
   } else if (isDesktopApp()) {
-    // 桌面端用 Tauri 更新器检查：它拿安装包自身的版本与 Gitee 清单比较，
+    // 桌面端用 Tauri 更新器检查：它拿安装包自身的版本与官网稳定清单/可信备用源比较，
     // 和「帮助 → 检查更新」同源，不会因 sidecar 版本不一致而漏报。
     const invoke = tauriInvoke()
     if (!invoke) throw new Error('当前环境不支持检查更新')
@@ -313,11 +314,16 @@ export async function installUpdateInApp(
     throw new Error('当前环境不支持自动安装，请下载安装包')
   }
   if (isAndroidApp()) {
-    if (!info?.url) throw new Error('缺少安装包下载地址')
+    if (!info?.url || !info.has_update || !isNewerVersion(info.latest,info.current)
+        || !/^[a-f0-9]{64}$/i.test(info.sha256 ?? '') || !Number.isSafeInteger(info.size) || Number(info.size) <= 0) {
+      throw new Error('更新清单无效，请重新检查更新')
+    }
     await invoke('install_apk_update', {
       url: info.url,
       fallbackUrls: info.fallback_urls ?? [],
       sha256: info.sha256 ?? '',
+      version: info.latest,
+      size: info.size ?? 0,
     })
     return String(info.latest || '')
   }

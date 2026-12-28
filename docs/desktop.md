@@ -84,16 +84,14 @@ GitHub 与国内镜像作为回退：
 
 ```json
 "endpoints": [
-  "https://gitee.com/deng_xiaohui/paperead/releases/download/latest/latest.json",
-  "https://github.com/xiaohui-plus/Paperead/releases/latest/download/latest.json",
-  "https://ghproxy.net/https://github.com/xiaohui-plus/Paperead/releases/latest/download/latest.json"
+  "https://paperead.cn/updates/stable/latest.json",
+  "https://gitee.com/deng_xiaohui/paperead/releases/download/latest/latest.json"
 ]
 ```
 
-如果 fork 到别的仓库，替换成你的实际地址（GitHub Releases 或对象存储/自定义域名）。
-国内用户建议把 `latest.json` 与安装包放到可达的 CDN。
+正式版固定信任官网稳定清单与 Gitee 备用源；fork 需要同步修改原生信任策略与发布配置，不能只改 URL。完整发布约束见 [官网稳定分发](official-release-distribution.md)。
 
-本地联调或自建更新源时，可以用环境变量覆盖配置里的地址（不用重新打包）：
+仅 debug 桌面构建允许显式的本机环回联调地址；生产包不允许环境变量改成任意更新源，Tauri 验签仍然有效：
 
 ```powershell
 $env:PAPEREAD_UPDATE_ENDPOINT = "http://127.0.0.1:8000/latest.json"

@@ -295,11 +295,11 @@ Invoke-RestMethod -Method Delete `
 
 | 环节 | 从哪拉 | 说明 |
 | --- | --- | --- |
-| 检查新版本 | `latest.json` 清单 | **Gitee `latest` 固定发行版优先**，GitHub Releases（ghproxy 镜像兜底）紧随其后；可用 `PAPEREAD_UPDATE_ENDPOINT` 环境变量覆盖 |
-| 下载新安装包 | `latest.json` 里内嵌的 `url` | CI（tauri-action）自动生成时指向 GitHub；手动重签名生成时用 `make_latest_json.py --url`，国内用户建议指向 Gitee 安装包直链 |
+| 检查新版本 | `latest.json` 清单 | **官网稳定清单优先**；只有官网 404/不可达时才回退 Gitee `latest`。明确安全闸不回退。见 [官网稳定分发](official-release-distribution.md) |
+| 下载新安装包 | `latest.json` 里内嵌的 `url` | CI（tauri-action）自动生成时指向 GitHub；手动重签名生成时用 `make_latest_json.py --url`，官网稳定清单指向同字节、已验签的版本化官网物料；旧 Gitee 清单继续保留原直链 |
 | pandoc 首次启动下载 | **Gitee 优先**，ghproxy / GitHub 兜底 | 顺序写在 `pandoc_setup.py` 里；Gitee 漏传 `pandoc-*.zip`，国内用户导出会一直失败 |
 
-> 结论：**Gitee 是国内用户的拉取主通道**。发布时 Gitee 附件必须齐全、及时，否则国内用户「装得上、更不动、导不出」。
+> 结论：官网逐步作为稳定更新主通道，Gitee 是既有客户端与依赖的兼容备用源。发布前需要验证同一正式物料的签名与完整性，不能把候选包写入稳定清单。
 
 ### 发布后核对
 

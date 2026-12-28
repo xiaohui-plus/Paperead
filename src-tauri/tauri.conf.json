@@ -47,6 +47,7 @@
   "plugins": {
     "updater": {
       "endpoints": [
+        "https://paperead.cn/updates/stable/latest.json",
         "https://gitee.com/deng_xiaohui/paperead/releases/download/latest/latest.json"
       ],
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IENFMEQ0MjAzNzU5M0IyRTAKUldUZ3NwTjFBMElOem9INGIvUzFLSlM2NktrR3gxeEZ2SURZUGl3K3AyemtMeVF5ZW5rZDlrMmMK"

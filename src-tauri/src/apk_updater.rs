@@ -93,6 +93,8 @@ pub async fn install_apk_update(
     url: String,
     fallback_urls: Option<Vec<String>>,
     sha256: Option<String>,
+    version: Option<String>,
+    size: Option<u64>,
 ) -> Result<serde_json::Value, String> {
     let updater = app.state::<ApkUpdater<tauri::Wry>>().inner().clone();
     #[cfg(target_os = "android")]
@@ -105,6 +107,8 @@ pub async fn install_apk_update(
                     "url": url,
                     "fallbackUrls": fallback_urls.unwrap_or_default(),
                     "sha256": sha256.unwrap_or_default(),
+                    "version": version.unwrap_or_default(),
+                    "size": size.unwrap_or_default(),
                 }),
             )
             .await
@@ -112,7 +116,7 @@ pub async fn install_apk_update(
     }
     #[cfg(not(target_os = "android"))]
     {
-        let _ = (updater, url, fallback_urls, sha256);
+        let _ = (updater, url, fallback_urls, sha256, version, size);
         Err("当前平台不支持 APK 更新".to_string())
     }
 }
